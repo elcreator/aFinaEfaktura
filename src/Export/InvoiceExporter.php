@@ -19,6 +19,7 @@ use Elcreator\aFinaEfaktura\Exceptions\LookupDeferred;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
+use Elcreator\aFinaEfaktura\Exceptions\Unbuildable;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
 use Elcreator\aFinaEfaktura\Http\EfakturaClient;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder;
@@ -95,25 +96,27 @@ final class InvoiceExporter
     public function export(Connection $connection, OrderSnapshot $order, EfakturaClient $client, string $trigger, ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null,
         array $orderState = []): array
     {
-        $route = $this->router->route($order);
         $invoice = $this->references->invoice($connection, $order);
         $receipt = [];
         $check = null;
-
-        if ($invoice !== null) {
-            $this->ensurePinned($connection, $order, $route);
-        } elseif (!$route->isFor($connection)) {
-            return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
-        }
-
         $earlier = $invoice === null ? $this->issuer->unsettled($connection, $order) : null;
 
         if ($earlier !== null) {
             // An attempt that may have landed is recovered first: the gates below hold back only a new create.
-            [$invoice, $drift] = $this->recover($connection, $order, $client, $route, $trigger, $capture, $triggerAt, $earlier);
+            [$invoice, $drift] = $this->recover($connection, $order, $client, $trigger, $capture, $triggerAt, $earlier);
             $this->issuer->holdFor($connection, $order, $orderState);
             $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
-        } elseif ($invoice === null) {
+        } else {
+            $route = $this->router->route($order);
+
+            if ($invoice !== null) {
+                $this->ensurePinned($connection, $order, $route);
+            } elseif (!$route->isFor($connection)) {
+                return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
+            }
+        }
+
+        if ($invoice === null) {
             if ($capture !== null) {
                 $this->mayIssue($connection, $order, $capture);
             }
@@ -226,18 +229,31 @@ final class InvoiceExporter
      * The recovery of a create that may have landed (pending) or was answered (created), before eligibility, the
      * payments' coverage or the recipient are looked at again: an invoice that exists is adopted and recorded whatever
      * the order became, and changeHold() holds it when the order changed. Proven absent, the next run starts a new
-     * create through every gate. Peppol is expected as the attempt was decided.
+     * create through every gate. Peppol is expected as the attempt was decided. A step that needs the current order
+     * (its route and pin, the build: lines, mappings, tax, buyer) cannot block the lookup: when it fails, the create
+     * is recovered from its intent alone (recoverFromIntent, `unbuildable`).
      *
      * @return array{0: IssuedInvoice, 1: ?int} the invoice and the drift of its total from the draft (sent again only)
      * @throws EfakturaException
      */
-    private function recover(Connection $connection, OrderSnapshot $order, EfakturaClient $client, RouteDecision $route, string $trigger, ?Capture $capture,
+    private function recover(Connection $connection, OrderSnapshot $order, EfakturaClient $client, string $trigger, ?Capture $capture,
         ?\DateTimeImmutable $triggerAt, CreateIntent $earlier): array
     {
-        $this->ensurePinned($connection, $order, $route);
+        $absent = static fn () => throw new Transient(Transient::UNKNOWN, "The earlier create of order {$order->localId} was proven not issued; the next run checks the order before a new one.", null, false);
 
-        [$invoice, $draft] = $this->issuer->issue($connection, $order, $this->draft($connection, $order, $trigger, $capture, $triggerAt), $client, self::DOCUMENT_TYPE,
-            static fn () => throw new Transient(Transient::UNKNOWN, "The earlier create of order {$order->localId} was proven not issued; the next run checks the order before a new one.", null, false));
+        try {
+            $this->ensurePinned($connection, $order, $this->router->route($order));
+        } catch (EfakturaException $e) {
+            $this->recoverFromIntent($connection, $earlier, $client, 'unbuildable', $e->errorCode);
+            $absent();
+        }
+
+        try {
+            [$invoice, $draft] = $this->issuer->issue($connection, $order, $this->draft($connection, $order, $trigger, $capture, $triggerAt), $client, self::DOCUMENT_TYPE, $absent);
+        } catch (Unbuildable $e) {
+            $this->recoverFromIntent($connection, $earlier, $client, 'unbuildable', $e->errorCode);
+            $absent();
+        }
 
         $this->references->attach($connection, $order, $invoice, ['peppol' => ['expected' => $earlier->peppolExpected === true, 'reasons' => ['recovered_attempt']]]);
 
@@ -257,22 +273,26 @@ final class InvoiceExporter
     }
 
     /**
-     * The recovery of a create whose order cannot be read (InvoiceIssuer::recoverStored): an invoice found is held on
-     * ORDER_CHANGED_AFTER_ISSUE until the order can be read and the review is closed; it is recorded in K44 then.
+     * The recovery of a create whose order cannot be read (`unreadable`) or no longer builds an invoice
+     * (`unbuildable`), from its intent alone (InvoiceIssuer::recoverStored): an invoice found is held on
+     * ORDER_CHANGED_AFTER_ISSUE with that field and the failure's code (never its values) until the order can be used
+     * again and the review is closed; it is recorded in K44 then, as its record needs the order.
      *
      * Returns only when the attempt is proven absent: there is no invoice to keep.
      *
      * @throws EfakturaException ReviewRequired (the hold), InDoubt while it is not known
      */
-    public function recoverUnreadable(Connection $connection, CreateIntent $earlier, EfakturaClient $client): void
+    public function recoverFromIntent(Connection $connection, CreateIntent $earlier, EfakturaClient $client, string $reason, ?string $code = null): void
     {
-        $invoice = $this->issuer->recoverStored($connection, $earlier, $client);
+        $invoice = $this->issuer->recoverStored($connection, $earlier, $client, $reason);
 
         if ($invoice !== null) {
-            throw new ReviewRequired(ReviewRequired::ORDER_CHANGED_AFTER_ISSUE, "Order {$earlier->orderLocalId} cannot be read; its invoice {$invoice->label()} exists in efaktura.sk"
-                . ' and is held: it is recorded once the order can be read, and sent only after the review is closed.',
+            throw new ReviewRequired(ReviewRequired::ORDER_CHANGED_AFTER_ISSUE, "Order {$earlier->orderLocalId} cannot be " . ($reason === 'unreadable' ? 'read' : 'built into an invoice')
+                . ($code === null ? '' : " ({$code})") . "; its invoice {$invoice->label()} exists in efaktura.sk and is held: it is recorded once the order can be used again,"
+                . ' and sent only after the review is closed.',
                 BuyerPayload::subjectKeyFor($earlier->commerceSource, $earlier->orderLocalId),
-                ['order_id' => $earlier->orderLocalId, 'invoice_id' => $invoice->id, 'fields' => ['unreadable'], 'attempts' => $earlier->attempt], true,
+                array_filter(['order_id' => $earlier->orderLocalId, 'invoice_id' => $invoice->id, 'fields' => [$reason], 'code' => $code, 'attempts' => $earlier->attempt],
+                    static fn ($v) => $v !== null), true,
                 [['source' => $earlier->commerceSource, 'entity_type' => 'order', 'entity_id' => $earlier->orderLocalId]]);
         }
 

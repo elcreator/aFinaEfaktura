@@ -228,18 +228,17 @@ final class InvoiceDelivery
     {
         $client = $this->clients->forConnection($connection);
 
+        // Any refusal of the order (unknown, no source, another environment) is recovered from the intent alone.
         try {
             $order = $this->orders->readAny($connection, $earlier->orderLocalId);
         } catch (OrderRefused $e) {
-            if (in_array($e->errorCode, [OrderRefused::ORDER_NOT_FOUND, OrderRefused::ORDER_SOURCE_MISSING], true)) {
-                $this->exporter->recoverUnreadable($connection, $earlier, $client); // returns only when proven absent
-            }
+            $this->exporter->recoverFromIntent($connection, $earlier, $client, 'unreadable', $e->errorCode); // returns only when proven absent
 
             throw $e;
         }
 
         if ($order->source !== $earlier->commerceSource) {
-            $this->exporter->recoverUnreadable($connection, $earlier, $client);
+            $this->exporter->recoverFromIntent($connection, $earlier, $client, 'unreadable', OrderRefused::ORDER_NOT_FOUND);
 
             return ['skipped' => 'other_source', 'order_local_id' => $earlier->orderLocalId];
         }

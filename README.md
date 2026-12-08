@@ -319,8 +319,8 @@ each order:
    dismissing the review accepts the invoice as it is, and the send and the payment follow. Correcting or cancelling
    the invoice is planned for a later card (EF08). If the invoice is proven absent, the changed order is created anew.
    This recovery also runs for an order cancelled or deleted since the request; such an invoice is held the same way.
-   If the order cannot be read at all, the invoice is looked up by the stored order number and held; it is recorded
-   in K44 once the order can be read again.
+   If the order cannot be read at all, or no longer builds an invoice (lines, mappings, tax, buyer), the invoice is
+   looked up by the stored order number and held; it is recorded in K44 once the order can be used again.
 4. The invoice is recorded in aFina's legal documents (K44) before the send, with the recipient, the variable
    symbol and the `issue_by` deadline.
 5. The invoice is sent through Peppol after a preflight (`peppol.preflight`). Missing credits, a send day that has

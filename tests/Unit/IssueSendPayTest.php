@@ -877,6 +877,63 @@ it('recovers a lost create of an order that cannot be read from its intent alone
         ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
 });
 
+it('recovers a lost create from its intent when the changed order no longer builds, and holds it without a send', function (string $change, string $code) {
+    $mapped = $change === 'mapping removed';
+
+    if ($mapped) {
+        efakturaMapping($this->s['connection'], \Elcreator\aFinaEfaktura\Mappings\MappingDomains::VAT_RATE, 'rate:20', ['vat_rate' => '23']);
+    }
+
+    ($this->order)($mapped ? ['lines' => [efakturaLine(['taxRate' => '20'])]] : []);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+
+    if ($mapped) {
+        $repo = new \Elcreator\aFina\Mappings\MappingRepository();
+        $query = new \Elcreator\aFina\Mappings\MappingQuery(\Elcreator\aFinaEfaktura\Mappings\MappingDomains::VAT_RATE, 'rate:20', $this->s['connection']->id(), 'test', '');
+        $repo->delete($this->s['connection']->id(), 'test', \Elcreator\aFinaEfaktura\Mappings\MappingDomains::VAT_RATE, 'rate:20', $repo->getExact($query)->revision, 'operator-1', 'Removed.');
+    } else {
+        ($this->order)(['lines' => [efakturaLine(['quantity' => '0'])]]);
+    }
+
+    $held = ($this->deliver)();
+    $again = ($this->deliver)();
+    $invoice = ($this->invoices)()[0];
+    $intent = DB::table('efaktura_create_intents')->first();
+    $details = json_decode((string) DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->value('details'), true);
+
+    expect([$held->kind, $held->code, $again->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE', 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and([$intent->status, $intent->invoice_id, $intent->changed_fields])->toBe(['created', $invoice['id'], 'unbuildable'])
+        ->and($details)->toMatchArray(['order_id' => '1001', 'invoice_id' => $invoice['id'], 'fields' => ['unbuildable'], 'code' => $code])
+        ->and(array_keys($details))->toEqualCanonicalizing(['order_id', 'invoice_id', 'fields', 'code', 'attempts'])
+        ->and($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()))->toBeNull()
+        ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent')
+        ->and($invoice['payments'])->toBe([])
+        ->and(($this->invoices)())->toHaveCount(1);
+})->with([
+    'lines changed' => ['lines changed', 'LINE_QUANTITY_INVALID'],
+    'mapping removed' => ['mapping removed', 'INVALID_VAT_RATE'],
+]);
+
+it('gives the normal build error once a lost create whose order no longer builds is proven absent', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->order)(['lines' => [efakturaLine(['quantity' => '0'])]]);
+
+    $proven = ($this->deliver)();
+    $normal = ($this->deliver)();
+
+    expect($proven->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and(DB::table('efaktura_create_intents')->value('status'))->toBe('failed')
+        ->and([$normal->kind, $normal->code])->toBe([DeliveryOutcome::PERMANENT, 'line_quantity_invalid'])
+        ->and(DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->count())->toBe(0)
+        ->and(($this->invoices)())->toBe([])
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
+});
+
 it('leaves an order pinned to another connection to that connection, issuing nothing', function () {
     $order = ($this->order)();
     $this->s['router']->pin($order, new \Elcreator\aFinaEfaktura\Routing\RouteDecision('0192a4f0-7c1e-7d3a-9b1e-0000000000ee', 'rule'));

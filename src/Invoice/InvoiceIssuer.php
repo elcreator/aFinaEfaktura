@@ -20,6 +20,7 @@ use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
+use Elcreator\aFinaEfaktura\Exceptions\Unbuildable;
 use Elcreator\aFinaEfaktura\Http\EfakturaClient;
 use Elcreator\aFinaEfaktura\Review\ReviewItem;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
@@ -103,7 +104,12 @@ final class InvoiceIssuer
         $refused = null;
         $sent = null;
         $doubt = null;
-        $current = $build($this->dated($connection, $intent->issueDate));
+        try {
+            $current = $build($this->dated($connection, $intent->issueDate));
+        } catch (EfakturaException $e) {
+            // While an attempt may have landed, the current order's failure must not block its lookup.
+            throw $intent->status === CreateIntents::FAILED ? $e : new Unbuildable($e->errorCode, $e);
+        }
         // Recovery reads by the number the attempt was sent with; an intent from before it was stored falls back.
         $orderNumber = $intent->orderNumber ?? self::orderNumber($current) ?? '';
         $changed = array_keys(array_filter([
@@ -220,13 +226,13 @@ final class InvoiceIssuer
     }
 
     /**
-     * The recovery of an attempt whose order cannot be read: from the intent alone, by its stored order number, never
-     * sending anything. Found, the invoice is adopted with `unreadable` among the changed fields (its hold); null when
-     * it is not known (yet) or proven absent (the intent is then failed).
+     * The recovery of an attempt whose order cannot be read or built: from the intent alone, by its stored order
+     * number, never sending anything. Found, the invoice is adopted with `$reason` (`unreadable`, `unbuildable`) as
+     * the changed field (its hold); null when it is not known (yet) or proven absent (the intent is then failed).
      *
      * @throws ReviewRequired IN_DOUBT_AMBIGUOUS
      */
-    public function recoverStored(Connection $connection, CreateIntent $intent, EfakturaClient $client): ?IssuedInvoice
+    public function recoverStored(Connection $connection, CreateIntent $intent, EfakturaClient $client, string $reason = 'unreadable'): ?IssuedInvoice
     {
         if ($intent->orderNumber === null) {
             return null; // nothing to look it up by
@@ -236,8 +242,8 @@ final class InvoiceIssuer
         $result = $this->runner->run(
             self::request($connection, $intent->operationKey, $intent->commerceSource, $intent->orderLocalId, $intent->documentType),
             static fn (): array => throw new OperationNotSentException('The order cannot be read; nothing is sent.'),
-            function (OperationContext $context) use ($connection, $client, $intent, &$doubt): Recovery {
-                return $this->recover($connection, $client, $intent, (string) $intent->orderNumber, $intent->documentType, $context, ['unreadable'], $doubt);
+            function (OperationContext $context) use ($connection, $client, $intent, $reason, &$doubt): Recovery {
+                return $this->recover($connection, $client, $intent, (string) $intent->orderNumber, $intent->documentType, $context, [$reason], $doubt);
             },
         );
 
