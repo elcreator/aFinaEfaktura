@@ -328,5 +328,8 @@ return [
     'console_webhooks_rotate_pending' => 'The old endpoint could not be removed; both secrets stay valid. Run the rotation again.',
     'console_webhooks_rotate_again' => 'The rotation stopped; the secrets it stored stay valid. Run it again to finish.',
     'console_webhooks_rotated' => 'The webhook signing secret was replaced; the endpoint is now :id.',
+    'console_webhooks_busy' => 'A webhook change for this connection is in progress; nothing was changed. Try again when it has finished.',
+    'console_webhooks_lease_lost' => 'This webhook change took too long and another run took it over; it stopped without writing. The other run finishes it.',
+    'console_webhooks_cleanup_pending' => 'Some endpoints of this URL could not be removed yet; the next install, rotation or poll removes them.',
     'console_poll_queued' => 'Queued the efaktura.sk poll of :count connections.',
 ];

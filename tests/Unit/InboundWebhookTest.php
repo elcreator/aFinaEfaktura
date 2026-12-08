@@ -266,6 +266,148 @@ it('does not report an endpoint as installed when the stored secret belongs to a
         ->and($this->s['verifier']->verify(($this->sign)(($this->body)()), $after)->eventType)->toBe('peppol.document.sent');
 })->with(['another endpoint' => ['wh-other'], 'no pairing stored' => [null]]);
 
+it('refuses a second webhook run while one holds the connection: one endpoint, the second changes nothing', function () {
+    efakturaInstallWebhook($this->s);
+    $second = null;
+    $first = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],
+        function (string $phase) use (&$second): void {
+            if ($phase === 'created_next') {
+                $second = efakturaCatch(fn () => $this->s['webhooks']->rotate(efakturaFresh($this->s, $this->connection)));
+            }
+        });
+
+    $done = $first->rotate(efakturaFresh($this->s, $this->connection));
+    $hooks = $this->fake->organization(FakeEfaktura::ORG)['webhooks'];
+
+    expect($second)->toBeInstanceOf(\LogicException::class)
+        ->and($second->getMessage())->toBe('console_webhooks_busy')
+        ->and($this->fake->calls('POST', '/v1/agent/webhooks'))->toHaveCount(2)
+        ->and(array_column($hooks, 'id'))->toBe([$done['id']])
+        ->and(efakturaFresh($this->s, $this->connection)->config()['webhook']['rotation']['phase'])->toBe('done')
+        ->and(DB::table(\Elcreator\aFinaEfaktura\Support\Leases::TABLE)->count())->toBe(0);
+});
+
+it('takes over the lease of a run that died once it has expired, and finishes the rotation from its phase', function () {
+    efakturaInstallWebhook($this->s);
+    $crashing = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],
+        static fn (string $phase) => $phase === 'promoted' ? throw new \RuntimeException('stopped') : null);
+    efakturaCatch(fn () => $crashing->rotate(efakturaFresh($this->s, $this->connection)));
+    // The run died holding its lease.
+    DB::table(\Elcreator\aFinaEfaktura\Support\Leases::TABLE)->insert(['name' => 'webhooks:' . $this->connection->id(), 'owner' => 'dead',
+        'expires_at' => $this->fake->now()->modify('+600 seconds')->format('Y-m-d H:i:s')]);
+    $deletes = count($this->fake->calls('DELETE', '/v1/agent/webhooks/*'));
+
+    $busy = efakturaCatch(fn () => $this->s['webhooks']->rotate(efakturaFresh($this->s, $this->connection)));
+    $held = efakturaFresh($this->s, $this->connection)->config()['webhook']['rotation']['phase'];
+    efakturaTravel($this->fake, 601);
+    $done = $this->s['webhooks']->rotate(efakturaFresh($this->s, $this->connection));
+
+    expect($busy->getMessage())->toBe('console_webhooks_busy')
+        ->and($held)->toBe('promoted')
+        ->and(count($this->fake->calls('DELETE', '/v1/agent/webhooks/*')))->toBe($deletes + 1)
+        ->and(array_column($this->fake->organization(FakeEfaktura::ORG)['webhooks'], 'id'))->toBe([$done['id']])
+        ->and(efakturaFresh($this->s, $this->connection)->config()['webhook']['rotation']['phase'])->toBe('done')
+        ->and($this->s['verifier']->verify(($this->sign)(($this->body)()), efakturaFresh($this->s, $this->connection))->eventType)->toBe('peppol.document.sent');
+});
+
+it('never writes from a run whose expired lease another run took over', function () {
+    efakturaInstallWebhook($this->s);
+    $taken = null;
+    $stale = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],
+        function (string $phase) use (&$taken): void {
+            if ($phase === 'created_next') {
+                efakturaTravel($this->fake, 601);
+                $this->s['webhooks']->rotate(efakturaFresh($this->s, $this->connection));
+                $taken = [efakturaFresh($this->s, $this->connection)->config(), $this->s['repo']->credentials($this->connection->id())];
+            }
+        });
+
+    $lost = efakturaCatch(fn () => $stale->rotate(efakturaFresh($this->s, $this->connection)));
+    $after = efakturaFresh($this->s, $this->connection);
+    $hooks = $this->fake->organization(FakeEfaktura::ORG)['webhooks'];
+
+    expect($lost->getMessage())->toBe('console_webhooks_lease_lost')
+        ->and([$after->config(), $this->s['repo']->credentials($this->connection->id())])->toBe($taken)
+        ->and($after->config()['webhook']['rotation']['phase'])->toBe('done')
+        ->and(array_column($hooks, 'id'))->toBe([$after->config()['webhook']['id']])
+        ->and($this->s['verifier']->verify(($this->sign)(($this->body)()), $after)->eventType)->toBe('peppol.document.sent');
+});
+
+it('removes other endpoints of its URL on an install that keeps the endpoint, and retries a failed removal on the hourly poll', function () {
+    $install = new \Elcreator\aFinaEfaktura\Console\WebhooksInstallCommand();
+    $install->setLaravel(\Illuminate\Container\Container::getInstance());
+    $first = efakturaInstallWebhook($this->s);
+    $this->fake->addWebhook(FakeEfaktura::ORG, $first['url'], ['peppol.*']);
+    $orphan = end($this->fake->state()->organizations[FakeEfaktura::ORG]['webhooks'])['id'];
+
+    $kept = $this->s['webhooks']->install(efakturaFresh($this->s, $this->connection), $first['url']);
+    $this->fake->addWebhook(FakeEfaktura::ORG, $first['url'], ['peppol.*']);
+    $stuck = end($this->fake->state()->organizations[FakeEfaktura::ORG]['webhooks'])['id'];
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(503), 'DELETE', '/v1/agent/webhooks/*', 1000);
+    [$code, $out] = efakturaRun($install, ['connection' => $this->connection->id(), '--url' => 'https://shop.example.test'], $this->s['connections'], $this->s['webhooks']);
+    $flagged = efakturaFresh($this->s, $this->connection)->config()['webhook'];
+    $this->fake->clearFaults();
+    $early = $this->s['poller']->run(efakturaFresh($this->s, $this->connection));
+    efakturaTravel($this->fake, 3600);
+    $due = $this->s['poller']->due(efakturaFresh($this->s, $this->connection));
+    $retried = $this->s['poller']->run(efakturaFresh($this->s, $this->connection));
+    $after = efakturaFresh($this->s, $this->connection)->config()['webhook'];
+
+    expect($kept)->toMatchArray(['id' => $first['id'], 'created' => false, 'removed' => [$orphan]])
+        ->and($kept)->not->toHaveKey('cleanup_pending')
+        ->and($code)->toBe(0)
+        ->and($out)->toContain('installed already')
+        ->and($out)->toContain('could not be removed yet')
+        ->and($flagged['cleanup_pending'])->toBeTrue()
+        ->and($early)->not->toHaveKey('webhook_cleanup')
+        ->and($due)->toBeTrue()
+        ->and($retried['webhook_cleanup'])->toBe('done')
+        ->and($after)->not->toHaveKey('cleanup_pending')
+        ->and(array_column($this->fake->organization(FakeEfaktura::ORG)['webhooks'], 'id'))->toBe([$first['id']])
+        ->and($stuck)->not->toBe($first['id']);
+});
+
+it('backs a poll cleanup off for an hour while a stopped rotation holds it, and while another run holds the lease', function () {
+    $first = efakturaInstallWebhook($this->s);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(503), 'GET', '/v1/agent/webhooks', 1000);
+    $this->s['webhooks']->install(efakturaFresh($this->s, $this->connection), $first['url']);
+    $this->fake->clearFaults();
+    $crashing = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],
+        static fn (string $phase) => $phase === 'created_next' ? throw new \RuntimeException('stopped') : null);
+    efakturaCatch(fn () => $crashing->rotate(efakturaFresh($this->s, $this->connection)));
+    efakturaTravel($this->fake, 3600);
+
+    $due = $this->s['poller']->due(efakturaFresh($this->s, $this->connection));
+    $receipt = $this->s['poller']->run(efakturaFresh($this->s, $this->connection));
+    $after = $this->s['poller']->due(efakturaFresh($this->s, $this->connection));
+    efakturaTravel($this->fake, 3600);
+    $lease = (new \Elcreator\aFinaEfaktura\Support\Leases($this->s['clock']))->acquire('webhooks:' . $this->connection->id(), 600);
+    $busy = $this->s['poller']->due(efakturaFresh($this->s, $this->connection));
+    $install = new \Elcreator\aFinaEfaktura\Console\WebhooksInstallCommand();
+    $install->setLaravel(\Illuminate\Container\Container::getInstance());
+    [$code, $out] = efakturaRun($install, ['connection' => $this->connection->id(), '--url' => 'https://shop.example.test'], $this->s['connections'], $this->s['webhooks']);
+
+    expect([$due, $receipt['webhook_cleanup'], $after, $busy])->toBe([true, 'pending', false, false])
+        ->and($lease)->toBeString()
+        ->and($code)->toBe(1)
+        ->and($out)->toContain('webhook change for this connection is in progress');
+});
+
+it('clears a pending cleanup on the next install or rotation run', function (bool $byRotation) {
+    $first = efakturaInstallWebhook($this->s);
+    $this->fake->addWebhook(FakeEfaktura::ORG, $first['url'], ['peppol.*']);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(503), 'GET', '/v1/agent/webhooks', 1000);
+    $pending = $this->s['webhooks']->install(efakturaFresh($this->s, $this->connection), $first['url']);
+    $this->fake->clearFaults();
+
+    $byRotation ? $this->s['webhooks']->rotate(efakturaFresh($this->s, $this->connection)) : $this->s['webhooks']->install(efakturaFresh($this->s, $this->connection), $first['url']);
+    $after = efakturaFresh($this->s, $this->connection)->config()['webhook'];
+
+    expect($pending)->toMatchArray(['created' => false, 'cleanup_pending' => true])
+        ->and($after)->not->toHaveKey('cleanup_pending')
+        ->and(array_column($this->fake->organization(FakeEfaktura::ORG)['webhooks'], 'id'))->toBe([$after['id']]);
+})->with(['install' => [false], 'rotation' => [true]]);
+
 it('takes a 404 on deleting the old endpoint as deleted when a rotation goes on', function () {
     $install = efakturaInstallWebhook($this->s);
     $crashing = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],

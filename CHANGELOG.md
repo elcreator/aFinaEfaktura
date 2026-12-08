@@ -38,7 +38,11 @@ All notable changes to this package are recorded here. The format follows
   first read that fails, and a send or `SENT` brings a daily read forward to `poll.events_minutes`, in the transaction
   of the watch row. Install stores an endpoint and its secret in one write, with `webhook.secret_endpoint_id`; an
   endpoint whose stored secret belongs to another one is not taken as installed. Install replaces an endpoint for
-  another URL through the rotation.
+  another URL through the rotation. Install, rotation and cleanup hold a per-connection lease (the table
+  `efaktura_leases`, Support\Leases): a second run is refused (`console_webhooks_busy`), an expired lease is taken
+  over, and a run whose lease was taken over never writes (`console_webhooks_lease_lost`). Install removes other
+  endpoints of its URL; one it cannot remove leaves `webhook.cleanup_pending`, reported by the command and retried by
+  the next install, rotation or the poll, at most hourly.
 - An inbound fact is one by its invoice, kind, state, provider time and message id (the setting
   `webhooks.event_identity`: by the provider's event id). Two deliveries of one time under different message ids are
   both kept, and their conflict is reviewed.

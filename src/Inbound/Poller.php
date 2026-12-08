@@ -59,15 +59,17 @@ final class Poller
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly ?Webhooks $webhooks = null,
     ) {
     }
 
-    /** Whether the connection has a status read or an event list read due. */
+    /** Whether the connection has a status read, an event list read or a webhook cleanup due. */
     public function due(Connection $connection): bool
     {
         $now = $this->clock->now();
 
-        return $this->sent->hasDue($connection->id(), $now) || $this->eventsDue($connection, $now) || $this->discoveryDue($connection);
+        return $this->sent->hasDue($connection->id(), $now) || $this->eventsDue($connection, $now) || $this->discoveryDue($connection)
+            || ($this->webhooks?->cleanupDue($connection) ?? false);
     }
 
     /** @return array<string, mixed> the receipt */
@@ -80,6 +82,15 @@ final class Poller
         $now = $this->clock->now();
         $minutes = (int) $this->settings->get($connection, 'poll.minutes', 5);
         $receipt = ['queued' => [], 'status_unknown' => []] + $this->discover($connection, $now);
+
+        if ($this->webhooks?->cleanupDue($connection) ?? false) {
+            try {
+                $receipt['webhook_cleanup'] = $this->webhooks->cleanup($connection);
+            } catch (\LogicException|EfakturaException) {
+                // Another webhook run holds the connection, or efaktura.sk failed: the next poll tries again.
+                $receipt['webhook_cleanup'] = 'pending';
+            }
+        }
 
         foreach ($this->sent->due($connection->id(), $now, self::BATCH) as $row) {
             $next = SentDocuments::nextPoll(SentDocuments::time((string) $row->sent_at) ?? $now, $now, $minutes);

@@ -35,7 +35,7 @@ class WebhooksInstallCommand extends Command
         try {
             $url = Webhooks::url($connection, $this->option('url') ?: Webhooks::siteUrl());
             $result = $webhooks->install($connection, $url);
-        } catch (\InvalidArgumentException|\UnexpectedValueException $e) {
+        } catch (\LogicException|\UnexpectedValueException $e) {
             $this->error(Lang::get($e->getMessage()));
 
             return self::FAILURE;
@@ -60,6 +60,10 @@ class WebhooksInstallCommand extends Command
 
         if ($result['removed'] !== []) {
             $this->line(Lang::get('console_webhooks_removed', ['ids' => implode(', ', $result['removed'])]));
+        }
+
+        if ($result['cleanup_pending'] ?? false) {
+            $this->warn(Lang::get('console_webhooks_cleanup_pending'));
         }
 
         return self::SUCCESS;

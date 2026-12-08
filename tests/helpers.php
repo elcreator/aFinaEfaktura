@@ -789,11 +789,12 @@ function efakturaInbound(FakeEfaktura $fake, array $package = [], array $connect
             $manager->test($connection->id());
         });
     $s['checkpoints'] = new \Elcreator\aFina\Checkpoints\CheckpointRepository();
-    $s['poller'] = new \Elcreator\aFinaEfaktura\Inbound\Poller($s['clients'], $s['checkpoints'], $s['queries'], $s['sent'], $s['facts'], $s['inboundQueue'], $s['reviews'], $s['settings'], $s['clock']);
+    $s['webhooks'] = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($s['repo'], $s['clients'], $s['clock']);
+    $s['poller'] = new \Elcreator\aFinaEfaktura\Inbound\Poller($s['clients'], $s['checkpoints'], $s['queries'], $s['sent'], $s['facts'], $s['inboundQueue'], $s['reviews'], $s['settings'], $s['clock'],
+        $s['webhooks']);
     $s['pollJob'] = new \Elcreator\aFinaEfaktura\Inbound\PollJob($s['repo'], $s['poller'], $s['settings']);
     $s['jobs']->register(\Elcreator\aFinaEfaktura\Inbound\InboundJob::TYPE, $s['inboundJob']);
     $s['jobs']->register(\Elcreator\aFinaEfaktura\Inbound\PollJob::TYPE, $s['pollJob']);
-    $s['webhooks'] = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($s['repo'], $s['clients'], $s['clock']);
     $s['verifier'] = new \Elcreator\aFinaEfaktura\Inbound\WebhookVerifier($s['repo'], $s['settings'], $s['clock']);
     $s['processor'] = new \Elcreator\aFinaEfaktura\Inbound\WebhookProcessor($s['queries'], $s['facts'], $s['inboundQueue']);
     $s['webhookRegistry'] = new \Elcreator\aFina\Webhooks\WebhookRegistry();

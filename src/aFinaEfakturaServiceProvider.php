@@ -220,6 +220,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            $app->make(Webhooks::class),
         ));
         $this->app->singleton(PollJob::class, static fn ($app) => new PollJob($app->make(ConnectionRepository::class), $app->make(Poller::class), $app->make(Settings::class)));
     }
