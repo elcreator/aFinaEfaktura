@@ -6,16 +6,28 @@ namespace Elcreator\aFinaEfaktura;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
+use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnections;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnectionSource;
 use Elcreator\aFinaEfaktura\Console\DoctorCommand;
+use Elcreator\aFinaEfaktura\Console\MappingsCheckCommand;
+use Elcreator\aFinaEfaktura\Console\MappingsExportCommand;
+use Elcreator\aFinaEfaktura\Console\MappingsImportCommand;
 use Elcreator\aFinaEfaktura\Console\OrganizationsCommand;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
+use Elcreator\aFinaEfaktura\Items\LineItems;
+use Elcreator\aFinaEfaktura\Mappings\EfakturaMappings;
+use Elcreator\aFinaEfaktura\Mappings\EfakturaMappingValidator;
+use Elcreator\aFinaEfaktura\Mappings\MappingTransfer;
 use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
 use Elcreator\aFinaEfaktura\Quota\QuotaBudget;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
+use Elcreator\aFinaEfaktura\Routing\Router;
 use Elcreator\aFinaEfaktura\Support\KernelSupport;
 use Elcreator\aFinaEfaktura\Support\Settings;
 use EvolutionCMS\ServiceProvider;
@@ -49,7 +61,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectionFlags::class, static fn () => new ConnectionFlags());
         $this->app->singleton(QuotaBudget::class, static fn ($app) => new QuotaBudget($app->make(Settings::class), $app->make(ConnectionFlags::class)));
         $this->app->singleton(OrganizationSnapshots::class, static fn ($app) => new OrganizationSnapshots($app->make(ConnectionRepository::class), $app->make(ConnectionFlags::class)));
-        $this->app->singleton(ReviewQueue::class, static fn () => new ReviewQueue());
+        $this->app->singleton(ReviewQueue::class, static fn ($app) => new ReviewQueue(null, $app->make(Parking::class)));
         $this->app->singleton(EfakturaConnections::class, static fn ($app) => new EfakturaConnections($app->make(ConnectionRepository::class)));
         $this->app->singleton(EfakturaClients::class, static fn ($app) => new EfakturaClients(
             $app->make(ConnectionRepository::class),
@@ -62,6 +74,14 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             is_numeric($max = $app['config']->get('cms.settings.aFina.documents.max_bytes')) ? (int) $max : null,
         ));
+
+        // Routing, buyer, lines and mappings (EF03), built on first use.
+        $this->app->singleton(Router::class, static fn ($app) => new Router($app->make(EfakturaConnections::class), $app->make(ExternalReferenceRepository::class), $app->make(Settings::class)));
+        $this->app->singleton(BuyerPayload::class, static fn ($app) => new BuyerPayload($app->make(Settings::class)));
+        $this->app->singleton(EfakturaMappings::class, static fn ($app) => new EfakturaMappings($app->make(MappingRepository::class), $app->make(Settings::class)));
+        $this->app->singleton(EfakturaMappingValidator::class, static fn ($app) => new EfakturaMappingValidator($app->make(EfakturaConnections::class), $app->make(Settings::class)));
+        $this->app->singleton(MappingTransfer::class, static fn ($app) => new MappingTransfer($app->make(MappingRepository::class), $app->make(Settings::class)));
+        $this->app->singleton(LineItems::class, static fn ($app) => new LineItems($app->make(EfakturaMappings::class), $app->make(Settings::class)));
 
         // The efaktura.sk kind in aFina's Connections tab (with Connect), `afina:connection:*` commands and agent tools.
         $this->whenResolved(ConnectionSources::class, static function (ConnectionSources $sources, Container $app): void {
@@ -76,7 +96,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([OrganizationsCommand::class, DoctorCommand::class]);
+        $this->commands([OrganizationsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class]);
     }
 
     /** The shop's name for the OAuth client name; empty when the CMS cannot tell. */

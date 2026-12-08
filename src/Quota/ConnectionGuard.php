@@ -99,7 +99,7 @@ final class ConnectionGuard implements RequestGuard
                 if ($current->throttledUntil()?->getTimestamp() !== $resume->getTimestamp()) {
                     // The first call held back this month: later ones neither count up nor reopen a resolved item.
                     $this->connections->throttle($current->id(), $resume);
-                    $this->reviews?->open($current->id(), $current->environment(), ReviewQueue::QUOTA_EXHAUSTED, 'month:' . $this->quota->month($current),
+                    $this->reviews?->raise($current->id(), $current->environment(), ReviewQueue::QUOTA_EXHAUSTED, 'month:' . $this->quota->month($current),
                         ['resume_at' => $resume->format('Y-m-d\TH:i:s\Z')]);
                 }
 
@@ -152,7 +152,7 @@ final class ConnectionGuard implements RequestGuard
             $this->quota->markRefused($this->connection);
             $until = $this->quota->resumeAt($this->connection);
             $this->connections->throttle($this->connection->id(), $until);
-            $this->reviews?->open($this->connection->id(), $this->connection->environment(), ReviewQueue::QUOTA_EXHAUSTED, 'month:' . $this->quota->month($this->connection),
+            $this->reviews?->raise($this->connection->id(), $this->connection->environment(), ReviewQueue::QUOTA_EXHAUSTED, 'month:' . $this->quota->month($this->connection),
                 ['resume_at' => $until->format('Y-m-d\TH:i:s\Z')]);
         }
 

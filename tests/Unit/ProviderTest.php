@@ -212,3 +212,19 @@ it('adds no connection kind on an aFina without OAuth connect', function () {
 
     expect($app->make(ConnectionSources::class)->schema('efaktura'))->toBeNull();
 });
+
+it('builds the routing, buyer, line and mapping services on first use and lists the mapping commands', function () {
+    $app = efakturaBoot();
+    (new aFinaEfakturaServiceProvider($app))->register();
+    $source = (string) file_get_contents(efakturaPath('src/aFinaEfakturaServiceProvider.php'));
+
+    foreach ([\Elcreator\aFinaEfaktura\Routing\Router::class, \Elcreator\aFinaEfaktura\Buyers\BuyerPayload::class, \Elcreator\aFinaEfaktura\Items\LineItems::class,
+        \Elcreator\aFinaEfaktura\Mappings\EfakturaMappings::class, \Elcreator\aFinaEfaktura\Mappings\EfakturaMappingValidator::class,
+        \Elcreator\aFinaEfaktura\Mappings\MappingTransfer::class] as $class) {
+        expect($app->make($class))->toBeInstanceOf($class)->toBe($app->make($class));
+    }
+
+    foreach (['MappingsExportCommand', 'MappingsImportCommand', 'MappingsCheckCommand'] as $command) {
+        expect($source)->toContain($command . '::class');
+    }
+});

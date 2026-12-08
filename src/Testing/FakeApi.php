@@ -200,6 +200,10 @@ final class FakeApi
             $details[] = ['field' => 'customer.name', 'message' => 'Povinné pole.'];
         }
 
+        if (is_array($customer)) {
+            $details = [...$details, ...$this->customerShape($customer)];
+        }
+
         $items = $input['items'] ?? null;
 
         if (!is_array($items) || $items === []) {
@@ -221,6 +225,22 @@ final class FakeApi
 
             if (!is_array($item) || (!is_numeric($item['unit_price'] ?? null) && !is_numeric($item['unit_price_gross'] ?? null))) {
                 $details[] = ['field' => "items[{$i}].unit_price", 'message' => 'Povinné pole.'];
+            }
+
+            $max = $this->fake->switchValue('item_description_max');
+
+            if (is_array($item) && is_int($max) && mb_strlen((string) ($item['description'] ?? '')) > $max) {
+                $details[] = ['field' => "items[{$i}].description", 'message' => "Najviac {$max} znakov."];
+            }
+
+            if (is_array($item) && array_key_exists('tax_treatment', $item) && !$this->accepts('tax_treatment_values', $item['tax_treatment'])) {
+                $details[] = ['field' => "items[{$i}].tax_treatment", 'message' => 'Neplatná hodnota.'];
+            }
+        }
+
+        foreach (['payment_method' => 'payment_method_values', 'language' => 'language_values'] as $field => $switch) {
+            if (array_key_exists($field, $input) && !$this->accepts($switch, $input[$field])) {
+                $details[] = ['field' => $field, 'message' => 'Neplatná hodnota.'];
             }
         }
 
@@ -256,6 +276,54 @@ final class FakeApi
         }
 
         return null;
+    }
+
+    /**
+     * Unknown keys of `customer` and its address, and a country that is no ISO-2 code, while `customer_address_strict`
+     * is on (the address keys are assumed: docs/efaktura-api-notes.md).
+     *
+     * @param array<array-key, mixed> $customer
+     * @return list<array{field: string, message: string}>
+     */
+    private function customerShape(array $customer): array
+    {
+        if (!$this->fake->switchValue('customer_address_strict')) {
+            return [];
+        }
+
+        $details = [];
+
+        foreach (array_diff(array_map('strval', array_keys($customer)), FakeEfaktura::CUSTOMER_KEYS) as $key) {
+            $details[] = ['field' => "customer.{$key}", 'message' => 'Neznáme pole.'];
+        }
+
+        $address = $customer['address'] ?? null;
+
+        if ($address !== null && !is_array($address)) {
+            return [...$details, ['field' => 'customer.address', 'message' => 'Musí byť objekt.']];
+        }
+
+        foreach (array_diff(array_map('strval', array_keys($address ?? [])), FakeEfaktura::ADDRESS_KEYS) as $key) {
+            $details[] = ['field' => "customer.address.{$key}", 'message' => 'Neznáme pole.'];
+        }
+
+        if (isset($address['country']) && (!is_string($address['country']) || preg_match('~^[A-Z]{2}$~', $address['country']) !== 1)) {
+            $details[] = ['field' => 'customer.address.country', 'message' => 'Kód krajiny ISO 3166-1 alpha-2.'];
+        }
+
+        return $details;
+    }
+
+    /** Whether a value passes a list switch: any non-empty string while it is null, else one of its values. */
+    private function accepts(string $switch, mixed $value): bool
+    {
+        $list = $this->fake->switchValue($switch);
+
+        if (!is_string($value) || trim($value) === '') {
+            return false;
+        }
+
+        return !is_string($list) || in_array($value, array_map('trim', explode(',', $list)), true);
     }
 
     /**

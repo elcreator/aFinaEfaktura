@@ -49,6 +49,8 @@ function efakturaBoot(bool $migrate = true): Container
     $capsule->setEventDispatcher(new Dispatcher(new Container()));
     $capsule->setAsGlobal();
     $capsule->bootEloquent();
+    // As Laravel's DatabaseServiceProvider does on a site: after-commit callbacks inside a caller's transaction.
+    $capsule->getConnection()->setTransactionManager(new \Illuminate\Database\DatabaseTransactionsManager());
     Model::setConnectionResolver($capsule->getDatabaseManager());
 
     $container->instance('db', $capsule->getDatabaseManager());
@@ -431,4 +433,127 @@ function efakturaRun(\Illuminate\Console\Command $command, array $input, object 
 function efakturaAgentCalls(FakeEfaktura $fake): array
 {
     return array_values(array_filter($fake->calls(), static fn ($call) => str_starts_with($call->path, FakeEfaktura::PREFIX . '/')));
+}
+
+// ---- Orders, buyers and mappings (EF03) -----------------------------------------------------------------------
+
+/** The order source of the suite. */
+const EFAKTURA_TEST_SOURCE = 'demo-shop';
+
+/** Invented Slovak company ids of a buyer (never a real company). */
+const EFAKTURA_BUYER_ICO = '99000001';
+const EFAKTURA_BUYER_DIC = '2099000001';
+const EFAKTURA_BUYER_VAT = 'SK2099000001';
+
+/** A buyer: an invented Slovak company by default. Keys: type, name, company, vatId, email, phone, companyId, taxId. */
+function efakturaCustomer(array $o = []): \Elcreator\aFina\Commerce\OrderCustomer
+{
+    $o += ['company' => 'Example Buyer s.r.o.', 'companyId' => EFAKTURA_BUYER_ICO, 'taxId' => EFAKTURA_BUYER_DIC, 'vatId' => EFAKTURA_BUYER_VAT];
+    $company = $o['company'] !== null || $o['companyId'] !== null || $o['vatId'] !== null;
+
+    return new \Elcreator\aFina\Commerce\OrderCustomer(
+        $o['type'] ?? ($company ? 'company' : 'person'),
+        array_key_exists('name', $o) ? $o['name'] : 'Jana Example',
+        $o['company'],
+        $o['vatId'],
+        null,
+        array_key_exists('email', $o) ? $o['email'] : 'buyer@example.test',
+        array_key_exists('phone', $o) ? $o['phone'] : '+421 900 000 001',
+        $o['companyId'],
+        $o['taxId'],
+    );
+}
+
+/** A private person as the buyer, without company ids. */
+function efakturaPerson(array $o = []): \Elcreator\aFina\Commerce\OrderCustomer
+{
+    return efakturaCustomer($o + ['company' => null, 'companyId' => null, 'taxId' => null, 'vatId' => null]);
+}
+
+/** A billing address in Bratislava; `country` null leaves only `countryText`. */
+function efakturaAddress(array $o = []): \Elcreator\aFina\Commerce\PostalAddress
+{
+    return new \Elcreator\aFina\Commerce\PostalAddress(
+        $o['name'] ?? null,
+        $o['company'] ?? null,
+        array_key_exists('line1', $o) ? $o['line1'] : 'Testová 1',
+        $o['line2'] ?? null,
+        array_key_exists('city', $o) ? $o['city'] : 'Bratislava',
+        array_key_exists('postcode', $o) ? $o['postcode'] : '81101',
+        $o['region'] ?? null,
+        array_key_exists('country', $o) ? $o['country'] : 'SK',
+        $o['countryText'] ?? null,
+    );
+}
+
+/** One order line: 1 × 100.00 EUR at 23 %. Keys: lineKey, sku, variantSku, name, quantity, taxRate, taxCode. */
+function efakturaLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
+{
+    $unit = new \Elcreator\aFina\Events\Money(10000, 'EUR');
+
+    return new \Elcreator\aFina\Commerce\OrderLine(
+        $o['lineKey'] ?? 'l1', 1, 0, $o['sku'] ?? 'FLT-100', $o['sku'] ?? 'FLT-100', $o['name'] ?? 'Water filter', $o['quantity'] ?? '1',
+        $unit, $unit, true, true, array_key_exists('taxRate', $o) ? $o['taxRate'] : '23', $o['taxCode'] ?? null, null, false, null, $o['variantSku'] ?? null,
+    );
+}
+
+/**
+ * An order snapshot of the suite's source. Keys: source, localId, environment, currency, lang, domain, customer
+ * (OrderCustomer|null), billing (PostalAddress|null), lines, paymentMethod.
+ */
+function efakturaOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
+{
+    $currency = $o['currency'] ?? 'EUR';
+
+    return new \Elcreator\aFina\Commerce\OrderSnapshot(
+        $o['source'] ?? EFAKTURA_TEST_SOURCE,
+        (string) ($o['localId'] ?? '1001'),
+        null,
+        1,
+        $o['environment'] ?? 'test',
+        '42',
+        null,
+        [],
+        [],
+        1,
+        1,
+        '2026-12-08T09:00:00Z',
+        '2026-12-08T09:00:00Z',
+        $currency,
+        new \Elcreator\aFina\Events\Money(12300, $currency),
+        $o['lines'] ?? [efakturaLine()],
+        false,
+        'DEMO-1001',
+        null,
+        array_key_exists('customer', $o) ? $o['customer'] : efakturaCustomer(),
+        array_key_exists('billing', $o) ? $o['billing'] : efakturaAddress(),
+        true,
+        null,
+        null,
+        $o['lang'] ?? null,
+        $o['domain'] ?? null,
+        $o['paymentMethod'] ?? null,
+    );
+}
+
+/** Saves a mapping of `$connection` as the operator would (unchecked: the kernel stores values as typed). */
+function efakturaMapping(\Elcreator\aFina\Connections\Connection $connection, string $domain, string $key, mixed $value, string $source = '', string $managedBy = 'local'): \Elcreator\aFina\Mappings\MappingValue
+{
+    $repo = new \Elcreator\aFina\Mappings\MappingRepository();
+    $current = $repo->getExact(new \Elcreator\aFina\Mappings\MappingQuery($domain, $key, $connection->id(), $connection->environment(), $source));
+
+    return $repo->put(new \Elcreator\aFina\Mappings\MappingChange($domain, $key, $value, $connection->id(), $connection->environment(), $source, $current?->revision, $managedBy));
+}
+
+/**
+ * A connection row straight in the kernel's repository, without a check or efaktura.sk: for routing and mappings,
+ * which never call efaktura.sk.
+ */
+function efakturaBareConnection(string $organization, string $environment = 'test', string $status = 'active', ?string $account = null, array $config = [], ?string $configKey = null): \Elcreator\aFina\Connections\Connection
+{
+    $repo = Container::getInstance()->make(ConnectionRepository::class);
+
+    return $repo->upsert(new \Elcreator\aFina\Connections\ConnectionChange('efaktura', 'invoicing', $environment, $account ?? $organization, $status,
+        $config + ['label' => 'Shop ' . $organization, 'auth_mode' => 'api_key', 'organization_id' => $organization, 'seller_dic' => EFAKTURA_DIC, 'vat_payer' => 'yes'],
+        configKey: $configKey));
 }

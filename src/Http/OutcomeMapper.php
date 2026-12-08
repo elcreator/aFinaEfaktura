@@ -17,6 +17,7 @@ use Elcreator\aFinaEfaktura\Exceptions\NotConnected;
 use Elcreator\aFinaEfaktura\Exceptions\QuotaExhausted;
 use Elcreator\aFinaEfaktura\Exceptions\RateLimited;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
+use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
 
 /**
  * A package error → the kernel's DeliveryOutcome (spec §20.1, aFina docs/integration.md §4):
@@ -30,8 +31,10 @@ use Elcreator\aFinaEfaktura\Exceptions\Transient;
  *   ServiceUnavailableException. One bad answer never pauses the consumer;
  * - InDoubt: a retry; the next attempt goes through the OperationRunner, which recovers first;
  * - Conflict: a retry after a pause (spec §18.2: a parallel request with the same `Idempotency-Key`);
- * - everything else (validation, policy, send date, not found, client and configuration errors): permanent with a
- *   remedy. A review such as SEND_DAY_MISSED is raised on top of this outcome by the caller (EF05), never here.
+ * - WaitingFor: a park until one of its subjects has news (or the kernel's recheck, or `wakeParked`), with its remedy;
+ * - everything else (validation, policy, send date, not found, client and configuration errors, an order refused,
+ *   a review without a queue): permanent with a remedy. A review such as SEND_DAY_MISSED is raised on top of this
+ *   outcome by the caller (EF05), never here.
  */
 final class OutcomeMapper
 {
@@ -53,12 +56,13 @@ final class OutcomeMapper
             $error instanceof RateLimited => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, max(1, $error->retryAfterSeconds)),
             $error instanceof QuotaExhausted => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, max(1, $error->retryAfterSeconds)),
             $error instanceof AuthFailed, $error instanceof AccountBlocked, $error instanceof CreditExhausted,
-            $error instanceof ConnectionInactive, $error instanceof NotConnected =>DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, $reason),
+            $error instanceof ConnectionInactive, $error instanceof NotConnected => DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, $reason),
             $error instanceof Transient => $error->suggestsOutage() && $probe !== null && !self::answers($probe)
                 ? DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, self::SERVICE_UNAVAILABLE . ': efaktura.sk does not answer even a cheap read. ' . $reason)
                 : DeliveryOutcome::retry($reason),
             $error instanceof InDoubt => DeliveryOutcome::retry($reason),
             $error instanceof Conflict => DeliveryOutcome::retry($reason, self::CONFLICT_RETRY_SECONDS),
+            $error instanceof WaitingFor => DeliveryOutcome::park($error->errorCode, $reason, $error->wakeOn, null, $error->remedy()),
             default => DeliveryOutcome::permanent($reason, $error->remedy() ?? '', strtolower($error->errorCode)),
         };
     }

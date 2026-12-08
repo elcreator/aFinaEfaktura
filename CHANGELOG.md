@@ -20,3 +20,16 @@ All notable changes to this package are recorded here. The format follows
 - `FakeEfaktura`: an in-process and HTTP fake of the efaktura.sk API (organisations, Peppol enrolment with the
   sandbox test tokens, invoices with `Idempotency-Key` and `dry_run`, PDF and XML) with a call journal, fault
   injection, a controllable clock and named switches for unverified API behaviour (`docs/efaktura-api-notes.md`).
+- Routing: `Routing\Router` picks at most one efaktura.sk connection of the order's environment by `routing.rules`
+  (currency, language, domain, billing country). A rule whose connection is not usable parks the order instead of
+  falling through; several candidates without a rule are refused (`ROUTING_AMBIGUOUS`). `pin()` fixes the decision
+  once a document is issued. `OutcomeMapper` turns a wait into a kernel park.
+- Buyer: `Buyers\BuyerPayload` builds the whole `customer` of an invoice from the order snapshot. IČO, DIČ and IČ DPH
+  stay apart, a DIČ that differs from a Slovak IČ DPH stops the order for review (`BUYER_IDS_MISMATCH`), and the DIČ
+  is never derived from the IČ DPH unless `buyers.derive_dic_from_vat` is on.
+- Lines: `Items\LineItems` gives the description (cut to `items.description_max`), the quantity and the unit of a
+  line.
+- Mappings: five `efaktura.*` domains (VAT rate, tax treatment, payment method, language, unit), checked on use, and
+  `efaktura:mappings:export`, `efaktura:mappings:import` (all or nothing, `--dry-run`) and `efaktura:mappings:check`.
+- Review queue: `ReviewQueue::raise()`, `resolve()`, `dismiss()`, listing, and `settle()` to end or park a delivery
+  that needs a person.

@@ -4,12 +4,23 @@
 
 namespace Elcreator\aFinaEfaktura\Review;
 
+use Elcreator\aFina\Connections\ConnectionInterface as AfinaConnection;
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Http\Redactor;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Items for the owner to look at (`efaktura_reviews`, spec §20.3). One open item per connection, code and subject:
- * the same finding again raises its count. EF02 opens QUOTA_EXHAUSTED; EF03 adds the listing and the actions.
+ * Items for the owner to look at (`efaktura_reviews`, spec §20.3). One open item per connection, code and subject;
+ * raising it again counts it and refreshes its details. Closing it (resolved or dismissed) keeps the row and frees
+ * the slot, so the same problem coming back later opens a new item.
+ *
+ * Details hold ids, counts, codes and field names only: keys off DETAIL_KEYS, and values not of their key's kind,
+ * are dropped on the way in, so no free text (a name, a phone, an address) can be stored.
  */
 final class ReviewQueue
 {
@@ -17,47 +28,291 @@ final class ReviewQueue
 
     public const QUOTA_EXHAUSTED = 'QUOTA_EXHAUSTED';
 
+    /** The detail keys that may be stored, with the kind of their value. */
+    public const DETAIL_KEYS = [
+        'fields' => 'fields',
+        'codes' => 'codes',
+        'code' => 'code',
+        'resume_at' => 'datetime',
+        'month' => 'month',
+        'count' => 'int',
+        'attempts' => 'int',
+        'connection_id' => 'id',
+        'organization_id' => 'id',
+        'order_id' => 'id',
+        'invoice_id' => 'id',
+        'document_id' => 'id',
+        'delivery_id' => 'id',
+        'review_id' => 'id',
+        'peppol_id' => 'id',
+    ];
+
+    /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
+    public const RESOLUTION_KEYS = [
+        'action' => 'token',
+        'path' => 'token',
+        'basis' => 'token',
+        'consent_at' => 'datetime',
+        'invoice_id' => 'id',
+        'document_id' => 'id',
+    ];
+
+    /** Patterns of the string kinds; a list kind holds up to 20 of its item kind. */
+    private const KINDS = [
+        'field' => '~^[a-z][A-Za-z0-9_.\[\]]{0,63}$~',
+        'code' => '~^[A-Z][A-Z0-9_]{2,63}$~',
+        'datetime' => '~^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+\-]\d{2}:\d{2})$~',
+        'month' => '~^\d{4}-\d{2}$~',
+        'token' => '~^[a-z][a-z0-9_]{0,63}$~',
+        'id' => '~^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$~',
+    ];
+
     private const FORMAT = 'Y-m-d H:i:s';
 
-    public function __construct(private readonly ?string $db = null)
+    /** Entity type of the subject a delivery parked on a review waits on (`afinaefaktura/review/<id>`). */
+    public const SUBJECT_TYPE = 'review';
+
+    public function __construct(private readonly ?string $db = null, private readonly ?Parking $parking = null)
     {
+    }
+
+    /** The subject deliveries parked on review item $id wait on; closing the item wakes them. */
+    public static function wakeSubject(int $id): Subject
+    {
+        return Subject::of(['source' => aFinaEfakturaServiceProvider::SOURCE, 'entity_type' => self::SUBJECT_TYPE, 'entity_id' => (string) $id]);
     }
 
     /**
-     * Opens the item, or counts it again while it is open.
+     * Opens the item, or counts it again while it is open. Safe between processes: the update of the open row comes
+     * first, the insert is ignored when another process opened it in between, and then the update runs again.
      *
-     * @param array<string, scalar|null> $details no personal data
+     * @param array<string, mixed> $details ids and field names only (see the class comment)
      */
-    public function open(string $connectionId, string $environment, string $code, string $subjectKey, array $details = []): void
-    {
-        $now = gmdate(self::FORMAT);
-        $key = ['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey, 'open_marker' => true];
-        $counted = fn () => $this->table()->where($key)->update(['count' => DB::raw('count + 1'), 'updated_at' => $now]);
+    /** Longest subject key the table takes. */
+    public const SUBJECT_MAX = 128;
 
-        if ($counted() > 0) {
-            return;
+    /**
+     * A subject key that fits: unchanged up to SUBJECT_MAX bytes, else its first bytes, `#` and the SHA-256 of the
+     * whole key, so two long keys never share a subject.
+     */
+    public static function subject(string $subjectKey): string
+    {
+        if (strlen($subjectKey) <= self::SUBJECT_MAX) {
+            return $subjectKey;
         }
 
-        $inserted = $this->table()->insertOrIgnore($key + [
+        return mb_strcut($subjectKey, 0, self::SUBJECT_MAX - 65, 'UTF-8') . '#' . hash('sha256', $subjectKey);
+    }
+
+    public function raise(string $connectionId, string $environment, string $code, string $subjectKey, array $details = []): ReviewItem
+    {
+        if (preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', $code) !== 1) {
+            throw new \InvalidArgumentException('A review code is 3 to 64 upper-case letters, digits and underscores.');
+        }
+
+        if ($subjectKey === '' || strlen($subjectKey) > self::SUBJECT_MAX || $connectionId === '' || strlen($connectionId) > 36) {
+            throw new \InvalidArgumentException('A review needs a connection id and a subject key of at most 128 bytes.');
+        }
+
+        $now = gmdate(self::FORMAT);
+        $safe = self::safeDetails($details);
+        $json = $safe === [] ? null : json_encode($safe, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $key = ['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey, 'open_marker' => true];
+        $counted = fn () => $this->table()->where($key)->update(['count' => DB::raw('count + 1'), 'details' => $json, 'updated_at' => $now]);
+
+        if ($counted() === 0 && $this->table()->insertOrIgnore($key + [
             'environment' => $environment,
-            'details' => $details === [] ? null : json_encode($details, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'details' => $json,
             'count' => 1,
-            'status' => 'open',
+            'status' => ReviewItem::OPEN,
             'created_at' => $now,
             'updated_at' => $now,
+        ]) === 0) {
+            $counted();
+        }
+
+        return $this->findOpen($connectionId, $code, $subjectKey)
+            // Closed between the write and this read: the problem is still there, so it opens again.
+            ?? $this->raise($connectionId, $environment, $code, $subjectKey, $details);
+    }
+
+    /**
+     * Records the review a delivery met and ends the delivery: succeeded with `{review, review_id}`, as nothing more
+     * happens automatically; or parked until one of its subjects has news when the error says it parks (spec §20.3,
+     * a buyer outside Peppol on hold). Redelivering after the fix runs the delivery again.
+     */
+    public function settle(ReviewRequired $error, AfinaConnection $connection): DeliveryOutcome
+    {
+        $item = $this->raise($connection->id(), $connection->environment(), $error->errorCode, $error->subjectKey, $error->details);
+
+        return $error->parks
+            ? DeliveryOutcome::park($error->errorCode, $error->deliveryReason() . " (review {$item->id})",
+                [...$error->wakeOn, self::wakeSubject($item->id)->toArray()], null, $error->remedy())
+            : DeliveryOutcome::succeeded(['review' => $error->errorCode, 'review_id' => $item->id]);
+    }
+
+    /** @param array<string, mixed>|null $resolution the chosen action; for a buyer outside Peppol the path and the basis of consent, never correspondence */
+    public function resolve(int $id, string $actorId, string $reason, ?array $resolution = null): ReviewItem
+    {
+        return $this->close($id, ReviewItem::RESOLVED, $actorId, $reason, $resolution);
+    }
+
+    public function dismiss(int $id, string $actorId, string $reason): ReviewItem
+    {
+        return $this->close($id, ReviewItem::DISMISSED, $actorId, $reason, null);
+    }
+
+    public function find(int $id): ?ReviewItem
+    {
+        $row = $this->table()->where('id', $id)->first();
+
+        return $row === null ? null : self::hydrate($row);
+    }
+
+    /** The open item of a connection, code and subject, if any. */
+    public function findOpen(string $connectionId, string $code, string $subjectKey): ?ReviewItem
+    {
+        $row = $this->table()->where(['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey, 'open_marker' => true])->first();
+
+        return $row === null ? null : self::hydrate($row);
+    }
+
+    /**
+     * Open items oldest first, one page after `$afterId`.
+     *
+     * @return list<ReviewItem>
+     */
+    public function pending(?string $connectionId = null, ?string $code = null, int $limit = 50, int $afterId = 0): array
+    {
+        return $this->table()
+            ->where('open_marker', true)
+            ->when($connectionId !== null, static fn ($q) => $q->where('connection_id', $connectionId))
+            ->when($code !== null, static fn ($q) => $q->where('code', $code))
+            ->where('id', '>', $afterId)
+            ->orderBy('id')
+            ->limit(max(1, min(500, $limit)))
+            ->get()->map(static fn (object $row) => self::hydrate($row))->all();
+    }
+
+    /** @return list<ReviewItem> open items about one subject, such as an order */
+    public function openFor(string $connectionId, string $subjectKey): array
+    {
+        return $this->table()->where(['connection_id' => $connectionId, 'subject_key' => $subjectKey, 'open_marker' => true])
+            ->orderBy('id')->get()->map(static fn (object $row) => self::hydrate($row))->all();
+    }
+
+    /**
+     * What may be stored as details (or, with RESOLUTION_KEYS, as a resolution): the allowed keys whose value is of
+     * their kind. Everything else is dropped.
+     *
+     * @param array<array-key, mixed> $details
+     * @param array<string, string> $allowed key => kind
+     * @return array<string, int|string|list<string>>
+     */
+    public static function safeDetails(array $details, array $allowed = self::DETAIL_KEYS): array
+    {
+        $safe = [];
+
+        foreach ($allowed as $key => $kind) {
+            if (!array_key_exists($key, $details)) {
+                continue;
+            }
+
+            $value = $details[$key];
+            $item = match ($kind) {
+                'fields' => 'field',
+                'codes' => 'code',
+                default => null,
+            };
+
+            if ($item !== null) {
+                if (is_array($value) && array_is_list($value) && count($value) <= 20 && $value !== []
+                    && array_filter($value, static fn ($v) => !self::is($item, $v)) === []) {
+                    $safe[$key] = array_values($value);
+                }
+            } elseif ($kind === 'int' ? is_int($value) && $value >= 0 : self::is($kind, $value)) {
+                $safe[$key] = $value;
+            }
+        }
+
+        return $safe;
+    }
+
+    private static function is(string $kind, mixed $value): bool
+    {
+        return is_string($value) && preg_match(self::KINDS[$kind], $value) === 1;
+    }
+
+    /** @param array<string, mixed>|null $resolution */
+    private function close(int $id, string $status, string $actorId, string $reason, ?array $resolution): ReviewItem
+    {
+        $actorId = trim($actorId);
+        $reason = trim($reason);
+
+        if ($actorId === '' || strlen($actorId) > 64 || $reason === '') {
+            throw new \InvalidArgumentException('Closing a review item needs an operator id (1 to 64 bytes) and a reason.');
+        }
+
+        $updated = $this->table()->where('id', $id)->where('open_marker', true)->update([
+            'status' => $status,
+            'open_marker' => null,
+            'resolved_by' => $actorId,
+            'reason' => Redactor::text($reason, [], 500),
+            'resolution' => $resolution === null ? null : json_encode(self::safeDetails($resolution, self::RESOLUTION_KEYS), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'updated_at' => gmdate(self::FORMAT),
         ]);
 
-        if ($inserted === 0) {
-            // Another process opened it in between.
-            $counted();
+        if ($updated !== 1) {
+            throw new \RuntimeException("Review item {$id} does not exist or is not open.");
+        }
+
+        $this->wakeAfterCommit($id);
+
+        return $this->find($id) ?? throw new \RuntimeException("Review item {$id} disappeared.");
+    }
+
+    /**
+     * Wakes the deliveries parked on the item once its close is committed (now, outside a transaction). The subject
+     * is this package's own, so no other consumer's deliveries wait on it.
+     */
+    private function wakeAfterCommit(int $id): void
+    {
+        $wake = function () use ($id): void {
+            try {
+                ($this->parking ?? new Parking(connection: $this->db))->wake(self::wakeSubject($id));
+            } catch (\Throwable) {
+                // The close stands; parked deliveries are still rechecked by the kernel's safety timer.
+            }
+        };
+        $connection = $this->connection();
+
+        if ($connection->transactionLevel() > 0 && method_exists($connection, 'afterCommit')) {
+            $connection->afterCommit($wake);
+        } else {
+            $wake();
         }
     }
 
-    /** @return list<array<string, mixed>> open items of a connection, newest first */
-    public function openItems(string $connectionId): array
+    private static function hydrate(object $row): ReviewItem
     {
-        return array_map(static fn ($row) => (array) $row, $this->table()->where(['connection_id' => $connectionId, 'open_marker' => true])
-            ->orderByDesc('updated_at')->get()->all());
+        $details = is_string($row->details) ? json_decode($row->details, true) : null;
+        $resolution = is_string($row->resolution) ? json_decode($row->resolution, true) : null;
+
+        return new ReviewItem(
+            (int) $row->id,
+            (string) $row->connection_id,
+            (string) $row->environment,
+            (string) $row->code,
+            (string) $row->subject_key,
+            is_array($details) ? $details : [],
+            (int) $row->count,
+            (string) $row->status,
+            $row->resolved_by === null ? null : (string) $row->resolved_by,
+            $row->reason === null ? null : (string) $row->reason,
+            is_array($resolution) ? $resolution : null,
+            (string) $row->created_at,
+            (string) $row->updated_at,
+        );
     }
 
     private function table(): \Illuminate\Database\Query\Builder

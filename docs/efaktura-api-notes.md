@@ -46,6 +46,11 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | `organization_fields` | `full` | Which fields `organizations` and `organizations/{id}` carry (only `id` and `name` are certain) | `none`: id and name. `basic`: plus `ico` and `dic`. `full`: plus `ic_dph`, `country` and `plan`. The check reads each field only if present; without a DIČ it is `degraded: seller_unverified`, without a plan `auto` assumes Pro |
 | `peppol_status_field` | on | Whether `organizations/{id}` carries `peppol_status` (from the owner's docs) | Off: no Peppol state, the check shows `unknown` and adds no code |
 | `webhooks_list` | on | Whether `GET /v1/agent/webhooks` lists the organisation's endpoints | Off: 404. The check then treats the webhook state as unknown, not as a fault |
+| `customer_address_strict` | on | Which keys `customer` and `customer.address` take. A.6 names `name`, `ico`, `dic`, `ic_dph`, `address`, `email` and `phone`; the address keys `street`, `city`, `postalCode` and `country` are assumed | On: any other key of `customer` (except `made_up_details`) or of the address, or a country that is no ISO-2 code, gets 400 `VALIDATION_ERROR` naming the field. Off: anything is accepted |
+| `item_description_max` | 255 | The longest line description efaktura.sk takes (not published) | Longer gets 400 on `items[i].description`. `null`: no limit. The package cuts names to `items.description_max` |
+| `payment_method_values` | `null` | The values of `payment_method` (not published) | A comma-separated list: any other value gets 400 on `payment_method`. `null`: any non-empty value |
+| `language_values` | `null` | The document languages efaktura.sk takes (not published) | As above, on `language` |
+| `tax_treatment_values` | `null` | The values of `items[].tax_treatment` (not published) | As above, on `items[i].tax_treatment` |
 
 ## Assumptions without a switch
 
@@ -75,6 +80,11 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | OAuth on the sandbox and on Free | Not modelled: the package offers Connect on `live` only | Unknown whether the sandbox or the Free plan accept OAuth |
 | Organisation detail | The package reads `organizations/{id}` with `X-Organization-Id` set to that organisation; the fake accepts it with or without | Whether the header is required there is unknown; organisation endpoints without it answer 403 (V) |
 | Webhook list | `GET /v1/agent/webhooks` answers `{"data": [{id, url, events, active}]}` without secrets | The path of the list is not documented (switch `webhooks_list`) |
+| Buyer | The package always sends the whole `customer` and never `customer_id`; the fake keeps no contact book | No contact endpoints were found (A.37) |
+| `made_up_details` | Accepted at the top of the invoice body or inside `customer` | The sandbox needs it for invented company ids (A.21, A.68); where it goes in an invoice is not documented. The package will put it at the top (EF05) |
+| Customer text fields | The package cuts `name`, `street`, `city` and `postalCode` to 255 characters; the fake has no limit | No limits are published |
+| Phone and email | The package sends a phone only in E.164 and an email only when it is a valid address; the fake does not check them | The expected formats are not documented |
+| Mapping values | The package checks `tax_treatment` and `payment_method` as lower-case tokens, `language` as a two-letter code and `unit` as up to 20 characters | The lists and limits are not published (switches above) |
 
 ## Not served yet
 
