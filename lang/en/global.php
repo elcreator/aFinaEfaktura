@@ -81,6 +81,8 @@ return [
     'error_refresh_in_transaction' => 'The efaktura.sk access token was asked for inside an open database transaction.',
     'remedy_connection_not_active' => 'Open aFina > Connections, fix the efaktura.sk connection (Connect, a new key, or enable it) and test it.',
     'remedy_not_connected' => 'Press Connect on the efaktura.sk connection in aFina > Connections and approve access on efaktura.sk.',
+    'remedy_org_changed' => 'Connect again and choose the company of this connection. For another company create a new connection.',
+    'remedy_quota_exhausted' => 'Wait for the next month, raise the plan, or allow paid calls in efaktura.sk and set quota.on_exhausted to continue.',
     'remedy_refresh_in_transaction' => 'This is a package problem: report it. The token must be taken before the transaction starts.',
 
     // Connection form (aFina > Connections, console, agent tools).

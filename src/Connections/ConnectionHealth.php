@@ -8,7 +8,9 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionCheck;
 use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
 use Elcreator\aFinaEfaktura\Auth\KernelTokenProvider;
+use Elcreator\aFinaEfaktura\Auth\OAuthProfiles;
 use Elcreator\aFinaEfaktura\Exceptions\AuthFailed;
+use Elcreator\aFinaEfaktura\Exceptions\ConfigurationError;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\NotConnected;
 use Elcreator\aFinaEfaktura\Exceptions\QuotaExhausted;
@@ -26,9 +28,10 @@ use Elcreator\aFinaEfaktura\Support\Lang;
  * 1. credentials: an API key, or the authorization the owner gave with Connect (`pending_auth` until then);
  * 2. API key only: its prefix fits the environment (`error: KEY_ENVIRONMENT_MISMATCH`, nothing sent);
  * 3. `GET organizations`: the key or token is accepted (401: `needs_reauth`) and the connection's organisation is
- *    listed. An OAuth connection without one binds the `org_id` claim of its token here (a field bound after
- *    connect), and only when efaktura.sk lists that organisation; one bound already that the authorization no
- *    longer covers is `error: ORG_CHANGED`. An organisation is connected once per environment;
+ *    listed. An OAuth connection without one takes the `org_id` claim of its token (a field bound after connect),
+ *    only when efaktura.sk lists that organisation, and binds it once step 4 finds no other DIČ; one bound already
+ *    that the authorization no longer covers is `error: ORG_CHANGED`. An organisation is connected once per
+ *    environment;
  * 4. the organisation snapshot (`organizations/{id}`): its DIČ against `seller_dic` (`error: seller_mismatch`;
  *    `degraded: seller_unverified` without one) and its Peppol state;
  * 5. webhooks: none registered is `degraded: no_webhooks` (statuses by polling only); an unknown list is no fault;
@@ -75,6 +78,13 @@ final class ConnectionHealth
         if ($mode === EfakturaConnections::OAUTH) {
             if ($connection->environment() === 'test') {
                 return ConnectionCheck::failed(Lang::get('check_oauth_on_test'), $checks);
+            }
+
+            try {
+                // A bad OAuth host (custom on live without the opt-in) leaves the source without a profile.
+                OAuthProfiles::baseUrl($this->clients->settings()->forConnection($connection), $connection->environment());
+            } catch (ConfigurationError $e) {
+                return ConnectionCheck::failed($e->deliveryReason() . (($remedy = $e->remedy()) !== null ? ' ' . Lang::get($remedy) : ''), $checks + ['error' => $e->errorCode]);
             }
 
             $tokens = $this->clients->tokens($connection, true);
@@ -148,9 +158,10 @@ final class ConnectionHealth
             return ConnectionCheck::failed(self::ORGANIZATION_TAKEN . ': ' . Lang::get('check_organization_taken', ['id' => $others[0]->id()]), $checks + ['error' => self::ORGANIZATION_TAKEN]);
         }
 
-        // Step 4: the snapshot; a detail read that fails keeps what the list said.
+        // Step 4: the snapshot, read for that organisation; a detail read that fails keeps what the list said.
         try {
-            $snapshot = $this->clients->snapshots()->read($list, $organization, $visible[$organization]);
+            $detail = $this->clients->forConnection($connection, checking: true, tokens: $tokens, organization: $organization);
+            $snapshot = $this->clients->snapshots()->read($detail, $organization, $visible[$organization]);
         } catch (AuthFailed $e) {
             return $this->refused($connection, $e, $checks);
         } catch (EfakturaException) {
@@ -158,13 +169,19 @@ final class ConnectionHealth
             $checks['organization_detail'] = false;
         }
 
-        $current = $this->clients->snapshots()->store($connection, $snapshot, $bind);
-        $seller = (string) preg_replace('~\s+~', '', (string) ($current->config()['seller_dic'] ?? ''));
+        $seller = (string) preg_replace('~\s+~', '', (string) ($connection->config()['seller_dic'] ?? ''));
         $dic = OrganizationSnapshots::dic($snapshot);
 
         if ($dic !== null && $seller !== '' && $dic !== $seller) {
+            // Never bound to a company whose DIČ is not the seller's: a Connect with the right company still works.
+            if ($bind === null) {
+                $this->clients->snapshots()->store($connection, $snapshot);
+            }
+
             return ConnectionCheck::failed(self::SELLER_MISMATCH . ': ' . Lang::get('check_seller_mismatch', ['dic' => $dic, 'seller' => $seller]), $checks + ['error' => self::SELLER_MISMATCH]);
         }
+
+        $current = $this->clients->snapshots()->store($connection, $snapshot, $bind);
 
         $codes = [];
 
@@ -198,7 +215,9 @@ final class ConnectionHealth
         $quota = $this->clients->quota();
         $usage = $quota->usage($current);
 
-        if ($usage['share'] !== null && $usage['share'] >= QuotaBudget::LOW_SHARE) {
+        if ($quota->refusedThisMonth($current)) {
+            $codes[] = self::QUOTA_EXHAUSTED;
+        } elseif ($usage['share'] !== null && $usage['share'] >= QuotaBudget::LOW_SHARE) {
             $codes[] = $usage['share'] >= 1 ? self::QUOTA_EXHAUSTED : self::QUOTA_LOW;
         }
 

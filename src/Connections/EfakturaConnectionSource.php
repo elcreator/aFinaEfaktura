@@ -13,6 +13,7 @@ use Elcreator\aFina\Connections\OAuth\OAuthConnectionSource;
 use Elcreator\aFina\Connections\OAuth\OAuthProfile;
 use Elcreator\aFinaEfaktura\Account\Plans;
 use Elcreator\aFinaEfaktura\Auth\OAuthProfiles;
+use Elcreator\aFinaEfaktura\Exceptions\ConfigurationError;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
 use Elcreator\aFinaEfaktura\Support\Lang;
 
@@ -125,7 +126,12 @@ final class EfakturaConnectionSource extends AbstractConnectionSource implements
             return null;
         }
 
-        return OAuthProfiles::build(($this->clients)()->settings()->forConnection($connection), $connection->environment(), ($this->siteName)());
+        try {
+            return OAuthProfiles::build(($this->clients)()->settings()->forConnection($connection), $connection->environment(), ($this->siteName)());
+        } catch (ConfigurationError) {
+            // The kernel asks for the profile while it renders and saves; the check names the bad OAuth host.
+            return null;
+        }
     }
 
     public function check(Connection $connection, ?string $actorId): ?ConnectionCheck

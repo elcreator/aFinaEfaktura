@@ -73,6 +73,7 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | Refresh tokens | Rotate on every refresh. Using an old one again revokes the whole grant (OAuth 2.1 reuse detection) | Rotation is not documented. The package treats them as rotating, so aFina never refreshes inside a database transaction |
 | Revocation | `FakeEfaktura::revokeConnection()` plays the user removing the connection in efaktura.sk. No revocation endpoint | efaktura.sk documents none. Disconnecting in aFina forgets the tokens only |
 | OAuth on the sandbox and on Free | Not modelled: the package offers Connect on `live` only | Unknown whether the sandbox or the Free plan accept OAuth |
+| Organisation detail | The package reads `organizations/{id}` with `X-Organization-Id` set to that organisation; the fake accepts it with or without | Whether the header is required there is unknown; organisation endpoints without it answer 403 (V) |
 | Webhook list | `GET /v1/agent/webhooks` answers `{"data": [{id, url, events, active}]}` without secrets | The path of the list is not documented (switch `webhooks_list`) |
 
 ## Not served yet

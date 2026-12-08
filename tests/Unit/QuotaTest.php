@@ -121,6 +121,18 @@ it('includes Peppol sends from 2027 by plan, free until the end of 2026', functi
 });
 
 it('estimates the orders and the polling the month still holds', function () {
+    $plan = function (string $plan) {
+        $c = efakturaFresh($this->s, $this->connection);
+
+        return $this->s['manager']->update($c->id(), $c->configRevision(), ['plan' => $plan] + $c->config())->connection;
+    };
+
+    expect($this->s['quota']->estimateOrdersLeft($plan('ultra')))->toBe(363)
+        ->and($this->s['quota']->estimateOrdersLeft($plan('max')))->toBe(1090)
+        ->and($this->s['quota']->estimateOrdersLeft($plan('partner')))->toBeNull();
+
+    $this->connection = $plan('pro');
+    DB::table('efaktura_quota')->delete();
     ($this->calls)(120);
 
     expect($this->s['quota']->estimateOrdersLeft($this->connection))->toBe(80)
@@ -183,6 +195,8 @@ it('throttles to next month and opens one review item on API_LIMIT_EXCEEDED', fu
     expect($again)->toBeInstanceOf(QuotaExhausted::class)
         ->and($this->s['quota']->exhausted($this->connection))->toBeTrue()
         ->and($this->fake->calls('GET', '/v1/agent/invoices'))->toHaveCount(1);
+
+    expect($this->s['manager']->test($this->connection->id())->check->checks['codes'])->toContain('quota_exhausted');
 
     efakturaFreeze($this->fake, '2027-01-01T00:00:00Z');
 

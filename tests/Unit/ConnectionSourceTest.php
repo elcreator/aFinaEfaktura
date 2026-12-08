@@ -8,6 +8,7 @@
  */
 
 use Elcreator\aFina\Connections\ConnectionRefused;
+use Elcreator\aFina\Console\ConnectionCreateCommand;
 use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
 use Elcreator\aFinaEfaktura\Connections\ConnectionHealth;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnections;
@@ -234,14 +235,38 @@ it('keeps a usable connection usable when efaktura.sk cannot be asked, and makes
     expect($pending->status())->toBe('error');
 });
 
-it('does not ask efaktura.sk for a paused connection', function () {
+it('does not ask efaktura.sk for a paused or disabled connection, and the kernel keeps that status', function (string $status) {
     $connection = efakturaKeyConnection($this->s, ['plan' => 'test']);
-    $this->s['repo']->transitionStatus($connection->id(), 'paused', 'owner');
+    $this->s['repo']->transitionStatus($connection->id(), $status, 'owner');
     $this->fake->clearJournal();
 
     $check = (new ConnectionHealth($this->s['clients'], $this->s['connections']))->run(efakturaFresh($this->s, $connection));
+    $tested = $this->s['manager']->test($connection->id());
 
-    expect($check->checked)->toBeFalse()->and($this->fake->calls())->toBe([]);
+    expect($check->checked)->toBeFalse()
+        ->and($tested->connection->status())->toBe($status)
+        ->and($this->fake->calls())->toBe([]);
+})->with(['paused', 'disabled']);
+
+it('keeps the webhook secret out of the check, the settings, the log and the journal', function () {
+    $secret = 'whsec-fake-0123456789abcdef';
+    $connection = efakturaKeyConnection($this->s, ['plan' => 'test'], ['api_key' => FakeEfaktura::KEY_TEST, 'webhook_secret' => $secret]);
+    $public = json_encode([($this->check)($connection), $connection->config(), $this->s['logger']->records, $this->fake->calls(), $connection->statusReason()]);
+
+    expect($connection->status())->toBe('active')
+        ->and(str_contains((string) $public, $secret))->toBeFalse()
+        ->and(str_contains((string) $public, FakeEfaktura::KEY_TEST))->toBeFalse();
+});
+
+it('refuses invalid settings from the kernel console before storing them', function () {
+    [$code, $output] = efakturaRun(new ConnectionCreateCommand(), [
+        'provider' => 'efaktura', '--environment' => 'live', '--account' => 'console',
+        '--config' => ['auth_mode=api_key', 'seller_dic=SK2099000400', 'vat_payer=yes'],
+    ], $this->s['manager']);
+
+    expect($code)->toBe(1)
+        ->and($output)->toContain('seller_dic')->toContain('organization_id')
+        ->and($this->s['repo']->list('efaktura'))->toBe([]);
 });
 
 it('stores the snapshot once and writes nothing when it did not change', function () {

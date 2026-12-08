@@ -30,7 +30,7 @@ use Psr\Log\NullLogger;
  * - Every request carries `Accept: application/json` (or the file type), the User-Agent and the credentials: the
  *   API key and the organisation (`X-API-Key`, `X-Organization-Id`), or the OAuth bearer token (see ClientConfig).
  *   With an API key, a request for an organisation's data is not sent without the organisation; only the
- *   organisations (`/v1/agent/organizations` and `/v1/agent/organizations/{id}`) are read without one. With a token, a 401 that is not a revoked
+ *   organisation list (`/v1/agent/organizations`) works without one. With a token, a 401 that is not a revoked
  *   connection invalidates the token once and sends the request once more.
  * - `Idempotency-Key` is sent as given and logged only as the first 8 hex characters of its SHA-256.
  * - The window limit is read from each answer. When few requests are left, the next request first waits for the
@@ -49,8 +49,8 @@ final class EfakturaClient
     public const PAGE_SIZE = 100;
     public const MAX_PAGE_SIZE = 1000;
 
-    /** Paths an API key may call without an organisation: the organisation list and one organisation. */
-    public const ORGANIZATION_FREE = '~^/v1/agent/organizations(/[^/]+)?$~';
+    /** Paths an API key may call without an organisation. */
+    public const ORGANIZATION_FREE = ['/v1/agent/organizations'];
 
     private const ERROR_BODY_BYTES = 65536;
 
@@ -306,7 +306,7 @@ final class EfakturaClient
         if ($this->config->authMode === ClientConfig::API_KEY) {
             $headers['X-API-Key'] = (string) $this->config->apiKey;
 
-            if ($this->config->organizationId === null && preg_match(self::ORGANIZATION_FREE, $fullPath) !== 1) {
+            if ($this->config->organizationId === null && !in_array($fullPath, self::ORGANIZATION_FREE, true)) {
                 throw new ConfigurationError(ConfigurationError::ORGANIZATION, 'The connection has no efaktura.sk organization id; nothing was sent.');
             }
         }

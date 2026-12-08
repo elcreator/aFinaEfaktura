@@ -132,6 +132,7 @@ it('moves to needs_reauth when the user revokes the connection, and a new Connec
     expect($e)->toBeInstanceOf(AuthFailed::class)
         ->and($e->revoked)->toBeTrue()
         ->and($stored->status())->toBe('needs_reauth')
+        ->and($stored->statusReason())->toBe('connection_revoked')
         ->and(efakturaAgentCalls($this->fake))->toHaveCount(1);
 
     // Not in use now: nothing more goes out.
@@ -182,16 +183,33 @@ it('keeps the organisation when Connect is approved for another company: ORG_CHA
     expect(efakturaFresh($this->s, $connection)->status())->toBe('active');
 });
 
-it('takes the token organisation even when the user chose several companies, and checks its DIČ', function () {
+it('takes the token organisation, binds it only when its DIČ is the seller\'s, and a Connect with the right company works', function () {
     $connection = efakturaOAuthConnection($this->s);
 
     efakturaConnect($this->s, $this->fake, $connection, [EFAKTURA_ORG_OTHER, FakeEfaktura::ORG_LIVE]);
     $stored = efakturaFresh($this->s, $connection);
 
-    // The kernel counted the organisation as missing before the check bound it, and the check failed.
-    expect(EfakturaConnections::organizationId($stored))->toBe(EFAKTURA_ORG_OTHER)
+    expect(EfakturaConnections::organizationId($stored))->toBeNull()
         ->and($stored->status())->toBe('pending_auth')
-        ->and($this->s['repo']->lastCheck($connection->id())['message'])->toContain('2099000900');
+        ->and($this->s['repo']->lastCheck($connection->id())['message'])->toContain('2099000900')->toContain('seller_mismatch');
+
+    efakturaConnect($this->s, $this->fake, $stored, [FakeEfaktura::ORG_LIVE]);
+    $fixed = efakturaFresh($this->s, $connection);
+
+    expect(EfakturaConnections::organizationId($fixed))->toBe(FakeEfaktura::ORG_LIVE)
+        ->and($fixed->status())->toBe('active');
+});
+
+it('reports a custom OAuth host on live in the check and offers no Connect, without throwing', function () {
+    $s = efakturaServices($this->fake, ['oauth' => ['base_url' => 'http://127.0.0.1:8099']]);
+    $connection = efakturaOAuthConnection($s);
+
+    expect($s['sources']->oauthProfile($connection))->toBeNull()
+        // Still missing its organisation, so the kernel keeps it pending_auth and adds the check's reason.
+        ->and($connection->status())->toBe('pending_auth')
+        ->and($s['repo']->lastCheck($connection->id())['message'])->toContain('BASE_URL: ')
+        ->and($s['repo']->lastCheck($connection->id())['checks']['error'])->toBe(ConfigurationError::BASE_URL)
+        ->and($this->fake->calls())->toBe([]);
 });
 
 it('refuses a business call when the token is bound to another organisation (403 FORBIDDEN)', function () {

@@ -45,14 +45,17 @@ final class EfakturaClients
     ) {
     }
 
-    /** @param bool $withOrganization false for the organisation list, which needs none */
-    public function config(Connection $connection, bool $withOrganization = true): ClientConfig
+    /**
+     * @param bool $withOrganization false for the organisation list, which needs none
+     * @param string|null $organization another organisation than the connection's (the check reads the one it binds)
+     */
+    public function config(Connection $connection, bool $withOrganization = true, ?string $organization = null): ClientConfig
     {
         $credentials = $connection->hasCredentials() ? $this->connections->credentials($connection->id()) : [];
 
         return ClientConfig::fromArray(
             $this->settings->forConnection($connection),
-            ['auth_mode' => EfakturaConnections::authMode($connection), 'organization_id' => $withOrganization ? EfakturaConnections::organizationId($connection) : null],
+            ['auth_mode' => EfakturaConnections::authMode($connection), 'organization_id' => $organization ?? ($withOrganization ? EfakturaConnections::organizationId($connection) : null)],
             $connection->environment(),
             array_intersect_key($credentials, array_flip(self::SECRET_KEYS)),
             $this->maxDownloadBytes,
@@ -69,9 +72,10 @@ final class EfakturaClients
      * @param bool $checking only for the connection check and the console: health reads in any status but paused
      *        or disabled, and status moves left to the check
      * @param bool $withOrganization false for a client that only lists organisations
+     * @param string|null $organization for the check and the console only: the organisation to act for instead
      * @throws ConfigurationError for an OAuth business client without its organisation, or a bad configuration
      */
-    public function forConnection(Connection $connection, bool $checking = false, bool $withOrganization = true, ?TokenProvider $tokens = null): EfakturaClient
+    public function forConnection(Connection $connection, bool $checking = false, bool $withOrganization = true, ?TokenProvider $tokens = null, ?string $organization = null): EfakturaClient
     {
         $oauth = EfakturaConnections::authMode($connection) === EfakturaConnections::OAUTH;
 
@@ -82,7 +86,7 @@ final class EfakturaClients
         $tokens ??= $oauth ? $this->tokens($connection, $checking) : null;
 
         return new EfakturaClient(
-            $this->config($connection, $withOrganization),
+            $this->config($connection, $withOrganization, $organization),
             $this->http,
             $tokens,
             $this->logger,

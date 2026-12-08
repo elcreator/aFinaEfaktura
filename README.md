@@ -22,8 +22,9 @@ and `test`). It appears in aFina > Connections, in `afina:connection:*` commands
    empty. The connection is `pending_auth`.
 2. Press **Connect** on its card. efaktura.sk asks you to sign in, to approve the permissions and to choose your
    company. efaktura.sk sends you an e-mail about each new connection.
-3. Back in the shop, aFina stores the authorization and tests the connection. The test binds the company you chose
-   (the token's `org_id`) as the connection's organisation and reads its DIČ and Peppol state. The connection is then
+3. Back in the shop, aFina stores the authorization and tests the connection. The test reads the company you chose
+   (the token's `org_id`), and binds it as the connection's organisation only when its DIČ is the seller DIČ of the
+   connection; otherwise nothing is bound and you can connect again with the right company. The connection is then
    `active`, or `degraded` with the reason.
 
 aFina registers the shop as an OAuth client on the first Connect and refreshes the access token (1 hour) by itself.
@@ -124,7 +125,8 @@ Read on efaktura.sk/cennik on 2026-12-08; check the current terms there.
 - The package counts calls per connection and month (Bratislava time). From 75 % the check is `degraded`. When the
   month is used up, or efaktura.sk answers `API_LIMIT_EXCEEDED`, requests wait until the 1st of the next month at
   00:05 and a review item is opened; set `quota.on_exhausted = continue` only if you allowed paid calls in
-  efaktura.sk.
+  efaktura.sk. After `API_LIMIT_EXCEEDED` the month counts as used up until it ends, even if you raise the plan;
+  `continue` resumes earlier.
 - Since 2026-12-01 efaktura.sk splits the quota between the active companies of an account. The package cannot see
   that: set `quota.monthly` to your share by hand.
 - `efaktura:doctor` shows the calls used, the limit, about how many orders the month still holds, and the Peppol

@@ -85,6 +85,14 @@ class DoctorCommand extends Command
             $rows[] = ['  ' . $code, Lang::get('degraded_' . $code)];
         }
 
+        $error = strtolower((string) ($check->checks['error'] ?? ''));
+
+        if ($error !== '' && Lang::has('remedy_' . $error)) {
+            $rows[] = ['remedy', Lang::get('remedy_' . $error)];
+        } elseif ($clients->quota()->exhausted($connection)) {
+            $rows[] = ['remedy', Lang::get('remedy_quota_exhausted')];
+        }
+
         $rows[] = ['organization', (string) (EfakturaConnections::organizationId($current) ?? '-')];
         $rows[] = ['peppol', OrganizationSnapshots::peppolState($snapshot)];
         $rows[] = ['plan', $usage['plan'] . ($usage['plan_assumed'] ? ' (assumed)' : '')];

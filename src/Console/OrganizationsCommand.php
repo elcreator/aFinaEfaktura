@@ -44,7 +44,9 @@ class OrganizationsCommand extends Command
                     continue;
                 }
 
-                $snapshot = $this->option('details') ? $clients->snapshots()->read($client, $row['id'], $row) : OrganizationSnapshots::parse($row, $row['id']);
+                $snapshot = $this->option('details')
+                    ? $clients->snapshots()->read($clients->forConnection($connection, checking: true, organization: $row['id']), $row['id'], $row)
+                    : OrganizationSnapshots::parse($row, $row['id']);
                 $table[] = [
                     $row['id'],
                     (string) ($snapshot['name'] ?? ''),
