@@ -322,6 +322,7 @@ return [
     'console_webhooks_polling' => 'Sent invoices are polled anyway; webhooks only make their states arrive sooner.',
     'console_webhooks_created' => 'Created efaktura.sk webhook :id for :url; its signing secret is stored with the connection.',
     'console_webhooks_kept' => 'The efaktura.sk webhook :id for :url is installed already.',
+    'console_webhooks_resubscribed' => 'Replaced the efaktura.sk webhook for :url with :id, subscribed to the current event list; its signing secret is stored with the connection.',
     'console_webhooks_removed' => 'Removed endpoints whose secret the site does not hold: :ids.',
     'console_webhooks_not_installed' => 'No webhook is installed for this connection; run efaktura:webhooks:install first.',
     'console_webhooks_rotate_pending' => 'The old endpoint could not be removed; both secrets stay valid. Run the rotation again.',

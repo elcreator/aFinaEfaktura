@@ -12,6 +12,7 @@ use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Inbound\InboundFacts;
 use Elcreator\aFinaEfaktura\Inbound\InboundJob;
 use Elcreator\aFinaEfaktura\Inbound\SentDocuments;
+use Elcreator\aFinaEfaktura\Inbound\WebhookEvents;
 use Elcreator\aFinaEfaktura\Inbound\WebhookVerifier;
 use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
 use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
@@ -520,4 +521,72 @@ it('stores a review with the facts it comes from: a failed review leaves the fac
         ->and((int) $reviews[0]->count)->toBe(1)
         ->and(($this->document)($documentId)->status(DocumentStatus::REPORTING))->toBe('rejected')
         ->and(DB::table(InboundFacts::TABLE)->whereNull('applied_at')->count())->toBe(0);
+});
+
+it('keeps two deliveries of the same time under different message ids, so their conflict raises DOCUMENT_CHANGED_AFTER_ISSUE', function () {
+    efakturaInstallWebhook($this->s);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    ($this->settle)(60);
+    $kept = DB::table(InboundFacts::TABLE)->where('kind', InboundFacts::DELIVERED)->first();
+    // Another access point message at the very same provider time.
+    $other = ($this->body)(['invoiceId' => $invoiceId, 'messageId' => 'as4-other@ap.example.test'], 'peppol.document.delivered');
+    $other['timestamp'] = $kept->occurred_at;
+    $connection = efakturaFresh($this->s, $this->connection);
+
+    $this->s['intake']->handle($connection->publicId(), ($this->sign)($other, null, null, 'whd-other'));
+    $this->s['intake']->handle($connection->publicId(), ($this->sign)($other, null, null, 'whd-other-again'));
+    efakturaWork($this->s);
+
+    expect(DB::table(InboundFacts::TABLE)->where('kind', InboundFacts::DELIVERED)->pluck('message_id')->all())
+        ->toEqualCanonicalizing([FakeWebhooks::messageId($invoiceId), 'as4-other@ap.example.test'])
+        ->and(($this->document)($documentId)->identifiers['peppol_message_id'] ?? null)->toBe(FakeWebhooks::messageId($invoiceId))
+        ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE)->count())->toBe(1);
+});
+
+it('names a fact by its content, or by the provider event id with webhooks.event_identity', function () {
+    $content = new InboundFacts();
+    $byEvent = new InboundFacts(null, true);
+    $fact = ['inv-1', InboundFacts::REPORTING, 'reported', '2026-12-08T10:00:00.000Z', null];
+
+    expect($content->identity(...$fact, eventId: 'whd-1'))->toBe($content->identity(...$fact, eventId: 'ev-000001'))
+        ->and($content->identity('inv-1', InboundFacts::DELIVERED, 'delivered', '2026-12-08T10:00:00.000Z', 'as4-a', null))
+        ->not->toBe($content->identity('inv-1', InboundFacts::DELIVERED, 'delivered', '2026-12-08T10:00:00.000Z', 'as4-b', null))
+        ->and($byEvent->identity(...$fact, eventId: 'whd-1'))->not->toBe($byEvent->identity(...$fact, eventId: 'ev-000001'))
+        ->and($byEvent->identity(...$fact, eventId: null))->toBe($content->identity(...$fact, eventId: null));
+});
+
+it('subscribes to every event the processor handles, the reports in both spellings', function () {
+    $handled = [...WebhookEvents::DOCUMENTS, ...array_keys(WebhookEvents::REPORTS), ...WebhookEvents::PARTICIPANTS];
+
+    expect(array_diff($handled, WebhookEvents::SUBSCRIBED))->toBe([])
+        ->and(array_filter(WebhookEvents::SUBSCRIBED, static fn (string $e) => !WebhookEvents::document($e) && !WebhookEvents::participant($e)))->toBe([])
+        ->and(WebhookEvents::SUBSCRIBED)->toContain('peppol.document.fs_report_submitted', 'peppol.document.fs_report_failed', 'fs_report.submitted', 'fs_report.failed');
+});
+
+it('replaces an endpoint subscribed to an older event list on install, and takes the report events it then gets', function () {
+    efakturaInstallWebhook($this->s);
+    $connection = efakturaFresh($this->s, $this->connection);
+    $stored = $connection->config()['webhook'];
+    // As an earlier version installed it: without the submitted and failed reports.
+    $old = ['peppol.document.sent', 'peppol.document.delivered', 'peppol.document.fs_report_accepted', 'peppol.document.fs_report_rejected'];
+    $this->fake->state()->organizations[FakeEfaktura::ORG]['webhooks'][0]['events'] = $old;
+    $this->s['repo']->upsert(new \Elcreator\aFina\Connections\ConnectionChange($connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(),
+        $connection->status(), array_replace($connection->config(), ['webhook' => ['events' => $old] + $stored]), $connection->configRevision(), $connection->configKey()));
+
+    $result = $this->s['webhooks']->install(efakturaFresh($this->s, $this->connection), $stored['url']);
+    $again = $this->s['webhooks']->install(efakturaFresh($this->s, $this->connection), $stored['url']);
+    $hooks = $this->fake->organization(FakeEfaktura::ORG)['webhooks'];
+
+    $this->fake->switch('fs_report_outcome', 'failed');
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    ($this->settle)(3600);
+
+    expect($result)->toMatchArray(['created' => true, 'resubscribed' => true, 'removed' => [$stored['id']]])
+        ->and($again['created'])->toBeFalse()
+        ->and(array_column($hooks, 'id'))->toBe([$result['id']])
+        ->and($hooks[0]['events'])->toBe(WebhookEvents::SUBSCRIBED)
+        ->and(efakturaFresh($this->s, $this->connection)->config()['webhook']['events'])->toBe(WebhookEvents::SUBSCRIBED)
+        ->and(($this->document)($documentId)->status(DocumentStatus::REPORTING))->toBe('failed');
 });

@@ -9,7 +9,10 @@ use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
+use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
@@ -21,6 +24,9 @@ use Illuminate\Support\Facades\DB;
 /**
  * One poll of a connection (spec §16.2), queued by the scheduler tick as the job `efaktura.poll`:
  *
+ * - discovery (discover()): an invoice sent before the watch existed (an upgrade) gets its watch row, from the
+ *   package's own create intents and the K44 document of each (found by its id, never by a status scan): a Peppol
+ *   document whose submission is still pending is watched from its send attempt; idempotent, by a cursor;
  * - the sent invoices whose next status read has come (SentDocuments: by the send's age) get the job
  *   `efaktura.inbound` of the invoice, the same job and key webhooks queue, so an overlap is one read; past 14 days
  *   the review PEPPOL_STATUS_UNKNOWN is raised once and the invoice is read no more;
@@ -59,7 +65,7 @@ final class Poller
     {
         $now = $this->clock->now();
 
-        return $this->sent->hasDue($connection->id(), $now) || $this->eventsDue($connection, $now);
+        return $this->sent->hasDue($connection->id(), $now) || $this->eventsDue($connection, $now) || $this->discoveryDue($connection);
     }
 
     /** @return array<string, mixed> the receipt */
@@ -71,7 +77,7 @@ final class Poller
 
         $now = $this->clock->now();
         $minutes = (int) $this->settings->get($connection, 'poll.minutes', 5);
-        $receipt = ['queued' => [], 'status_unknown' => []];
+        $receipt = ['queued' => [], 'status_unknown' => []] + $this->discover($connection, $now);
 
         foreach ($this->sent->due($connection->id(), $now, self::BATCH) as $row) {
             $next = SentDocuments::nextPoll(SentDocuments::time((string) $row->sent_at) ?? $now, $now, $minutes);
@@ -115,9 +121,61 @@ final class Poller
         return $receipt + $this->events($connection, $now, $force);
     }
 
-    private function scope(Connection $connection): CheckpointScope
+    private function scope(Connection $connection, string $stream = 'events'): CheckpointScope
     {
-        return new CheckpointScope(aFinaEfakturaServiceProvider::SOURCE . '/' . $connection->id() . '/poll', 'events', $connection->id(), '', $connection->environment());
+        return new CheckpointScope(aFinaEfakturaServiceProvider::SOURCE . '/' . $connection->id() . '/poll', $stream, $connection->id(), '', $connection->environment());
+    }
+
+    private function discoveryDue(Connection $connection): bool
+    {
+        $after = (int) ($this->checkpoints->get($this->scope($connection, 'discovery'))?->cursor['after'] ?? 0);
+
+        // Only an intent no row watches: a send made since the upgrade is watched already.
+        return $this->sent->unwatched($connection->id(), $connection->environment(), $after, 1) !== [];
+    }
+
+    /**
+     * Watches the sends made before the watch existed: one batch of the create intents after the cursor that no row
+     * watches. Each invoice's K44 document is read by its id; a Peppol document whose submission is still pending
+     * is watched from its send attempt (the status read schedule and the 14 days run from then). The cursor moves
+     * past every intent read, watched or not; a send made after the upgrade is watched when it is made.
+     *
+     * @return array{discovered?: list<string>}
+     */
+    private function discover(Connection $connection, \DateTimeImmutable $now): array
+    {
+        $scope = $this->scope($connection, 'discovery');
+        $checkpoint = $this->checkpoints->get($scope);
+        $after = (int) ($checkpoint?->cursor['after'] ?? 0);
+        $rows = $this->sent->unwatched($connection->id(), $connection->environment(), $after, self::BATCH);
+        // A short batch read everything unwatched: the cursor goes to the newest intent.
+        $last = count($rows) < self::BATCH ? $this->sent->lastIntent($connection->id(), $connection->environment()) : (int) end($rows)->id;
+
+        if ($last <= $after) {
+            return [];
+        }
+
+        $found = [];
+
+        foreach ($rows as $row) {
+            $document = $this->documents->findByExternal(aFinaEfakturaServiceProvider::PROVIDER, $connection->id(), $connection->environment(), (string) $row->invoice_id);
+
+            if ($document === null || $document->format !== LegalDocument::PEPPOL_BIS3 || $document->status(DocumentStatus::SUBMISSION) !== DocumentStatus::PENDING) {
+                continue;
+            }
+
+            $source = (string) $row->commerce_source;
+            $localId = (string) $row->order_local_id;
+            $sentAt = SentDocuments::time((string) ($row->attempt_at ?? $row->updated_at ?? '')) ?? $now;
+            $this->sent->track($connection, (string) $row->invoice_id, $document->id, $source, $localId,
+                $localId !== '' ? BuyerPayload::subjectKeyFor($source, $localId) : ReviewQueue::subject('document:' . $document->id), $sentAt, $now);
+            $found[] = (string) $row->invoice_id;
+        }
+
+        // Only while its revision is the one read: another run's cursor wins, and its watches are the same rows.
+        $this->save($scope, $checkpoint?->revision ?? 0, ['after' => $last]);
+
+        return $found === [] ? [] : ['discovered' => $found];
     }
 
     private function eventsDue(Connection $connection, \DateTimeImmutable $now): bool

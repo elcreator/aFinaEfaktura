@@ -5,6 +5,7 @@
 namespace Elcreator\aFinaEfaktura\Inbound;
 
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFinaEfaktura\Invoice\CreateIntents;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -104,6 +105,29 @@ final class SentDocuments
     {
         return $this->table()->where('connection_id', $connectionId)->whereNotNull('evidence_want')->whereNotNull('evidence_next_at')
             ->where('evidence_next_at', '<=', self::utc($now))->orderBy('evidence_next_at')->orderBy('id')->limit($limit)->get()->all();
+    }
+
+    /**
+     * Invoices the package created (EF05 create intents) after intent `$afterId` that no row watches yet, oldest
+     * first: the candidates of the discovery of sends made before the watch existed (Poller::discover()).
+     *
+     * @return list<object> intent rows: id, invoice_id, commerce_source, order_local_id, attempt_at, updated_at
+     */
+    public function unwatched(string $connectionId, string $environment, int $afterId, int $limit): array
+    {
+        return $this->connection()->table(CreateIntents::TABLE . ' as i')
+            ->where('i.connection_id', $connectionId)->where('i.environment', $environment)->where('i.id', '>', $afterId)
+            ->where('i.status', CreateIntents::CREATED)->whereNotNull('i.invoice_id')
+            ->where(static fn ($q) => $q->where('i.peppol_expected', true)->orWhereNull('i.peppol_expected'))
+            ->whereNotExists(fn ($q) => $q->from(self::TABLE . ' as w')->whereColumn('w.connection_id', 'i.connection_id')->whereColumn('w.invoice_id', 'i.invoice_id'))
+            ->orderBy('i.id')->limit($limit)
+            ->get(['i.id', 'i.invoice_id', 'i.commerce_source', 'i.order_local_id', 'i.attempt_at', 'i.updated_at'])->all();
+    }
+
+    /** The newest create intent id of a connection: where the discovery has nothing left to read. */
+    public function lastIntent(string $connectionId, string $environment): int
+    {
+        return (int) $this->connection()->table(CreateIntents::TABLE)->where('connection_id', $connectionId)->where('environment', $environment)->max('id');
     }
 
     /** Whether a sent invoice younger than `$days` still waits for a final report state. */

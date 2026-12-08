@@ -114,10 +114,10 @@ return [
     // LB-SK-EINV-SENDDAY).
     'send' => ['cutoff_local' => '23:30'],
 
-    // The rules stay in the package; storage, warnings and events come from a shared kernel card. `issue_days`:
-    // LB-SK-VAT-ISSUE. `report_days` is null on purpose: handing the invoice to a delivery provider fulfils the duty
-    // (§85o(9), LB-SK-EINV-DEADLINE), so `report_by = issue + 5 days` is not universal. Set it only on your adviser's
-    // instruction.
+    // The rules stay in the package; storage, warnings and events come from a shared kernel card. `issue_days`: 15
+    // days of § 85o ods. 6 until 2030-06-30 (LB-SK-EINV-ISSUE). `report_days` is null on purpose: handing the invoice
+    // to the delivery service fulfils the duty (§ 85o ods. 11; ods. 9: five days from issue; LB-SK-EINV-DEADLINE),
+    // so `report_by = issue + 5 days` is not universal. Set it only on your adviser's instruction.
     'deadlines' => ['issue_days' => 15, 'report_days' => null, 'alert_days_before' => 3],
 
     'original' => ['max_wait_hours' => 24],
@@ -132,8 +132,10 @@ return [
 
     // Inbound webhooks. A delivery signed more than `max_age_hours` ago or `future_seconds` ahead is refused; only
     // with `trust_signed_at` does the kernel's shorter replay window apply to the signed time (efaktura.sk may not
-    // sign a retry again). `missing_mode`: the environment of an event without `data.mode`.
-    'webhooks' => ['max_age_hours' => 72, 'future_seconds' => 300, 'trust_signed_at' => false, 'missing_mode' => 'live'],
+    // sign a retry again). `missing_mode`: the environment of an event without `data.mode`. `event_identity` (U):
+    // the provider's event id alone tells two facts apart; only if efaktura.sk gives one event the same id on every
+    // channel. Off: the invoice, kind, state, provider time and message id do.
+    'webhooks' => ['max_age_hours' => 72, 'future_seconds' => 300, 'trust_signed_at' => false, 'missing_mode' => 'live', 'event_identity' => false],
 
     // Delivery evidence (A.16) is read after SENT and after the delivery ended, and kept with the document.
     // A missing answer is read again with backoff (5 minutes doubling, at most 6 hours) for `max_wait_hours`.

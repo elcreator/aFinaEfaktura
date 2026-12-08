@@ -645,7 +645,14 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     $s['router'] = new \Elcreator\aFinaEfaktura\Routing\Router($s['connections'], $s['references'], $s['settings']);
     $s['sent'] = new \Elcreator\aFinaEfaktura\Inbound\SentDocuments();
     $s['recorder'] = new \Elcreator\aFinaEfaktura\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['transport'], $s['holds'], $s['settings'], $s['clock'],
-        $s['sent']);
+        $s['sent'], new \Elcreator\aFinaEfaktura\Inbound\InboundQueue($s['queue']));
+    // efakturaInbound() registers the real handler; until then the inbound job the recorder queues does nothing.
+    $s['jobs']->register(\Elcreator\aFinaEfaktura\Inbound\InboundJob::TYPE, new class () implements \Elcreator\aFina\Jobs\JobHandlerInterface {
+        public function execute(\Elcreator\aFina\Jobs\JobRequest $request, \Elcreator\aFina\Jobs\JobRuntime $runtime): \Elcreator\aFina\Jobs\JobOutcome
+        {
+            return \Elcreator\aFina\Jobs\JobOutcome::succeeded(['skipped' => 'not_wired']);
+        }
+    });
     $s['issuer'] = new \Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer($s['runner'], $s['createIntents'], $s['settings'], $s['clock'], $s['reviews']);
     $s['sender'] = new \Elcreator\aFinaEfaktura\Peppol\PeppolSender($s['runner'], $s['transport'], $s['window'], $s['recorder'], $s['quota'], $s['reviews'], $s['settings'], $s['clock']);
     $s['poster'] = new \Elcreator\aFinaEfaktura\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock']);

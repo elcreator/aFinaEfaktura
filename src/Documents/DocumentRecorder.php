@@ -39,6 +39,7 @@ use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\Download;
 use Elcreator\aFinaEfaktura\Inbound\ProviderTime;
+use Elcreator\aFinaEfaktura\Inbound\InboundQueue;
 use Elcreator\aFinaEfaktura\Inbound\SentDocuments;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Orders\OrderReader;
@@ -94,6 +95,7 @@ final class DocumentRecorder
         private readonly Settings $settings,
         private readonly Clock $clock,
         private readonly ?SentDocuments $sent = null,
+        private readonly ?InboundQueue $inbound = null,
     ) {
     }
 
@@ -214,19 +216,29 @@ final class DocumentRecorder
      * - another `ERROR`: `submission: failed` and the review PEPPOL_SEND_FAILED;
      * - anything else changes nothing. A send K44 holds as accepted is never failed afterwards.
      *
-     * The original subject is woken after any change, so payments waiting for the send move on.
+     * The original subject is woken after any change, so payments waiting for the send move on. A final state read by
+     * another job than `efaktura.inbound` (the original job) queues that job for the invoice in the same transaction:
+     * the facts waiting for the send (a failed delivery) and the evidence are not left behind once the watch ends.
+     *
+     * @param bool $byInbound the caller is `efaktura.inbound` itself
      *
      * @return array{state: string, review: ?ReviewRequired, changed: bool}
      * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE when `$ubl` differs from the original already kept
      */
-    public function applyStatus(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, PeppolStatus $status, ?Download $ubl = null): array
+    public function applyStatus(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, PeppolStatus $status, ?Download $ubl = null,
+        bool $byInbound = false): array
     {
-        $result = DB::connection()->transaction(function () use ($connection, $documentId, $invoice, $subjectKey, $status, $ubl): array {
+        $result = DB::connection()->transaction(function () use ($connection, $documentId, $invoice, $subjectKey, $status, $ubl, $byInbound): array {
             self::lock($connection->id(), $invoice->id);
             $result = $this->applyLocked($connection, $documentId, $invoice, $subjectKey, $status, $ubl);
 
             if ($result['state'] !== self::SEND_MISSING) {
-                $this->sent?->noteState($connection->id(), $invoice->id, $status->state, $result['state'] !== self::SEND_PENDING, $this->clock->now());
+                $final = $result['state'] !== self::SEND_PENDING;
+                $this->sent?->noteState($connection->id(), $invoice->id, $status->state, $final, $this->clock->now());
+
+                if ($final && !$byInbound && $this->sent?->find($connection->id(), $invoice->id) !== null) {
+                    $this->inbound?->document($connection, $invoice->id);
+                }
             }
 
             return $result;

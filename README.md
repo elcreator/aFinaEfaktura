@@ -368,7 +368,9 @@ What happens to a sent invoice reaches aFina two ways, and either is enough:
   the Peppol event list also backs up the tax authority's report webhooks. Its cursor is the last event read (time,
   id): a truncated page goes on from there, a complete one starts 15 minutes back. A page of more than 1,000 events within one second can be paged only
   with `poll.events_continuation` (the query parameter that pages after an event id, if efaktura.sk offers one);
-  without it the review `PEPPOL_EVENTS_STUCK` is opened once and the cursor stays.
+  without it the review `PEPPOL_EVENTS_STUCK` is opened once and the cursor stays. After an upgrade, the poll also
+  finds invoices sent before the watch existed: the package's create intents whose K44 submission is still pending.
+  They are watched from their send attempt.
 
 The job `efaktura.inbound` brings what came in into the K44 document, under the invoice's lock and in the order of
 efaktura.sk's own times, so late, repeated or reordered events change nothing twice:

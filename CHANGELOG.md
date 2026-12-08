@@ -16,8 +16,20 @@ All notable changes to this package are recorded here. The format follows
   the Peppol event list from 2027), the tables `efaktura_sent_documents` and `efaktura_inbound_facts`, the settings
   `webhooks.*`, `poll.events_minutes`, `poll.events_from`, `poll.events_continuation`, `evidence.fetch` and
   `evidence.max_wait_hours`, the review `PEPPOL_EVENTS_STUCK`, and the OAuth scope `settings:update`.
-- `docs/legal-basis.md`: the legal basis of the 2027-01-01 date and of the tax authority report, by entry ID
-  (`LB-SK-EINV-*`, unverified so far, with the owner questions).
+- `docs/legal-basis.md`: the legal basis by entry ID (`LB-SK-*`). It covers the e-invoicing obligation from
+  2027-01-01, the report to the Finančná správa and its deadlines (zákon č. 222/2004 Z. z., § 85o, as amended by
+  zákon č. 385/2025 Z. z.), the issue deadline and the VAT rates. "Issue date = send day" is cited as the tax
+  authority's guidance. The pending bill 1454 is listed with the owner questions.
+- A send confirmed by the original job queues the invoice job in the same transaction, so a deferred failed
+  delivery and the evidence follow.
+- `efaktura:poll` discovers invoices sent before the upgrade from the package's create intents, and watches those
+  whose K44 submission is still pending.
+- Webhook endpoints are subscribed to every event the processor handles, the reports in both spellings. Install
+  replaces an endpoint subscribed to an older list, and so does rotation; run `efaktura:webhooks:install` after the
+  upgrade.
+- An inbound fact is one by its invoice, kind, state, provider time and message id (the setting
+  `webhooks.event_identity`: by the provider's event id). Two deliveries of one time under different message ids are
+  both kept, and their conflict is reviewed.
 - `FakeEfaktura`: webhook endpoints with signed deliveries, delivery and report events by its clock (`tick()`),
   participant events on enrolment, the Peppol event list and delivery evidence, and the switches
   `webhook_resign_retries`, `webhook_live_mode`, `webhook_test_flag_required`, `fs_report_event_style`,

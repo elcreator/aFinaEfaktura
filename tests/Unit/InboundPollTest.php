@@ -100,6 +100,39 @@ it('raises PEPPOL_STATUS_UNKNOWN once when a send is neither confirmed nor refus
         ->and($again['status_unknown'])->toBe([]);
 });
 
+it('discovers a send made before the watch existed, from the create intents, and flags it after 14 days without a webhook', function () {
+    $this->fake->switch('peppol_settle_seconds', 30 * 86400);
+    [$invoiceId, $documentId] = ($this->send)();
+    [, $settledDocument] = ($this->send)('1002');
+    $settledId = (string) DB::table('efaktura_create_intents')->where('order_local_id', '1002')->value('invoice_id');
+    // A send K44 already holds as accepted needs no watch.
+    $this->s['registry']->transition($settledDocument, new \Elcreator\aFina\Documents\StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::ACCEPTED,
+        $this->fake->now(), null, aFinaEfakturaServiceProvider::PROVIDER));
+    // As before the upgrade: no watch rows, and the original jobs long given up.
+    DB::table(SentDocuments::TABLE)->delete();
+    DB::table('afina_jobs')->delete();
+
+    efakturaTravel($this->fake, 3600);
+    $due = $this->s['poller']->due($this->connection);
+    $first = ($this->poll)();
+    $row = $this->s['sent']->find($this->connection->id(), $invoiceId);
+    $second = ($this->poll)(60);
+
+    for ($i = 0; $i < 15; $i++) {
+        ($this->poll)(86400);
+    }
+
+    expect($due)->toBeTrue()
+        ->and($settledId)->not->toBe($invoiceId)
+        ->and($first['discovered'] ?? [])->toBe([$invoiceId])
+        ->and($row->document_id)->toBe($documentId)
+        ->and($row->sent_at)->toBe('2026-12-08 10:00:00')
+        ->and($second)->not->toHaveKey('discovered')
+        ->and($this->s['sent']->find($this->connection->id(), $settledId))->toBeNull()
+        ->and($this->s['sent']->find($this->connection->id(), $invoiceId)->status_unknown_at)->not->toBeNull()
+        ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::PEPPOL_STATUS_UNKNOWN)->count())->toBe(1);
+});
+
 it('folds a poll and a webhook of the same invoice into one queued read', function () {
     [$invoiceId] = ($this->send)();
     efakturaTravel($this->fake, 300);
@@ -273,6 +306,32 @@ it('does not save its window over one another run saved meanwhile', function () 
 
     expect($receipt['events_saved'])->toBeFalse()
         ->and($this->s['checkpoints']->get(($this->scope)())->cursor['since'])->toBe('2027-01-04 08:59:00');
+});
+
+it('queues the invoice job when the original job confirms the send first, so a deferred failed delivery and the evidence follow', function () {
+    $this->fake->switch('peppol_settle_seconds', 120)->switch('peppol_deliver_seconds', null);
+    [$invoiceId, $documentId] = ($this->send)();
+    // A failed delivery told before the send was confirmed: it waits for the confirmation.
+    $this->s['facts']->record($this->connection, $invoiceId, InboundFacts::DELIVERY_FAILED, 'failed', new DateTimeImmutable('2026-12-08T10:01:00Z'), InboundFacts::SOURCE_WEBHOOK, 'whd-early');
+    $before = DB::table('afina_jobs')->where('job_type', InboundJob::TYPE)->count();
+
+    for ($i = 0; $i < 4; $i++) {
+        efakturaTravel($this->fake, 300);
+        efakturaWork($this->s);
+    }
+
+    $document = ($this->document)($documentId);
+    $row = $this->s['sent']->find($this->connection->id(), $invoiceId);
+
+    expect($before)->toBe(0)
+        ->and(DB::table('afina_jobs')->where('job_type', InboundJob::TYPE)->count())->toBe(1)
+        ->and(DB::table('afina_jobs')->where('job_type', PollJob::TYPE)->count())->toBe(0)
+        ->and($document->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::ACCEPTED)
+        ->and($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::FAILED)
+        ->and(DB::table(InboundFacts::TABLE)->whereNull('applied_at')->count())->toBe(0)
+        ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::PEPPOL_DELIVERY_FAILED)->count())->toBe(1)
+        ->and($row->evidence)->toBe(SentDocuments::EVIDENCE_DELIVERED)
+        ->and(array_filter($document->files, static fn ($f) => $f->role === \Elcreator\aFina\Documents\DocumentFile::DELIVERY_EVIDENCE))->toHaveCount(1);
 });
 
 // ---- Evidence --------------------------------------------------------------------------------------------------

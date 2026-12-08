@@ -60,9 +60,12 @@ return new class () extends Migration {
                 $table->string('code', 64)->nullable();
                 $table->string('source', 16); // webhook|events
                 $table->string('event_id', 191)->nullable();
+                // What makes two facts one (InboundFacts::identity()): the invoice, kind, state, provider time and
+                // message id, or with `webhooks.event_identity` the provider's event id.
+                $table->char('identity', 64);
                 $table->timestamp('applied_at')->nullable();
                 $table->timestamp('created_at')->nullable();
-                $table->unique(['connection_id', 'invoice_id', 'kind', 'status', 'occurred_at'], 'efaktura_inbound_facts_unique');
+                $table->unique(['connection_id', 'identity'], 'efaktura_inbound_facts_unique');
                 $table->index(['connection_id', 'invoice_id', 'applied_at']);
             });
         }

@@ -14,7 +14,8 @@ use Illuminate\Support\Facades\DB;
  * (`efaktura_inbound_facts`): the buyer's access point received the invoice (only a webhook tells, A.15), the
  * delivery failed, the tax authority's report state, and the organisation's Peppol participant. Written by the
  * webhook processor and the poller, applied by the job `efaktura.inbound` in the order of the provider's times, and
- * marked applied. The same fact twice is one row, so a redelivery changes nothing.
+ * marked applied. The same fact twice is one row, so a redelivery changes nothing (identity()); two deliveries under
+ * different message ids are two rows, so the conflict between them is seen.
  */
 final class InboundFacts
 {
@@ -31,26 +32,44 @@ final class InboundFacts
     /** The organisation's own facts carry no invoice. */
     public const ORGANIZATION = '';
 
-    public function __construct(private readonly ?string $db = null)
+    /** @param bool $eventIdentity `webhooks.event_identity` (U): the provider's event id names a fact */
+    public function __construct(private readonly ?string $db = null, private readonly bool $eventIdentity = false)
     {
+    }
+
+    /**
+     * What makes two facts one. By default the invoice, kind, state, provider time and message id: a webhook and the
+     * event list telling the same report give one row, as their event ids differ. With `$eventIdentity` the provider's
+     * event id alone, when the fact has one.
+     */
+    public function identity(string $invoiceId, string $kind, string $status, string $occurredAt, ?string $messageId, ?string $eventId): string
+    {
+        $parts = $this->eventIdentity && $eventId !== null && $eventId !== '' ? ['event', $eventId] : ['fact', $invoiceId, $kind, $status, $occurredAt, (string) $messageId];
+
+        return hash('sha256', (string) json_encode($parts, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
     }
 
     /** @return bool whether the fact is new */
     public function record(Connection $connection, string $invoiceId, string $kind, string $status, \DateTimeImmutable $at, string $source,
         ?string $eventId = null, ?string $messageId = null, ?string $transactionId = null, ?string $code = null): bool
     {
+        $occurredAt = Timestamp::format($at);
+        $messageId = self::bounded($messageId);
+        $eventId = self::bounded($eventId);
+
         return $this->table()->insertOrIgnore([
             'connection_id' => $connection->id(),
             'environment' => $connection->environment(),
             'invoice_id' => $invoiceId,
             'kind' => $kind,
             'status' => $status,
-            'occurred_at' => Timestamp::format($at),
-            'message_id' => self::bounded($messageId),
+            'occurred_at' => $occurredAt,
+            'message_id' => $messageId,
             'transaction_id' => self::bounded($transactionId),
             'code' => $code !== null && preg_match('~^[A-Za-z][A-Za-z0-9_.\-]{0,63}$~', $code) === 1 ? $code : null,
             'source' => $source,
-            'event_id' => self::bounded($eventId),
+            'event_id' => $eventId,
+            'identity' => $this->identity($invoiceId, $kind, $status, $occurredAt, $messageId, $eventId),
             'created_at' => gmdate(SentDocuments::FORMAT),
         ]) === 1;
     }

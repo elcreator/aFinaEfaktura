@@ -21,10 +21,21 @@ final class WebhookEvents
     public const PARTICIPANT_FAILED = 'participant.failed';
     public const HELD_ELSEWHERE = 'PARTICIPANT_HELD_ELSEWHERE';
 
-    /** What `efaktura:webhooks:install` subscribes the endpoint to. */
+    /** The invoice events the processor handles besides the reports. */
+    public const DOCUMENTS = [self::SENT, self::DELIVERED, self::FAILED, self::INVOICE_PAID, self::INVOICE_UPDATED];
+
+    /** The participant events the package knows (the processor takes any `participant.*`). */
+    public const PARTICIPANTS = ['participant.activated', self::PARTICIPANT_FAILED, 'participant.deactivated', 'participant.reception_moved'];
+
+    /**
+     * What `efaktura:webhooks:install` subscribes the endpoint to: every event the processor handles, the reports in
+     * both spellings (which one efaktura.sk sends is U). An endpoint subscribed to another list is replaced by the
+     * next install or rotation.
+     */
     public const SUBSCRIBED = [
         self::SENT, self::DELIVERED, self::FAILED, self::INVOICE_PAID, self::INVOICE_UPDATED,
-        'peppol.document.fs_report_accepted', 'peppol.document.fs_report_rejected',
+        'peppol.document.fs_report_submitted', 'peppol.document.fs_report_accepted', 'peppol.document.fs_report_rejected', 'peppol.document.fs_report_failed',
+        'fs_report.submitted', 'fs_report.accepted', 'fs_report.rejected', 'fs_report.failed',
         'participant.activated', self::PARTICIPANT_FAILED, 'participant.deactivated', 'participant.reception_moved',
     ];
 
@@ -50,7 +61,7 @@ final class WebhookEvents
     /** Whether the event is about one invoice. */
     public static function document(string $event): bool
     {
-        return in_array($event, [self::SENT, self::DELIVERED, self::FAILED, self::INVOICE_PAID, self::INVOICE_UPDATED], true) || isset(self::REPORTS[$event]);
+        return in_array($event, self::DOCUMENTS, true) || isset(self::REPORTS[$event]);
     }
 
     public static function participant(string $event): bool

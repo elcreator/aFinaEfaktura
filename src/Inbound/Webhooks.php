@@ -21,7 +21,9 @@ use Elcreator\aFinaEfaktura\Support\Clock;
  *
  * Rotation replaces the endpoint (efaktura.sk documents no secret rotation): a new endpoint for the same URL, its
  * secret kept as `webhook_secret_next` (the verifier accepts both), then the old endpoint deleted and the new secret
- * promoted. A failed delete keeps both valid; running the rotation again goes on from the delete.
+ * promoted. A failed delete keeps both valid; running the rotation again goes on from the delete. The same
+ * replacement brings an endpoint subscribed to an older event list up to WebhookEvents::SUBSCRIBED: install rotates
+ * it, and every rotation subscribes the new endpoint to the current list.
  */
 final class Webhooks
 {
@@ -65,7 +67,7 @@ final class Webhooks
     }
 
     /**
-     * @return array{id: string, url: string, created: bool, removed: list<string>}
+     * @return array{id: string, url: string, created: bool, removed: list<string>, resubscribed?: bool}
      * @throws EfakturaException a refusal (scope `settings:update`, a plan without webhooks) or a failure
      * @throws \UnexpectedValueException when efaktura.sk answers without an id or a secret (a lang key)
      */
@@ -78,7 +80,14 @@ final class Webhooks
 
         if ($stored !== null && ($stored['url'] ?? null) === $url && $secret !== ''
             && ($hooks === null || array_filter($hooks, static fn (array $h) => (string) ($h['id'] ?? '') === $stored['id'] && ($h['url'] ?? null) === $url) !== [])) {
-            return ['id' => $stored['id'], 'url' => $url, 'created' => false, 'removed' => []];
+            if (self::current($stored)) {
+                return ['id' => $stored['id'], 'url' => $url, 'created' => false, 'removed' => []];
+            }
+
+            // Subscribed to an older list: replaced by a rotation, the secret of either endpoint valid in between.
+            $rotated = $this->rotate($connection);
+
+            return ['id' => $rotated['id'], 'url' => $url, 'created' => true, 'removed' => [$rotated['previous']], 'resubscribed' => true];
         }
 
         [$id, $new] = $this->create($client, $connection, $url);
@@ -128,11 +137,22 @@ final class Webhooks
 
         $secret = (string) ($this->connections->credentials($connection->id())['webhook_secret_next'] ?? '');
         $this->credentials($connection, ['webhook_secret' => $secret, 'webhook_secret_next' => null]);
-        $promoted = ['id' => $next, 'rotated_at' => $this->clock->now()->format(DATE_ATOM)] + $stored;
+        $promoted = ['id' => $next, 'events' => WebhookEvents::SUBSCRIBED, 'rotated_at' => $this->clock->now()->format(DATE_ATOM)] + $stored;
         unset($promoted['next_id']);
         $this->remember($connection, $promoted);
 
         return ['id' => $next, 'previous' => $stored['id']];
+    }
+
+    /** @param array<string, mixed> $stored whether the endpoint is subscribed to the current event list */
+    public static function current(array $stored): bool
+    {
+        $events = is_array($stored['events'] ?? null) ? $stored['events'] : [];
+        sort($events);
+        $current = WebhookEvents::SUBSCRIBED;
+        sort($current);
+
+        return $events === $current;
     }
 
     /** @return array<string, mixed>|null the setting `webhook` with an id and a URL */

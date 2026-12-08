@@ -185,7 +185,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
     private function registerInbound(): void
     {
         $this->app->singleton(SentDocuments::class, static fn () => new SentDocuments());
-        $this->app->singleton(InboundFacts::class, static fn () => new InboundFacts());
+        $this->app->singleton(InboundFacts::class, static fn ($app) => new InboundFacts(null, (bool) $app->make(Settings::class)->get(null, 'webhooks.event_identity', false)));
         $this->app->singleton(InboundQueue::class, static fn ($app) => new InboundQueue($app->make(TaskQueue::class)));
         $this->app->singleton(WebhookVerifier::class, static fn ($app) => new WebhookVerifier($app->make(ConnectionRepository::class), $app->make(Settings::class), $app->make(Clock::class)));
         $this->app->singleton(WebhookProcessor::class, static fn ($app) => new WebhookProcessor($app->make(DocumentQueries::class), $app->make(InboundFacts::class), $app->make(InboundQueue::class)));
@@ -251,6 +251,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             $app->make(SentDocuments::class),
+            $app->make(InboundQueue::class),
         ));
         $this->app->singleton(PeppolSender::class, static fn ($app) => new PeppolSender(
             $app->make(OperationRunner::class),

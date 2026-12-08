@@ -181,14 +181,14 @@ final class InboundJob implements JobHandlerInterface, MergesPendingPayload
             DocumentRecorder::lock($connection->id(), $invoiceId);
 
             if ($status !== null) {
-                $applied = $this->recorder->applyStatus($connection, $document->id, $invoice, $subjectKey, $status, $ubl);
+                $applied = $this->recorder->applyStatus($connection, $document->id, $invoice, $subjectKey, $status, $ubl, true);
                 $receipt['send'] = $applied['state'];
 
                 if ($applied['review'] !== null) {
                     $reviews[] = $applied['review'];
                 }
             } elseif ($ubl !== null) {
-                $this->recorder->applyStatus($connection, $document->id, $invoice, $subjectKey, new PeppolStatus(PeppolStatus::SENT), $ubl);
+                $this->recorder->applyStatus($connection, $document->id, $invoice, $subjectKey, new PeppolStatus(PeppolStatus::SENT), $ubl, true);
             }
 
             $applied = [];

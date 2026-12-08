@@ -55,7 +55,8 @@ class WebhooksInstallCommand extends Command
             return self::FAILURE;
         }
 
-        $this->info(Lang::get($result['created'] ? 'console_webhooks_created' : 'console_webhooks_kept', ['id' => $result['id'], 'url' => $result['url']]));
+        $message = ($result['resubscribed'] ?? false) ? 'console_webhooks_resubscribed' : ($result['created'] ? 'console_webhooks_created' : 'console_webhooks_kept');
+        $this->info(Lang::get($message, ['id' => $result['id'], 'url' => $result['url']]));
 
         if ($result['removed'] !== []) {
             $this->line(Lang::get('console_webhooks_removed', ['ids' => implode(', ', $result['removed'])]));
