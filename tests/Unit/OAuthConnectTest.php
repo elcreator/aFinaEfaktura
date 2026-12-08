@@ -373,3 +373,22 @@ it('refuses a second bind of a bound organisation in the same environment, and l
     expect(EfakturaConnections::organizationId($this->s['snapshots']->store(efakturaFresh($this->s, $first), $snapshot + ['name' => 'Live'], FakeEfaktura::ORG_LIVE)))
         ->toBe(FakeEfaktura::ORG_LIVE);
 });
+
+it('loses the bind to an API key connection of the organisation created while its check runs', function () {
+    $oauth = efakturaOAuthConnection($this->s);
+    $key = null;
+    $this->s['http']->globalRequestMiddleware(function ($request) use (&$key) {
+        if ($key === null && str_ends_with($request->getUri()->getPath(), '/v1/agent/organizations/' . FakeEfaktura::ORG_LIVE)) {
+            $key = false;
+            $key = efakturaKeyConnection($this->s, ['organization_id' => FakeEfaktura::ORG_LIVE, 'seller_dic' => EFAKTURA_DIC_LIVE], ['api_key' => FakeEfaktura::KEY_LIVE], 'live');
+        }
+
+        return $request;
+    });
+
+    efakturaConnect($this->s, $this->fake, $oauth, [FakeEfaktura::ORG_LIVE]);
+
+    expect($key->status())->toBe('active')
+        ->and(EfakturaConnections::organizationId(efakturaFresh($this->s, $oauth)))->toBeNull()
+        ->and($this->s['repo']->lastCheck($oauth->id())['checks']['error'] ?? null)->toBe('organization_taken');
+});

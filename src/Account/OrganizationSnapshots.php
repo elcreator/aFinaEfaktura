@@ -195,12 +195,18 @@ final class OrganizationSnapshots
 
         $stored = $organization === null ? $write() : DB::connection()->transaction(function () use ($connection, $organization, $write): Connection {
             // Locking reads only before the look at the others: under REPEATABLE READ a plain read would fix the snapshot.
+            // The row is locked before any insert, since on InnoDB an insert that finds it takes a shared lock first and
+            // two such checks deadlock on the upgrade.
             $key = ['environment' => $connection->environment(), 'organization_id' => $organization];
-            DB::table(self::LOCKS)->insertOrIgnore($key);
-            DB::table(self::LOCKS)->where($key)->lockForUpdate()->first();
+            $lock = static fn () => DB::table(self::LOCKS)->where($key)->lockForUpdate()->first();
+
+            if ($lock() === null) {
+                DB::table(self::LOCKS)->insertOrIgnore($key);
+                $lock();
+            }
 
             return $write();
-        });
+        }, 3);
 
         $this->flags->set($connection->id(), ConnectionFlags::ORGANIZATION_SYNCED);
 

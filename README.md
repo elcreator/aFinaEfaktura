@@ -96,8 +96,8 @@ Test connection (and `php artisan efaktura:doctor`) runs these read-only steps:
    refusals seen in the last day (`insufficient_credit`, `org_read_only`, `peppol_inactive`).
 
 At run time a refused key or authorization moves the connection to `needs_reauth`; a read-only organisation, missing
-Peppol credit or an inactive Peppol account move it to `degraded`. Nothing but the health reads is sent while the
-connection is not `active` or `degraded`.
+Peppol credit or an inactive Peppol account move it to `degraded`. Nothing but the check's own reads is sent while the
+connection is not `active` or `degraded`; only those reads also pass a used-up month or a throttle.
 
 Peppol is activated on the Financial Administration portal by choosing efaktura.sk as your provider; the package
 does not enrol organisations.
