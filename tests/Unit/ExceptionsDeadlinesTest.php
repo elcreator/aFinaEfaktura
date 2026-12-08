@@ -314,6 +314,57 @@ it('takes implied consent, and lets the operator record the buyer\'s receipt aft
         ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED);
 });
 
+it('queues the alternative original with the decision or not at all, and a later export queues a missing one once', function () {
+    $id = ($this->hold)();
+    $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $this->consent);
+    $jobs = fn () => DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->where('deduplication_key', 'like', '%:alternative')->count();
+    $meta = fn () => $this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder());
+
+    // The enqueue fails: the decision's writes roll back with it.
+    DB::statement("CREATE TRIGGER ef07_no_job BEFORE INSERT ON afina_jobs WHEN NEW.deduplication_key LIKE '%:alternative' BEGIN SELECT RAISE(ABORT, 'crash'); END");
+    try {
+        ($this->deliver)();
+    } catch (\Throwable) {
+    }
+    $crashed = [$jobs(), $meta()['delivery_path'] ?? null, ($this->documentOf)()?->status(DocumentStatus::DELIVERY)];
+    DB::statement('DROP TRIGGER ef07_no_job');
+    ($this->deliver)();
+    $committed = [$jobs(), $meta()['delivery_path'], $meta()['alternative_original']];
+
+    // A decision committed without its job (written before the job joined the transaction): the next export queues it.
+    DB::table('afina_jobs')->where('deduplication_key', 'like', '%:alternative')->delete();
+    $this->s['orderRefs']->update($this->s['connection'], EFAKTURA_TEST_SOURCE, '1001', ['alternative_original' => null]);
+    ($this->deliver)();
+    ($this->deliver)();
+    $job = efakturaRunOriginalJob($this->s);
+    ($this->deliver)();
+
+    expect([$crashed[0], $crashed[1]])->toBe([0, null])
+        ->and($crashed[2])->not->toBe(DocumentStatus::SENT)
+        ->and($committed)->toBe([1, 'alternative', 'queued'])
+        ->and($jobs())->toBe(1)
+        ->and($job->result)->toBe(['original' => 'stored', 'path' => 'alternative'])
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([]);
+});
+
+it('sends an unsent invoice whose delivery an operator marked failed by hand, and never one efaktura.sk refused', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'delivery_date' => 'trigger_date']]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeout(), 'POST', 'peppol/send/*');
+    $run = fn () => efakturaRun(new \Elcreator\aFinaEfaktura\Console\InvoiceCommand(), ['order' => '1001', '--reason' => 'Counter sale'], $this->s['reader'], $this->s['router'],
+        $this->s['repo'], $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+    $run();
+    $document = ($this->documentOf)();
+    $this->manual->record($this->s['connection'], $document->id, 'delivery', 'failed', 'manager:7', 'Mistaken entry.');
+    efakturaTravel($this->fake, 600);
+
+    $run();
+
+    expect($this->s['recorder']->sendRefused($document->id))->toBeFalse()
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(2)
+        ->and(($this->documentOf)()->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::PENDING);
+});
+
 it('refuses the alternative path once the transitional regime has ended', function () {
     $id = ($this->hold)();
     efakturaFreeze($this->fake, '2030-07-01T08:00:00Z');

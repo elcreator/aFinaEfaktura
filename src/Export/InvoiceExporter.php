@@ -160,7 +160,7 @@ final class InvoiceExporter
         $decision = $peppol && ($meta['sent'] ?? false) !== true ? $this->holds->decision($connection, $order) : null;
         $alternative = ($meta['delivery_path'] ?? null) === HoldDeadlines::ALTERNATIVE || ($decision['action'] ?? null) === HoldDeadlines::ALTERNATIVE;
         // A send refused for a buyer outside Peppol is never repeated (A.19), also once the buyer registers.
-        $sending = $peppol && !$alternative && ($meta['sent'] ?? false) !== true && !$this->documents->deliveryFailed($documentId);
+        $sending = $peppol && !$alternative && ($meta['sent'] ?? false) !== true && !$this->documents->sendRefused($documentId);
 
         if ($alternative) {
             $receipt['delivery_path'] = HoldDeadlines::ALTERNATIVE;
@@ -177,6 +177,8 @@ final class InvoiceExporter
         if ($alternative && ($meta['delivery_path'] ?? null) !== HoldDeadlines::ALTERNATIVE && $decision !== null) {
             $this->documents->requireDocument($connection, $order, $invoice, $documentId);
             $this->documents->alternativeDelivery($connection, $order->source, $order->localId, $invoice, $documentId, $decision, BuyerPayload::subjectKey($order));
+        } elseif ($alternative) {
+            $this->documents->ensureAlternativeOriginal($connection, $order, $invoice, $documentId);
         }
 
         if ($sending) {
