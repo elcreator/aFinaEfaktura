@@ -95,13 +95,18 @@ it('never lets the IČO decide', function () {
 it('decides from an order, with the mapped treatment and the connection\'s seller facts', function () {
     $eligibility = ($this->eligibility)();
     $person = $eligibility->forOrder($this->connection, efakturaOrder(['customer' => efakturaPerson()]), $this->at);
-    efakturaMapping($this->connection, MappingDomains::TAX_TREATMENT, 'country:CZ', ['tax_treatment' => 'reverse_charge', 'exemption_reason' => 'RC']);
-    $reverse = $eligibility->forOrder($this->connection, efakturaOrder(['billing' => efakturaAddress(['country' => 'CZ'])]), $this->at);
     $noCountry = $eligibility->forOrder(efakturaBareConnection(FakeEfaktura::ORG_NEW), efakturaOrder(), $this->at);
+    $plain = $eligibility->forOrder($this->connection, efakturaOrder(), $this->at);
+    efakturaMapping($this->connection, MappingDomains::TAX_TREATMENT, 'country:SK', ['tax_treatment' => 'reverse_charge', 'exemption_reason' => 'RC']);
+    efakturaMapping($this->connection, MappingDomains::TAX_TREATMENT, 'country:CZ', ['tax_treatment' => 'reverse_charge', 'exemption_reason' => 'RC']);
+    $reverse = $eligibility->forOrder($this->connection, efakturaOrder(), $this->at);
+    // The treatment would refuse a person without a VAT id; the definite "no" is returned instead.
+    $foreignPerson = $eligibility->forOrder($this->connection, efakturaOrder(['customer' => efakturaPerson(), 'billing' => efakturaAddress(['country' => 'CZ'])]), $this->at);
 
-    expect($eligibility->forOrder($this->connection, efakturaOrder(), $this->at)->expected)->toBeTrue()
+    expect($plain->expected)->toBeTrue()
         ->and($person->reasons)->toBe(['buyer_person'])
-        ->and($reverse->reasons)->toBe(['buyer_foreign', 'reverse_charge'])
+        ->and($reverse->reasons)->toBe(['reverse_charge'])
+        ->and([$foreignPerson->expected, $foreignPerson->reasons])->toBe([false, ['buyer_foreign', 'buyer_person']])
         ->and($noCountry->reasons)->toBe(['seller_country_unknown']);
 });
 

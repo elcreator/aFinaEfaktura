@@ -5,7 +5,6 @@
 namespace Elcreator\aFinaEfaktura\Peppol;
 
 use Elcreator\aFina\Connections\Connection;
-use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
 use Elcreator\aFinaEfaktura\Exceptions\LookupDeferred;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
@@ -53,7 +52,7 @@ final class RecipientLookup
 
         try {
             $data = $this->clients->forConnection($connection)->get(self::PATH, ['peppolId' => (string) $participant])->data;
-        } catch (Transient|InDoubt $e) {
+        } catch (Transient $e) {
             return new RecipientResult(RecipientResult::UNKNOWN, $participant, $this->clock->now(), reason: $e->errorCode);
         }
 
@@ -99,12 +98,15 @@ final class RecipientLookup
 
         if ($since === null) {
             $since = $now->getTimestamp();
-            $this->cache?->put($mark, $since, $window + self::TTL_SECONDS);
+            // Outlives the window a little, so the review is reached; cleared by a decided answer or the review.
+            $this->cache?->put($mark, $since, $window + 3600);
         }
 
         if ($now->getTimestamp() - $since < $window) {
             throw new LookupDeferred('efaktura.sk could not look up the Peppol recipient (' . ($result->reason ?? 'lookup_unavailable') . '); asking again in five minutes.');
         }
+
+        $this->cache?->forget($mark);
 
         throw new ReviewRequired(ReviewRequired::PEPPOL_LOOKUP_UNAVAILABLE, 'efaktura.sk could not look up the Peppol recipient for ' . intdiv($window, 60) . ' minutes; nothing is issued until a person decides.',
             $subjectKey, ['scheme' => $participant->scheme, 'reason' => $result->reason ?? 'lookup_unavailable']);

@@ -147,6 +147,17 @@ it('counts the window from the first failure the caller keeps, and returns decid
         ->and($this->lookup->decide($this->connection, $this->other, 'demo-shop:1001')->notRegistered())->toBeTrue();
 });
 
+it('starts a new window for a later outage after the review', function () {
+    $this->fake->recipientLookupUnavailable();
+    efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001'));
+    efakturaTravel($this->fake, 3600);
+    $review = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001'));
+    efakturaTravel($this->fake, 12 * 3600);
+    $nextDay = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001'));
+
+    expect($review)->toBeInstanceOf(ReviewRequired::class)->and($nextDay)->toBeInstanceOf(LookupDeferred::class);
+});
+
 it('gives the K44 discovery check', function () {
     $check = $this->lookup->lookup($this->connection, $this->buyer)->toRecipientCheck();
 

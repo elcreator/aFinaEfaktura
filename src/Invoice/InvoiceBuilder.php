@@ -55,7 +55,7 @@ final class InvoiceBuilder
     public const PROTECTED = ['type', 'currency', 'issue_date', 'prices_include_vat', 'exemption_reason', 'exchange_rate', 'made_up_details'];
 
     /** Buyer ids the hook may not change: Peppol routes by the DIČ, reverse charge needs the VAT id. */
-    public const PROTECTED_CUSTOMER = ['ico', 'dic', 'ic_dph'];
+    public const PROTECTED_CUSTOMER = ['ico', 'dic', 'ic_dph', 'made_up_details'];
 
     /** Fields the package never sends on an invoice. */
     public const FORBIDDEN = ['invoice_number', 'already_paid', 'customer_id', 'due_date', 'variable_symbol'];
@@ -411,12 +411,18 @@ final class InvoiceBuilder
 
         try {
             $total = Amounts::total($items, $order->currency, $gross);
+            $byRate = Amounts::byRate($items, $order->currency, $gross);
         } catch (OrderRefused $e) {
             throw $fail('left an item with an invalid amount: ' . $e->getMessage());
         }
 
         if ($total !== $order->total->amount_minor) {
             throw $fail('changed the items so they no longer add up to the order total');
+        }
+
+        // Moving an amount from one rate to another keeps the total but changes the tax.
+        if ($byRate !== Amounts::byRate($before, $order->currency, $gross)) {
+            throw $fail('moved amounts between VAT rates');
         }
 
         return $after;

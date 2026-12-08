@@ -51,6 +51,11 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | `payment_method_values` | `null` | The values of `payment_method` (not published) | A comma-separated list: any other value gets 400 on `payment_method`. `null`: any non-empty value |
 | `language_values` | `null` | The document languages efaktura.sk takes (not published) | As above, on `language` |
 | `tax_treatment_values` | `null` | The values of `items[].tax_treatment` (not published) | As above, on `items[i].tax_treatment` |
+| `vat_rounding` | `line` | Whether efaktura.sk rounds VAT per item or per rate summary (A.6 names the fields only) | `line`: round(item × rate) per item, as the package predicts. `document`: per rate. Totals are exact integers in cents either way |
+| `negative_lines` | on | Whether an item may have a negative price (discounts, rounding) | Off: 400 on `items[i].unit_price` (or `unit_price_gross`) |
+| `prices_include_vat_supported` | on | Whether every organisation takes prices with VAT | Off: `prices_include_vat: true` gets 400 `PRICES_INCLUDE_VAT_UNSUPPORTED`, which the package refuses permanently with the remedy `tax.price_mode = net` |
+| `exemption_reason_required` | on | Whether a 0 % item with a `tax_treatment` needs the document's `exemption_reason` | On: 400 on `exemption_reason` without it. Off: accepted |
+| `recipient_scope` | `null` | The scope `GET /peppol/recipient` needs (not published) | A scope name: a key without it gets 403 `FORBIDDEN` "does not have scope". `null`: no scope asked |
 
 ## Assumptions without a switch
 
@@ -66,7 +71,12 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | Peppol state errors | Mapped from text: "Peppol účet nie je aktívny" → `PEPPOL_INACTIVE`, "… v inej Peppol sieti …" → `PEPPOL_NETWORK_MISMATCH`, both permanent with a remedy | The texts are documented. The status and code are not (spec question V-8) |
 | Scope missing | 403 "API key does not have scope: X" → `SCOPE_MISSING`. Any other 403 `FORBIDDEN` stays `FORBIDDEN` | Only this text is documented |
 | Numbers | `YYYYNNNN` per organisation and issue year, with the organisation's prefix | The format of the organisation's number series is not documented |
-| Totals | Line by line, rounded to 2 decimals (net prices, or gross with `prices_include_vat`) | Rounding is not documented |
+| Totals | Exact integers in cents, half away from zero. Net prices: round(quantity × price) per item plus its VAT (switch `vat_rounding`). Gross prices (`prices_include_vat`): round(quantity × price) per item, the base taken out of it | Rounding is not documented |
+| Price key | Each item carries `unit_price` (without VAT) or `unit_price_gross` (with VAT) as `prices_include_vat` says, and only that one; the other key or both get 400 on the item | A.6 names both keys. Whether efaktura.sk takes a mix is unknown, so the package never sends one |
+| Every item has `vat_rate` | One of 0, 5, 19, 23. The package writes it on every item, the rounding line included | A.6 lists the rates. Whether an item may omit it is unknown |
+| Reverse charge and exempt | Items at `vat_rate: "0"` with `tax_treatment` (the mapped token) and the document's `exemption_reason`; all three are stored and shown in the answer and the dry run | The token values are not published (switch `tax_treatment_values`). The rate efaktura.sk wants on such items is assumed to be 0 |
+| `exchange_rate` | Stored as sent, a decimal string. The package sends `currency.fixed[<ISO>]` as it is configured | Whether it means euros per unit of the currency or the reverse is not documented. Check with the sandbox before configuring a rate |
+| Recipient lookup | `GET /peppol/recipient?peppolId=<scheme>:<value>` answers 200 `{"data": {peppol_id, found, sml_state, pd_state?, lookup_unavailable?, held_by?{provider, ap_host, cert_org}}}` also when not found. Found: the organisations' own enrolled participants and the registered list (seeded `9915:2099000001`, `0245:2099000001`). On test `0245:` stands for `9915:`. A participant enrolled with `…beef` answers `held_by.provider: "other"`. A malformed id gets 400 on `peppolId` | The answer shape and the alias are from the owner's docs (A.18, A.65, A.66). The states' values and the 400 are assumed |
 | UBL | One Peppol BIS 3 skeleton (`fixtures/ubl-invoice.xml`). `X-Efaktura-Ubl-Source` is `archive` after `SENT`, otherwise `preview` | The header is documented (V from the docs, U in the sandbox). The content is a stub |
 | Send-day rule | `FakeEfaktura::sendDayRefusal()`: from 2027-01-01 the issue date must be today in Bratislava (422 `INVOICE_ISSUE_DATE_NOT_SEND_DATE`). Until then, a live invoice older than 10 days is refused (422 `INVOICE_ISSUE_DATE_TOO_OLD`) | Documented. The send endpoint that applies it comes with EF05 |
 | Enroll | Sandbox tokens: `000000000000dead` → 400, `000000000000beef` → `send_only` with reception held by another provider (unless a `migrationCode` is sent), any other hex → `enrolled` as `9915:<DIČ>`. Live: any hex → `0245:<DIČ>` | From the owner's docs. Status codes and answer bodies are assumed |
@@ -81,7 +91,7 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | Organisation detail | The package reads `organizations/{id}` with `X-Organization-Id` set to that organisation; the fake accepts it with or without | Whether the header is required there is unknown; organisation endpoints without it answer 403 (V) |
 | Webhook list | `GET /v1/agent/webhooks` answers `{"data": [{id, url, events, active}]}` without secrets | The path of the list is not documented (switch `webhooks_list`) |
 | Buyer | The package always sends the whole `customer` and never `customer_id`; the fake keeps no contact book | No contact endpoints were found (A.37) |
-| `made_up_details` | Accepted at the top of the invoice body or inside `customer` | The sandbox needs it for invented company ids (A.21, A.68); where it goes in an invoice is not documented. The package will put it at the top (EF05) |
+| `made_up_details` | Accepted at the top of the invoice body or inside `customer` | The sandbox needs it for invented company ids (A.21, A.68); where it goes in an invoice is not documented. The package puts it at the top on test connections |
 | Customer text fields | The package cuts `name`, `street`, `city` and `postalCode` to 255 characters; the fake has no limit | No limits are published |
 | Phone and email | The package sends a phone only in E.164 and an email only when it is a valid address; the fake does not check them | The expected formats are not documented |
 | Mapping values | The package checks `tax_treatment` and `payment_method` as lower-case tokens, `language` as a two-letter code and `unit` as up to 20 characters | The lists and limits are not published (switches above) |
@@ -90,7 +100,6 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 
 Later cards add these:
 
-- recipient lookup, EF04;
 - `POST /peppol/send/{id}` and its states, EF05;
 - webhooks and their signatures, EF06;
 - `PATCH`, cancellation and credit notes, EF09 and later.
@@ -109,6 +118,7 @@ These endpoints have no authentication and are not journaled. Use them locally a
 - `POST /__fake/limits` with `{key, per_minute}` or `{organization, monthly}`;
 - `POST /__fake/switches`;
 - `POST /__fake/mark-sent` with `{invoice, organization}`;
+- `POST /__fake/participants` with `{register: [...], unregister: [...], unavailable: true|false}`;
 - `GET /__fake/records?organization=`.
 
 To start it:

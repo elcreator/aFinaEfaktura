@@ -83,6 +83,27 @@ final class Amounts
         return $total;
     }
 
+    /**
+     * total() per canonical `vat_rate` (integer-like rates become int keys), sorted by rate.
+     *
+     * @param list<mixed> $items
+     * @return array<array-key, int>
+     */
+    public static function byRate(array $items, string $currency, bool $gross): array
+    {
+        $groups = [];
+
+        foreach ($items as $item) {
+            $rate = is_array($item) ? (MappingDomains::rate($item['vat_rate'] ?? null) ?? '') : '';
+            $groups[$rate][] = $item;
+        }
+
+        $sums = array_map(static fn (array $group) => self::total($group, $currency, $gross), $groups);
+        ksort($sums, SORT_STRING);
+
+        return $sums;
+    }
+
     /** A decimal amount of the payload in minor units, exactly. */
     public static function minor(mixed $amount, string $currency): int
     {

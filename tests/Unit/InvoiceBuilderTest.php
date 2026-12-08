@@ -294,6 +294,15 @@ it('maps the rate 100 and refuses rates outside tax.allowed_rates, unreadable ra
     expect($missing->getMessage())->toContain('vat_rate *');
 });
 
+it('canonicalises mapped rates and allowed rates', function () {
+    efakturaMapping($this->connection, MappingDomains::VAT_RATE, 'rate:20', ['vat_rate' => '23.0']);
+    efakturaMapping($this->connection, MappingDomains::VAT_RATE, '*', ['vat_rate' => '05']);
+    $package = ['tax' => ['allowed_rates' => ['0', '5.00', '19', '23.0']], 'rounding' => ['tolerance_minor' => 100000, 'tolerance_max_minor' => 100000]];
+    $rate = fn (?string $shop) => ($this->build)(efakturaOrder(['lines' => [efakturaLine(['taxRate' => $shop])]]), $package)->payload['items'][0]['vat_rate'];
+
+    expect($rate('20'))->toBe('23')->and($rate(null))->toBe('5')->and($rate('23.000'))->toBe('23');
+});
+
 it('checks the 0 % it writes itself against tax.allowed_rates', function () {
     efakturaMapping($this->connection, MappingDomains::TAX_TREATMENT, '*', ['tax_treatment' => 'exempt', 'exemption_reason' => '§ 38']);
 
@@ -448,6 +457,7 @@ it('refuses a listener that changes what it may not', function (Closure $change)
     'price mode' => [fn ($e) => $e->payload['prices_include_vat'] = true],
     'exemption reason added' => [fn ($e) => $e->payload['exemption_reason'] = 'x'],
     'sandbox flag removed' => [function ($e) { unset($e->payload['made_up_details']); }],
+    'sandbox flag added to the buyer' => [fn ($e) => $e->payload['customer']['made_up_details'] = true],
     'exchange rate added' => [fn ($e) => $e->payload['exchange_rate'] = '1'],
     'already paid' => [fn ($e) => $e->payload['already_paid'] = true],
     'invoice number' => [fn ($e) => $e->payload['invoice_number'] = 'FA1'],
@@ -471,6 +481,19 @@ it('refuses a listener that changes the price key of a gross invoice at the same
 
     ($this->refused)(fn () => ($this->build)(efakturaOrder(['lines' => [efakturaLine(['unit' => 12300, 'pricesIncludeTax' => true])]]), events: $events), OrderRefused::PAYLOAD_HOOK_INVALID);
 });
+
+it('refuses a listener that moves an amount between rates at the same total', function (bool $gross) {
+    $events = new Dispatcher(Container::getInstance());
+    $events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $event) use ($gross) {
+        $key = $gross ? 'unit_price_gross' : 'unit_price';
+        // Gross: 1.00 moves from 23 % to 5 %. Net: 1.00 at 23 % (1.23) for 1.17 at 5 % (1.2285 → 1.23).
+        $event->payload['items'][0][$key] = $gross ? '122.00' : '99.00';
+        $event->payload['items'][1][$key] = $gross ? '106.00' : '101.17';
+    });
+    $lines = [efakturaLine(['unit' => $gross ? 12300 : 10000, 'pricesIncludeTax' => $gross]), efakturaLine(['lineKey' => 'l2', 'taxRate' => '5', 'unit' => $gross ? 10500 : 10000, 'pricesIncludeTax' => $gross])];
+
+    ($this->refused)(fn () => ($this->build)(efakturaOrder(['lines' => $lines, 'total' => 22800]), events: $events), OrderRefused::PAYLOAD_HOOK_INVALID);
+})->with(['gross' => [true], 'net' => [false]]);
 
 it('refuses a listener that adds, changes or removes the exchange rate', function (Closure $change) {
     $events = new Dispatcher(Container::getInstance());

@@ -57,6 +57,12 @@ final class Eligibility
 
         $seller = SellerFacts::of($connection);
         $buyer = $this->buyers->build($connection, $order);
+        $plain = $this->decide($connection, $seller, $buyer, new TaxTreatment(), $documentType, $at);
+
+        // A definite "no" (a person, a foreign buyer) stands even where the treatment mapping would refuse the order.
+        if ($plain->expected === false) {
+            return $plain;
+        }
 
         return $this->decide($connection, $seller, $buyer, $this->tax->treatment($connection, $order, $buyer, $seller), $documentType, $at);
     }

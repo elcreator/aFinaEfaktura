@@ -172,7 +172,7 @@ final class TaxResolver
         }
 
         if ($mapped !== null) {
-            $rate = (string) $mapped['vat_rate'];
+            $rate = MappingDomains::rate($mapped['vat_rate'] ?? null) ?? throw new OrderRefused(OrderRefused::INVALID_VAT_RATE, "The VAT rate mapped for {$what} is not a percentage.");
         }
 
         if ($rate === null) {
