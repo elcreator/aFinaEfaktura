@@ -20,16 +20,20 @@ use Elcreator\aFinaEfaktura\Console\MappingsExportCommand;
 use Elcreator\aFinaEfaktura\Console\MappingsImportCommand;
 use Elcreator\aFinaEfaktura\Console\OrganizationsCommand;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
+use Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder;
 use Elcreator\aFinaEfaktura\Items\LineItems;
 use Elcreator\aFinaEfaktura\Mappings\EfakturaMappings;
 use Elcreator\aFinaEfaktura\Mappings\EfakturaMappingValidator;
 use Elcreator\aFinaEfaktura\Mappings\MappingTransfer;
+use Elcreator\aFinaEfaktura\Peppol\Eligibility;
+use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
 use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
 use Elcreator\aFinaEfaktura\Quota\QuotaBudget;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Routing\Router;
 use Elcreator\aFinaEfaktura\Support\KernelSupport;
 use Elcreator\aFinaEfaktura\Support\Settings;
+use Elcreator\aFinaEfaktura\Tax\TaxResolver;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\Client\Factory;
@@ -82,6 +86,24 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
         $this->app->singleton(EfakturaMappingValidator::class, static fn ($app) => new EfakturaMappingValidator($app->make(EfakturaConnections::class), $app->make(Settings::class)));
         $this->app->singleton(MappingTransfer::class, static fn ($app) => new MappingTransfer($app->make(MappingRepository::class), $app->make(Settings::class)));
         $this->app->singleton(LineItems::class, static fn ($app) => new LineItems($app->make(EfakturaMappings::class), $app->make(Settings::class)));
+
+        // Tax, the invoice payload, Peppol eligibility and the recipient lookup (EF04), built on first use.
+        $this->app->singleton(TaxResolver::class, static fn ($app) => new TaxResolver($app->make(EfakturaMappings::class), $app->make(Settings::class)));
+        $this->app->singleton(Eligibility::class, static fn ($app) => new Eligibility($app->make(Settings::class), $app->make(BuyerPayload::class), $app->make(TaxResolver::class)));
+        $this->app->singleton(InvoiceBuilder::class, static fn ($app) => new InvoiceBuilder(
+            $app->make(TaxResolver::class),
+            $app->make(EfakturaMappings::class),
+            $app->make(BuyerPayload::class),
+            $app->make(LineItems::class),
+            $app->make(Eligibility::class),
+            $app->make(Settings::class),
+            $app->bound('events') ? $app->make('events') : null,
+        ));
+        $this->app->singleton(RecipientLookup::class, static fn ($app) => new RecipientLookup(
+            $app->make(EfakturaClients::class),
+            $app->make(Settings::class),
+            $app->bound('cache.store') ? $app->make('cache.store') : null,
+        ));
 
         // The efaktura.sk kind in aFina's Connections tab (with Connect), `afina:connection:*` commands and agent tools.
         $this->whenResolved(ConnectionSources::class, static function (ConnectionSources $sources, Container $app): void {

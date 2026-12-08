@@ -33,3 +33,19 @@ All notable changes to this package are recorded here. The format follows
   `efaktura:mappings:export`, `efaktura:mappings:import` (all or nothing, `--dry-run`) and `efaktura:mappings:check`.
 - Review queue: `ReviewQueue::raise()`, `resolve()`, `dismiss()`, listing, and `settle()` to end or park a delivery
   that needs a person.
+- Tax: `Tax\TaxResolver` reads the treatment from the `efaktura.tax_treatment` mapping of the buyer's country. It
+  classifies the token by `tax.treatments`, resolves line and shipping rates (tax code, shop rate mapping, shop rate,
+  wildcard) and the price mode. It never falls back to 0 %.
+- Invoice: `Invoice\InvoiceBuilder` builds the unsent invoice body with exact integer totals. It adds line and order
+  discounts and shipping as lines. A difference within the tolerance becomes a visible rounding line; a larger one
+  goes to review (`TOTAL_MISMATCH`). It handles a fixed exchange rate and the header fields. The hook
+  `aFinaEfaktura.InvoicePayload` cannot change the tax, the buyer's ids, the price mode or the total per rate.
+  New settings: `tax.treatments` and `tax.price_mode`.
+- Peppol: `Peppol\Eligibility` decides per document whether Peppol is expected, with reasons and `rules_version`.
+  `Peppol\ParticipantId` builds the buyer's participant: the DIČ under `0245` on live or `9915` on test.
+  `Peppol\RecipientLookup` looks up the recipient with a 24-hour site cache and waits while the directory is
+  unavailable, then hands the decision to a person.
+- `PRICES_INCLUDE_VAT_UNSUPPORTED` from efaktura.sk is a permanent refusal with a remedy.
+- Fake: `GET /peppol/recipient`, registered participants (`POST /__fake/participants`), exact totals in cents, the
+  price key check, and the switches `vat_rounding`, `negative_lines`, `prices_include_vat_supported`,
+  `exemption_reason_required` and `recipient_scope`.

@@ -7,15 +7,6 @@ use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
 use Elcreator\aFinaEfaktura\Testing\FakeResponse;
 use Elcreator\aFinaEfaktura\Testing\Fault;
 
-/** One request to the engine; JSON bodies are encoded. */
-function efakturaFake(FakeEfaktura $fake, string $method, string $path, array|string|null $body = null, array $headers = []): FakeResponse
-{
-    $headers = array_replace(efakturaFakeHeaders(), $headers);
-
-    return $fake->handle($method, 'https://api.efaktura.sk/v1/agent/' . ltrim($path, '/'), array_filter($headers, static fn ($v) => $v !== null),
-        is_array($body) ? (string) json_encode($body) : (string) $body);
-}
-
 it('answers the sandbox texts for a missing key, an unknown key and a missing organisation', function () {
     $fake = FakeEfaktura::seeded();
 

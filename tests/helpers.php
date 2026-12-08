@@ -295,6 +295,15 @@ function efakturaFakeHeaders(string $org = FakeEfaktura::ORG, string $key = Fake
     return ['User-Agent' => 'aFinaEfaktura/0.1.0', 'X-API-Key' => $key, 'X-Organization-Id' => $org, 'Content-Type' => 'application/json'];
 }
 
+/** One request to the engine; JSON bodies are encoded. */
+function efakturaFake(FakeEfaktura $fake, string $method, string $path, array|string|null $body = null, array $headers = []): \Elcreator\aFinaEfaktura\Testing\FakeResponse
+{
+    $headers = array_replace(efakturaFakeHeaders(), $headers);
+
+    return $fake->handle($method, 'https://api.efaktura.sk/v1/agent/' . ltrim($path, '/'), array_filter($headers, static fn ($v) => $v !== null),
+        is_array($body) ? (string) json_encode($body) : (string) $body);
+}
+
 /** A minimal valid invoice body with invented, sandbox-flagged buyer details. */
 function efakturaInvoiceBody(array $override = []): array
 {
@@ -486,20 +495,28 @@ function efakturaAddress(array $o = []): \Elcreator\aFina\Commerce\PostalAddress
     );
 }
 
-/** One order line: 1 × 100.00 EUR at 23 %. Keys: lineKey, sku, variantSku, name, quantity, taxRate, taxCode. */
+/**
+ * One order line: 1 × 100.00 EUR at 23 %, price without VAT. Keys: lineKey, sku, variantSku, name, quantity, taxRate,
+ * taxCode, currency, pricesIncludeTax (null allowed); money in minor units: unit (the price), net, gross, discount.
+ */
 function efakturaLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
 {
-    $unit = new \Elcreator\aFina\Events\Money(10000, 'EUR');
+    $currency = $o['currency'] ?? 'EUR';
+    $money = static fn (?int $minor) => $minor === null ? null : new \Elcreator\aFina\Events\Money($minor, $currency);
+    $unit = $money($o['unit'] ?? 10000);
 
     return new \Elcreator\aFina\Commerce\OrderLine(
         $o['lineKey'] ?? 'l1', 1, 0, $o['sku'] ?? 'FLT-100', $o['sku'] ?? 'FLT-100', $o['name'] ?? 'Water filter', $o['quantity'] ?? '1',
-        $unit, $unit, true, true, array_key_exists('taxRate', $o) ? $o['taxRate'] : '23', $o['taxCode'] ?? null, null, false, null, $o['variantSku'] ?? null,
+        $unit, $unit, true, true, array_key_exists('taxRate', $o) ? $o['taxRate'] : '23', $o['taxCode'] ?? null, null,
+        array_key_exists('pricesIncludeTax', $o) ? $o['pricesIncludeTax'] : false, $money($o['discount'] ?? null), $o['variantSku'] ?? null,
+        $money($o['net'] ?? null), $money($o['gross'] ?? null),
     );
 }
 
 /**
  * An order snapshot of the suite's source. Keys: source, localId, environment, currency, lang, domain, customer
- * (OrderCustomer|null), billing (PostalAddress|null), lines, paymentMethod.
+ * (OrderCustomer|null), billing (PostalAddress|null), lines, paymentMethod, total (minor units), totals
+ * (OrderTotals|null), deliveryRequired, reference, shipping, createdAt.
  */
 function efakturaOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
 {
@@ -514,20 +531,20 @@ function efakturaOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
         '42',
         null,
         [],
-        [],
+        $o['shipping'] ?? [],
         1,
         1,
-        '2026-12-08T09:00:00Z',
+        $o['createdAt'] ?? '2026-12-08T09:00:00Z',
         '2026-12-08T09:00:00Z',
         $currency,
-        new \Elcreator\aFina\Events\Money(12300, $currency),
+        new \Elcreator\aFina\Events\Money($o['total'] ?? 12300, $currency),
         $o['lines'] ?? [efakturaLine()],
         false,
-        'DEMO-1001',
-        null,
+        array_key_exists('reference', $o) ? $o['reference'] : 'DEMO-1001',
+        $o['totals'] ?? null,
         array_key_exists('customer', $o) ? $o['customer'] : efakturaCustomer(),
         array_key_exists('billing', $o) ? $o['billing'] : efakturaAddress(),
-        true,
+        array_key_exists('deliveryRequired', $o) ? $o['deliveryRequired'] : true,
         null,
         null,
         $o['lang'] ?? null,

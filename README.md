@@ -186,7 +186,7 @@ order stored them:
 
 Each line carries its name (cut to `items.description_max`, 255 by default) and its quantity. Its unit comes from the
 `efaktura.unit` mapping of its SKU, then `*`, then `items.unit` (`ks`). Prices and VAT rates are set when the invoice
-is built. `items.send_ean` has no effect yet, because aFina's order lines carry no EAN.
+is built (see "Tax and the invoice"). `items.send_ean` has no effect yet, because aFina's order lines carry no EAN.
 
 ## Mappings
 
@@ -220,6 +220,83 @@ refused with the form to use. The import checks the whole file first and writes 
 malformed `source` included; a row whose `source` is absent, `null` or empty is connection-wide. aFina cannot list a site's order sources, so a well-formed source is not checked against
 them: the import warns about each source no mapping of the connection uses yet. Check it is the source your shop
 sends, or those mappings never apply. It leaves mappings managed by config alone and reports them.
+
+## Tax and the invoice
+
+`Invoice\InvoiceBuilder` turns an order into the body of `POST /v1/agent/invoices` without sending anything. The
+package computes no tax: it sends the rates the shop stored or the merchant mapped, and refuses where neither says.
+
+- **VAT status.** The connection's "VAT payer" setting is required (`VAT_STATUS_UNKNOWN`). A seller without VAT puts
+  every line at 0 % with the price the buyer paid. A known net price is never sent as that price (`PRICE_MISSING`),
+  unless the shop's rate is 0.
+- **Treatment.** The `efaktura.tax_treatment` mapping of the buyer's billing country (then `*`) names a token.
+  `tax.treatments` says what each token means: `standard`, `reverse_charge`, `exempt` or `oss`, and an unlisted token
+  is refused. Reverse charge and exempt put every line at 0 % with that token and prices without VAT. They need the
+  mapping's `exemption_reason`, and reverse charge needs the buyer's IČ DPH. Reverse charge or OSS from a seller
+  without VAT, and OSS for a Slovak buyer, are refused.
+- **Rates.** A line's rate, first found wins: the mapping `code:<tax code>`, the mapping `rate:<shop rate>`, the
+  shop's rate, then `*`. Shipping: `rate:<shipping rate>`, the shipping rate, `shipping`, then `*`. `*` never
+  overrides a rate the shop stored. Every rate, and the 0 % the package writes itself, must be one of
+  `tax.allowed_rates`. Nothing found is `MAPPING_INVALID`, with the keys to add. The package never falls back to 0 %.
+- **Price mode.** One invoice has one price mode: each line's flag, then the order totals', then
+  `tax.prices_include_tax_default`. Unknown is `PRICE_MODE_UNKNOWN`, and lines that disagree are `PRICE_MODE_MIXED`.
+  If an organisation refuses prices with VAT (`PRICES_INCLUDE_VAT_UNSUPPORTED`), set `tax.price_mode = net`.
+- **Discounts.** A line discount becomes a negative line at the line's rate. It is read in the line's price mode
+  and converted when the invoice needs the other one (net only, or a seller without VAT); a discount whose mode or
+  rate is unknown is refused (`DISCOUNT_UNCONVERTIBLE`). A discount on the whole order becomes
+  one negative line, only when all goods share one rate (`DISCOUNT_MIXED_RATES`). It is taken without VAT only on a
+  standard invoice priced without VAT, and as charged otherwise.
+- **Shipping** is a line named by `shipping.line_name`, then the shop's shipping method, then "Shipping". There is no
+  line without delivery or at no cost.
+- **Totals.** Amounts are integers in minor units. If the items do not add up to the order total exactly, a
+  difference within `rounding.tolerance_minor` per line becomes a visible rounding line at 0 %. That difference is
+  capped by `rounding.tolerance_max_minor`. A larger difference stops the order for review (`TOTAL_MISMATCH`).
+- **Currency.** A non-euro order needs `currency.rate_source = fixed` and a rate in `currency.fixed`
+  (`EXCHANGE_RATE_REQUIRED`). The rate is dated by the delivery date.
+- **Header.** `issue_date` is today in Bratislava. `delivery_date` follows `invoice.delivery_date`. `due_days` is 0
+  when the invoice follows the payment. `payment_method` and `language` come from their mappings.
+  `invoice.note[lang]` takes `{reference}`. On test connections the body carries `made_up_details: true`. Never sent:
+  `invoice_number` (efaktura.sk numbers), `already_paid`, `customer_id`, `due_date` and `variable_symbol`.
+
+A listener may add to the body before it is sent:
+
+```php
+$events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $event) {
+    $event->payload['note'] = 'Contract 2026/15';
+});
+```
+
+The result is checked again. The type, currency, issue and delivery dates, price mode, exemption reason, exchange rate, sandbox
+flag, and the buyer's IČO, DIČ, IČ DPH and billing country, must stay as they were. No line may be removed, and no line's rate,
+treatment or price key may change. An added line uses a rate and treatment the invoice already has. The lines must
+still add up to the order total, with the same tax base and VAT per rate. Anything else, or a listener that throws, refuses the order
+(`PAYLOAD_HOOK_INVALID`).
+
+## Peppol eligibility and the recipient
+
+`Peppol\Eligibility` decides per document, before anything is issued, whether the Slovak eFaktúra mandate covers it
+(spec §14.1). Peppol is expected only when all of these hold:
+
+- the seller is a Slovak VAT payer: `peppol.supplier_sk_vat_payer`, or "VAT payer" with the organisation in SK;
+- the buyer is a company in SK with a DIČ of 10 digits;
+- the supply is not reverse charge or OSS, and not listed in `peppol.excluded_scenarios` (by kind or token);
+- the document is an invoice, credit note or debit note.
+
+The decision is `true`, `false` or `unknown`, with its reasons, the time and `rules_version`. A definite "no"
+(`seller_not_vat_payer`, `seller_not_sk`, `buyer_person`, `buyer_foreign`, `reverse_charge`, `oss`,
+`excluded_scenario`, `proforma`) wins over a missing fact (`seller_vat_status_unknown`, `seller_country_unknown`,
+`buyer_country_unknown`, `buyer_dic_missing`, `buyer_dic_invalid`, `buyer_type_unclear`, `document_type_unknown`).
+The IČO never decides. A person with a DIČ is left to a person: with `peppol.block_on_unknown` (the default), an
+unknown decision stops the order for review (`PEPPOL_ELIGIBILITY_UNKNOWN`).
+
+The buyer's participant is the DIČ under scheme `0245` on live and `9915` on test, never the IČO or the IČ DPH.
+`Peppol\RecipientLookup` asks efaktura.sk whether it is registered. The answer is `found`, `not_registered`, or
+`unknown` when the directory is unavailable or efaktura.sk fails. Refused credentials, limits and quota fail as
+they are. A decided answer is kept for 24 hours in the site cache, under a hash of the participant and without the
+DIČ; `unknown` is never kept, and a check asked for again drops the kept answer first. While the lookup is unavailable the delivery waits five minutes at a time. Once
+`peppol.lookup_retry_minutes` have passed since that delivery's first failed lookup, a person decides
+(`PEPPOL_LOOKUP_UNAVAILABLE`). The caller keeps that time (`LookupDeferred::$firstTriedAt`); the cache never
+decides it, and each order has its own window. Nothing is issued blind.
 
 ## Review queue
 

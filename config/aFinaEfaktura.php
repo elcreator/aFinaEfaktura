@@ -62,8 +62,17 @@ return [
     // no EAN. `description_max` cuts line names (efaktura.sk publishes no limit).
     'items' => ['unit' => 'ks', 'send_ean' => false, 'discount_line_name' => ['en' => 'Discount'], 'description_max' => 255],
 
-    // Rates efaktura.sk accepts; never 0 % by default. Null price mode refuses (PRICE_MODE_UNKNOWN).
-    'tax' => ['allowed_rates' => ['0', '5', '19', '23'], 'prices_include_tax_default' => null],
+    'tax' => [
+        // Rates efaktura.sk accepts; never 0 % by default. Null price mode refuses (PRICE_MODE_UNKNOWN).
+        'allowed_rates' => ['0', '5', '19', '23'],
+        'prices_include_tax_default' => null,
+        // What each efaktura.tax_treatment token means to the package: standard, reverse_charge, exempt or oss.
+        // efaktura.sk does not publish its tokens; a mapped token missing here is refused (TAX_TREATMENT_UNKNOWN).
+        'treatments' => ['standard' => 'standard', 'reverse_charge' => 'reverse_charge', 'exempt' => 'exempt', 'oss' => 'oss'],
+        // `order` sends prices as the order stores them; `net` only prices without VAT, for an organisation that
+        // refuses prices with VAT (PRICES_INCLUDE_VAT_UNSUPPORTED).
+        'price_mode' => 'order',
+    ],
 
     'rounding' => ['tolerance_minor' => 1, 'tolerance_max_minor' => 5, 'line_name' => ['en' => 'Rounding']],
 

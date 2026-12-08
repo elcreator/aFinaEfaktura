@@ -51,6 +51,12 @@ final class FakeState
     /** Company ids (IČO, DIČ) the fake's "business register" knows; others need `made_up_details` in the sandbox. */
     public array $registry = [];
 
+    /** Peppol participants registered besides the organisations' own (`9915:<DIČ>`, `0245:<DIČ>`). */
+    public array $participants = [];
+
+    /** The recipient lookup answers `lookup_unavailable: true`. */
+    public bool $recipientUnavailable = false;
+
     /** @var array<string, array<string, array{hash: string, status: int, body: string, at: int}>> by org, then key */
     public array $idempotency = [];
 

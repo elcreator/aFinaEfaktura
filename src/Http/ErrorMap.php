@@ -46,6 +46,12 @@ final class ErrorMap
         'PEPPOL_NETWORK_MISMATCH' => '~v\s+inej\s+peppol\s+siet~iu',
     ];
 
+    /**
+     * efaktura.sk does not take prices with VAT for this organisation (A.25; status unverified): permanent, the
+     * remedy is `tax.price_mode = net`.
+     */
+    public const PRICES_INCLUDE_VAT_UNSUPPORTED = 'PRICES_INCLUDE_VAT_UNSUPPORTED';
+
     /** The one 403 text stable enough to read (owner-supplied OAuth docs): "API key does not have scope: …". */
     public const SCOPE_MESSAGE = '~does\s+not\s+have\s+scope~i';
 
@@ -81,6 +87,10 @@ final class ErrorMap
         $message = (string) ($parsed['message'] ?? '');
 
         if ($status >= 400 && $status < 500 && !in_array($status, [401, 429], true)) {
+            if ($code === self::PRICES_INCLUDE_VAT_UNSUPPORTED) {
+                return new PolicyRefused($code, "efaktura.sk does not take prices with VAT (HTTP {$status}){$suffix}.", $status, $secrets);
+            }
+
             foreach (self::PEPPOL_MESSAGES as $packageCode => $pattern) {
                 if ($message !== '' && preg_match($pattern, $message) === 1) {
                     return new PolicyRefused($packageCode, "efaktura.sk refused the Peppol send (HTTP {$status}){$suffix}.", $status, $secrets);
