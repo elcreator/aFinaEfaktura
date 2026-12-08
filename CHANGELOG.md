@@ -7,6 +7,15 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- Issuing, sending and payments (EF05): the invoice of a fully paid order is issued once (create intents,
+  recovery of a lost answer by key or by the order's invoices), recorded in K44 before the send, sent through
+  Peppol after a preflight and inside the send window, and paid in efaktura.sk only after a confirmed `SENT` and
+  a kept original. A buyer outside Peppol holds the invoice with a deadline row. Consumers for `payments.v1` and
+  `orders.v1`, the job `efaktura.original`, the command `efaktura:invoice` and the tables `efaktura_payment_intents`,
+  `efaktura_locks` and `efaktura_first_tries`.
+- `FakeEfaktura`: preflight, Peppol send and status, invoice payments, credits, and the switches
+  `peppol_settle_seconds`, `peppol_inactive_status`, `peppol_network_status`, `receiver_not_registered_on`,
+  `payment_date_field`, `payment_idempotency` and `invoice_payments_listed`.
 - Package skeleton: service provider, `config/aFinaEfaktura.php` merged under `cms.settings.aFinaEfaktura`, English
   messages, and the four package tables (`efaktura_quota`, `efaktura_reviews`, `efaktura_create_intents`,
   `efaktura_deadlines`). The provider checks that the installed aFina has the kernel APIs the package needs and
