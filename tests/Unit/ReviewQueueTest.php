@@ -8,10 +8,12 @@
  */
 
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Http\OutcomeMapper;
 use Elcreator\aFinaEfaktura\Review\ReviewItem;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
+use Elcreator\aFinaEfaktura\Support\Settings;
 use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
 use Illuminate\Support\Facades\DB;
 
@@ -56,14 +58,14 @@ it('keeps items of other codes, subjects and connections apart', function () {
 it('resolves with a resolution and dismisses, refuses closing twice, and opens a new item when the problem returns', function () {
     $item = ($this->raise)();
 
-    $resolved = $this->queue->resolve($item->id, 'manager:7', 'Buyer confirmed the DIČ; order corrected.', ['action' => 'order_corrected', 'basis_note' => 'phone call']);
+    $resolved = $this->queue->resolve($item->id, 'manager:7', 'Buyer confirmed the DIČ; order corrected.', ['action' => 'order_corrected', 'basis_note' => 'Jana Testová by phone', 'path' => 'Call Jana']);
     $twice = efakturaCatch(fn () => $this->queue->dismiss($item->id, 'manager:7', 'again'));
     $new = ($this->raise)();
     $dismissed = $this->queue->dismiss($new->id, 'manager:7', 'Duplicate order.');
 
     expect($resolved->status)->toBe(ReviewItem::RESOLVED)
         ->and($resolved->resolvedBy)->toBe('manager:7')
-        ->and($resolved->resolution)->toBe(['action' => 'order_corrected', 'basis_note' => 'phone call'])
+        ->and($resolved->resolution)->toBe(['action' => 'order_corrected'])
         ->and($twice)->toBeInstanceOf(\RuntimeException::class)
         ->and($new->id)->not->toBe($item->id)
         ->and($new->count)->toBe(1)
@@ -110,24 +112,38 @@ it('lists open items by pages and filters, and those of one subject', function (
         ->and($this->queue->find(999))->toBeNull();
 });
 
-it('stores ids and field names only: personal keys, nested data and long strings are dropped or cut', function () {
-    $details = ['fields' => ['dic', 'ic_dph'], 'buyer_email' => 'buyer@example.test', 'name' => 'Jana', 'phone' => '+421900000001', 'street' => 'Testová 1',
-        'postalCode' => '81101', 'nested' => ['a' => 1], 'note' => 'Contact buyer@example.test', 'long' => str_repeat('a', 300), 'count' => 3, 'flag' => true];
-
-    foreach (range(1, 30) as $n) {
-        $details["k{$n}"] = $n;
-    }
+it('stores only allowed keys with values of their kind, so no personal data under any key', function () {
+    $details = ['fields' => ['dic', 'ic_dph'], 'resume_at' => '2027-01-01T00:05:00Z', 'count' => 3, 'order_id' => '1001', 'code' => 'PEPPOL_NO_RECIPIENT',
+        'buyer_email' => 'buyer@example.test', 'name' => 'Jana Testová', 'note' => 'Jana Testová, +421900000001', 'value' => 'Testová 1, Bratislava',
+        'reason' => 'call +421900000001', 'nested' => ['a' => 1], 'flag' => true];
 
     $safe = ReviewQueue::safeDetails($details);
 
-    expect($safe)->not->toHaveKeys(['buyer_email', 'name', 'phone', 'street', 'postalCode', 'nested'])
-        ->and($safe['fields'])->toBe(['dic', 'ic_dph'])
-        ->and($safe['note'])->not->toContain('buyer@example.test')
-        ->and(strlen($safe['long']))->toBeLessThanOrEqual(200)
-        ->and($safe['count'])->toBe(3)
-        ->and($safe['flag'])->toBeTrue()
-        ->and($safe)->toHaveCount(ReviewQueue::MAX_DETAILS)
+    expect($safe)->toBe(['fields' => ['dic', 'ic_dph'], 'code' => 'PEPPOL_NO_RECIPIENT', 'resume_at' => '2027-01-01T00:05:00Z', 'count' => 3, 'order_id' => '1001'])
         ->and(($this->raise)(details: $details)->details)->toBe($safe);
+});
+
+it('drops an allowed key whose value is free text or of another kind', function (string $key, mixed $value) {
+    expect(ReviewQueue::safeDetails([$key => $value]))->toBe([]);
+})->with([
+    'name in fields' => ['fields', ['dic', 'Jana Testová']],
+    'too many fields' => ['fields', array_fill(0, 21, 'dic')],
+    'phone as an id' => ['order_id', '+421 900 000 001'],
+    'address as an id' => ['order_id', 'Testová 1'],
+    'text as a code' => ['code', 'call the buyer'],
+    'text as a date' => ['resume_at', 'tomorrow at noon'],
+    'negative count' => ['count', -1],
+    'string count' => ['count', '3'],
+    'map as codes' => ['codes', ['a' => 'BUYER_IDS_MISMATCH']],
+]);
+
+it('keeps the details its own callers send', function () {
+    $error = efakturaCatch(fn () => (new BuyerPayload(new Settings(efakturaPackage())))->build($this->connection,
+        efakturaOrder(['customer' => efakturaCustomer(['taxId' => '2099000999'])])));
+
+    $this->queue->settle($error, $this->connection);
+
+    expect($this->queue->pending($this->connection->id())[0]->details)->toBe(['fields' => ['dic', 'ic_dph']]);
 });
 
 it('settles a review into a succeeded delivery with the item id, or a park when it waits for an event', function () {

@@ -93,11 +93,15 @@ final class EfakturaMappings
         return $this->value($connection, MappingDomains::PAYMENT_METHOD, $keys, $order->source)['payment_method'] ?? null;
     }
 
-    /** efaktura.sk's document language for the order's language, or null for the organisation's default. */
+    /**
+     * efaktura.sk's document language for the order's language (`en_US` looks up `en-us`, then `en`, then `*`), or
+     * null for the organisation's default.
+     */
     public function language(Connection $connection, ?string $lang, string $source = ''): ?string
     {
-        $lang = $lang === null ? '' : strtolower(trim($lang));
-        $keys = $lang !== '*' && preg_match(MappingDomains::KEYS[MappingDomains::LANGUAGE], $lang) === 1 ? [$lang] : [];
+        $lang = MappingDomains::languageKey((string) $lang);
+        $keys = array_values(array_unique(array_filter([$lang, substr($lang, 0, 2)],
+            static fn (string $k) => $k !== '*' && preg_match(MappingDomains::KEYS[MappingDomains::LANGUAGE], $k) === 1)));
 
         return $this->value($connection, MappingDomains::LANGUAGE, $keys, $source)['language'] ?? null;
     }

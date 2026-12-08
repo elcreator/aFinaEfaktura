@@ -187,7 +187,8 @@ it('throttles to next month and opens one review item on API_LIMIT_EXCEEDED', fu
         ->and($stored->throttledUntil()?->format('Y-m-d\TH:i\Z'))->toBe('2026-12-31T23:05Z')
         ->and($items)->toHaveCount(1)
         ->and($items[0]->code)->toBe(ReviewQueue::QUOTA_EXHAUSTED)
-        ->and($items[0]->subjectKey)->toBe('month:2026-12');
+        ->and($items[0]->subjectKey)->toBe('month:2026-12')
+        ->and($items[0]->details)->toBe(['resume_at' => '2026-12-31T23:05:00Z']);
 
     // efaktura.sk's word holds over the local count (1 of 1 000) until the month ends.
     $again = efakturaCatch(fn () => ($this->client)()->get('/v1/agent/invoices'));

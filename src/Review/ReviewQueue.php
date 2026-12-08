@@ -16,8 +16,8 @@ use Illuminate\Support\Facades\DB;
  * raising it again counts it and refreshes its details. Closing it (resolved or dismissed) keeps the row and frees
  * the slot, so the same problem coming back later opens a new item.
  *
- * Details hold ids, counts and field names only. Anything else is dropped on the way in: keys that name personal
- * data, nested structures; strings are redacted (email addresses masked) and cut.
+ * Details hold ids, counts, codes and field names only: keys off DETAIL_KEYS, and values not of their key's kind,
+ * are dropped on the way in, so no free text (a name, a phone, an address) can be stored.
  */
 final class ReviewQueue
 {
@@ -25,10 +25,44 @@ final class ReviewQueue
 
     public const QUOTA_EXHAUSTED = 'QUOTA_EXHAUSTED';
 
-    public const MAX_DETAILS = 20;
+    /** The detail keys that may be stored, with the kind of their value. */
+    public const DETAIL_KEYS = [
+        'fields' => 'fields',
+        'codes' => 'codes',
+        'code' => 'code',
+        'resume_at' => 'datetime',
+        'month' => 'month',
+        'count' => 'int',
+        'attempts' => 'int',
+        'connection_id' => 'id',
+        'organization_id' => 'id',
+        'order_id' => 'id',
+        'invoice_id' => 'id',
+        'document_id' => 'id',
+        'delivery_id' => 'id',
+        'review_id' => 'id',
+        'peppol_id' => 'id',
+    ];
 
-    /** Detail keys that name personal data, whatever the caller meant. */
-    private const PERSONAL = '~(e-?mail|name|phone|street|address|city|zip|postcode|postal)~i';
+    /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
+    public const RESOLUTION_KEYS = [
+        'action' => 'token',
+        'path' => 'token',
+        'basis' => 'token',
+        'consent_at' => 'datetime',
+        'invoice_id' => 'id',
+        'document_id' => 'id',
+    ];
+
+    /** Patterns of the string kinds; a list kind holds up to 20 of its item kind. */
+    private const KINDS = [
+        'field' => '~^[a-z][A-Za-z0-9_.\[\]]{0,63}$~',
+        'code' => '~^[A-Z][A-Z0-9_]{2,63}$~',
+        'datetime' => '~^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+\-]\d{2}:\d{2})$~',
+        'month' => '~^\d{4}-\d{2}$~',
+        'token' => '~^[a-z][a-z0-9_]{0,63}$~',
+        'id' => '~^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$~',
+    ];
 
     private const FORMAT = 'Y-m-d H:i:s';
 
@@ -139,34 +173,45 @@ final class ReviewQueue
     }
 
     /**
-     * What may be stored as details: scalars and short lists of scalars under keys that do not name personal data,
-     * strings redacted and cut to 200 characters, at most MAX_DETAILS keys.
+     * What may be stored as details (or, with RESOLUTION_KEYS, as a resolution): the allowed keys whose value is of
+     * their kind. Everything else is dropped.
      *
      * @param array<array-key, mixed> $details
-     * @return array<string, scalar|list<scalar|null>|null>
+     * @param array<string, string> $allowed key => kind
+     * @return array<string, int|string|list<string>>
      */
-    public static function safeDetails(array $details): array
+    public static function safeDetails(array $details, array $allowed = self::DETAIL_KEYS): array
     {
         $safe = [];
 
-        foreach ($details as $key => $value) {
-            if (!is_string($key) || preg_match(self::PERSONAL, $key) === 1 || count($safe) >= self::MAX_DETAILS) {
+        foreach ($allowed as $key => $kind) {
+            if (!array_key_exists($key, $details)) {
                 continue;
             }
 
-            if (is_array($value) && array_is_list($value) && array_filter($value, static fn ($v) => !is_scalar($v) && $v !== null) === []) {
-                $safe[$key] = array_map(self::scalar(...), array_slice($value, 0, 20));
-            } elseif (is_scalar($value) || $value === null) {
-                $safe[$key] = self::scalar($value);
+            $value = $details[$key];
+            $item = match ($kind) {
+                'fields' => 'field',
+                'codes' => 'code',
+                default => null,
+            };
+
+            if ($item !== null) {
+                if (is_array($value) && array_is_list($value) && count($value) <= 20 && $value !== []
+                    && array_filter($value, static fn ($v) => !self::is($item, $v)) === []) {
+                    $safe[$key] = array_values($value);
+                }
+            } elseif ($kind === 'int' ? is_int($value) && $value >= 0 : self::is($kind, $value)) {
+                $safe[$key] = $value;
             }
         }
 
         return $safe;
     }
 
-    private static function scalar(mixed $value): mixed
+    private static function is(string $kind, mixed $value): bool
     {
-        return is_string($value) ? Redactor::text($value, [], 200) : $value;
+        return is_string($value) && preg_match(self::KINDS[$kind], $value) === 1;
     }
 
     /** @param array<string, mixed>|null $resolution */
@@ -184,7 +229,7 @@ final class ReviewQueue
             'open_marker' => null,
             'resolved_by' => $actorId,
             'reason' => Redactor::text($reason, [], 500),
-            'resolution' => $resolution === null ? null : json_encode(self::safeDetails($resolution), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'resolution' => $resolution === null ? null : json_encode(self::safeDetails($resolution, self::RESOLUTION_KEYS), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
             'updated_at' => gmdate(self::FORMAT),
         ]);
 

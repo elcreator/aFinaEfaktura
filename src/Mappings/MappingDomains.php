@@ -33,7 +33,8 @@ final class MappingDomains
         self::VAT_RATE => '~^(?:rate:\d{1,3}(?:\.\d{1,4})?|code:[A-Za-z0-9_.\-]{1,64}|shipping|\*)$~',
         self::TAX_TREATMENT => '~^(?:country:[A-Z]{2}|\*)$~',
         self::PAYMENT_METHOD => '~^(?:kind:[a-z_]{2,32}|\*|[A-Za-z0-9_.:\-]{1,64})$~',
-        self::LANGUAGE => '~^(?:[a-z]{2}(?:[_\-][A-Za-z]{2})?|\*)$~',
+        // Canonical only (`sk`, `en-us`): lookups lower-case the order's language and write `_` as `-`.
+        self::LANGUAGE => '~^(?:[a-z]{2}(?:-[a-z]{2})?|\*)$~',
         self::UNIT => '~^(?:sku:\S(?:.{0,185}\S)?|\*)$~u',
     ];
 
@@ -54,6 +55,12 @@ final class MappingDomains
         return new self(array_values(array_map('strval', (array) $settings->get($connection, 'tax.allowed_rates', []))));
     }
 
+    /** The canonical form of a language key or order language (`en_US` → `en-us`). */
+    public static function languageKey(string $lang): string
+    {
+        return strtr(strtolower(trim($lang)), '_', '-');
+    }
+
     public static function known(string $domain): bool
     {
         return isset(self::KEYS[$domain]);
@@ -63,6 +70,10 @@ final class MappingDomains
     {
         if (!self::known($domain)) {
             return self::invalid('mapping_domain_unknown', ['domain' => $domain]);
+        }
+
+        if ($domain === self::LANGUAGE && $key !== self::languageKey($key) && preg_match(self::KEYS[$domain], self::languageKey($key)) === 1) {
+            return self::invalid('mapping_key_canonical', ['domain' => $domain, 'key' => $key, 'canonical' => self::languageKey($key)]);
         }
 
         if (preg_match(self::KEYS[$domain], $key) !== 1 || ($domain === self::PAYMENT_METHOD && str_starts_with($key, 'kind:') && !in_array(substr($key, 5), PaymentMethod::KINDS, true))

@@ -171,6 +171,7 @@ return [
     // Mapping checks (spec §8.2).
     'mapping_domain_unknown' => 'Unknown efaktura.sk mapping domain :domain.',
     'mapping_key_invalid' => ':key is not a key of :domain.',
+    'mapping_key_canonical' => 'Write the key :key of :domain as :canonical.',
     'mapping_value_object' => 'A :domain value is an object with named fields.',
     'mapping_value_keys' => 'Unexpected fields :keys; allowed: :allowed.',
     'mapping_vat_rate_number' => 'vat_rate is a percentage such as "23".',
@@ -188,6 +189,7 @@ return [
     'console_mappings_written' => ':count mappings written.',
     'console_mappings_changed' => 'A mapping changed while importing, so nothing was written; run the import again. (:reason)',
     'console_mappings_file' => 'The file is not an aFinaEfaktura mapping export.',
+    'console_mappings_source_invalid' => 'Row :row: source is not an order source; leave it out for the whole connection.',
     'console_mappings_repeated' => 'Row :row repeats :mapping.',
     'console_mappings_managed' => 'Managed by :by; left as it is.',
     'console_mappings_domain_unknown' => 'Unknown domains :domains; known: :known.',

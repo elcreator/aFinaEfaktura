@@ -56,7 +56,7 @@ it('accepts the valid keys and values of each domain', function (string $domain,
     [MappingDomains::PAYMENT_METHOD, 'kind:cash_on_delivery', ['payment_method' => 'cod']],
     [MappingDomains::PAYMENT_METHOD, '*', ['payment_method' => 'card']],
     [MappingDomains::LANGUAGE, 'sk', ['language' => 'sk']],
-    [MappingDomains::LANGUAGE, 'en_GB', ['language' => 'en']],
+    [MappingDomains::LANGUAGE, 'en-gb', ['language' => 'en']],
     [MappingDomains::LANGUAGE, '*', ['language' => 'sk']],
     [MappingDomains::UNIT, 'sku:FLT 100', ['unit' => 'bal']],
     [MappingDomains::UNIT, '*', ['unit' => 'ks']],
@@ -88,6 +88,9 @@ it('refuses wrong keys and values with a translated message', function (string $
     'method token' => [MappingDomains::PAYMENT_METHOD, '*', ['payment_method' => 7], 'mapping_token'],
     'language code' => [MappingDomains::LANGUAGE, '*', ['language' => 'slovak'], 'mapping_language'],
     'language key' => [MappingDomains::LANGUAGE, 'slovak', ['language' => 'sk'], 'mapping_key_invalid'],
+    'language key with _' => [MappingDomains::LANGUAGE, 'en_US', ['language' => 'en'], 'mapping_key_canonical'],
+    'language key in capitals' => [MappingDomains::LANGUAGE, 'sk-SK', ['language' => 'sk'], 'mapping_key_canonical'],
+    'language key EN' => [MappingDomains::LANGUAGE, 'EN', ['language' => 'en'], 'mapping_key_canonical'],
     'unit empty' => [MappingDomains::UNIT, '*', ['unit' => ''], 'mapping_unit'],
     'unit spaces' => [MappingDomains::UNIT, '*', ['unit' => ' ks'], 'mapping_unit'],
     'unit long' => [MappingDomains::UNIT, '*', ['unit' => str_repeat('k', 21)], 'mapping_unit'],
@@ -173,6 +176,18 @@ it('maps the language and the tax treatment by country, else the organisation de
         ->and($this->mappings->unit($this->connection, null))->toBeNull();
 });
 
+it('finds a language mapping for en_US and sk-SK orders by the canonical key, then by the base language', function () {
+    efakturaMapping($this->connection, MappingDomains::LANGUAGE, 'en-us', ['language' => 'en']);
+    efakturaMapping($this->connection, MappingDomains::LANGUAGE, 'sk', ['language' => 'sk']);
+
+    expect($this->mappings->language($this->connection, 'en_US'))->toBe('en')
+        ->and($this->mappings->language($this->connection, 'EN-us'))->toBe('en')
+        ->and($this->mappings->language($this->connection, 'sk-SK'))->toBe('sk')
+        ->and($this->mappings->language($this->connection, 'en_GB'))->toBeNull()
+        ->and(MappingDomains::languageKey(' sk_SK '))->toBe('sk-sk')
+        ->and((new MappingDomains())->check(MappingDomains::LANGUAGE, 'sk_SK', ['language' => 'sk'])->message)->toContain('sk-sk');
+});
+
 it('exports every page and imports the same into another connection', function () {
     foreach (['sk', 'en', 'de', 'hu', 'pl'] as $lang) {
         efakturaMapping($this->connection, MappingDomains::LANGUAGE, $lang, ['language' => $lang]);
@@ -214,6 +229,12 @@ it('writes nothing on a dry run, or when one row is invalid or repeated', functi
     [$twice] = ($this->run)(new MappingsImportCommand(), ['connection' => $this->other->id(), 'file' => $file([$good, $good])]);
     [$foreign, $foreignOut] = ($this->run)(new MappingsImportCommand(), ['connection' => $this->other->id(), 'file' => ($this->file)(['format' => 'afinafakturoid.mappings', 'version' => 1, 'mappings' => []])]);
 
+    $sourced = fn (mixed $source) => ($this->run)(new MappingsImportCommand(), ['connection' => $this->other->id(), 'file' => $file([$good + ['source' => $source]])]);
+    [$intSource, $intOut] = $sourced(7);
+    [$arraySource] = $sourced(['demo-shop']);
+    [$spaceSource] = $sourced('demo shop');
+    [$falseSource] = $sourced(false);
+
     efakturaMapping($this->connection, MappingDomains::UNIT, '*', ['unit' => 'ks'], managedBy: 'config');
     [$dryConflict, $dryConflictOut] = ($this->run)(new MappingsImportCommand(), ['connection' => $this->connection->id(),
         'file' => $file([['domain' => MappingDomains::UNIT, 'key' => '*', 'value' => ['unit' => 'bal']]]), '--dry-run' => true]);
@@ -222,6 +243,8 @@ it('writes nothing on a dry run, or when one row is invalid or repeated', functi
         ->and($dryConflict)->toBe(1)->and($dryConflictOut)->toContain('conflict')
         ->and($bad)->toBe(1)->and($badOut)->toContain('Nothing was written')
         ->and($twice)->toBe(1)
+        ->and([$intSource, $arraySource, $spaceSource, $falseSource])->toBe([1, 1, 1, 1])
+        ->and($intOut)->toContain('source is not an order source')->toContain('Nothing was written')
         ->and($foreign)->toBe(1)->and($foreignOut)->toContain('not an aFinaEfaktura mapping export')
         ->and($this->repo->list($this->other->id(), 'test'))->toBe([]);
 });

@@ -193,7 +193,7 @@ Mappings are kept per connection in aFina (its manager, or the agent tools `afin
 | `efaktura.vat_rate` | `rate:<percent>`, `code:<tax code>`, `shipping`, `*` | `{"vat_rate": "23"}`, one of `tax.allowed_rates` |
 | `efaktura.tax_treatment` | `country:<ISO>`, `*` | `{"tax_treatment": "…", "exemption_reason": "…"}` |
 | `efaktura.payment_method` | the shop's method code, `kind:<kind>`, `*` | `{"payment_method": "…"}` |
-| `efaktura.language` | `<lang>`, `*` | `{"language": "sk"}` |
+| `efaktura.language` | `<lang>` in lower case with `-` (`sk`, `en-us`), `*` | `{"language": "sk"}` |
 | `efaktura.unit` | `sku:<sku>`, `*` | `{"unit": "ks"}` |
 
 efaktura.sk does not publish the values of `tax_treatment` and `payment_method`, nor its list of languages. The
@@ -211,14 +211,17 @@ php artisan efaktura:mappings:export <connection> [--domain=efaktura.vat_rate] >
 php artisan efaktura:mappings:import <connection> mappings.json [--dry-run]
 ```
 
-The import checks the whole file first and writes nothing if one row is wrong. It leaves mappings managed by config
+An order in `en_US` uses `en-us`, then `en`, then `*`. Keys written another way (`en_US`, `sk-SK`, `rate:20.0`) are
+refused with the form to use. The import checks the whole file first and writes nothing if one row is wrong, a
+`source` that is not an order source included. It leaves mappings managed by config
 alone and reports them.
 
 ## Review queue
 
 When a person has to decide (the buyer's DIČ and IČ DPH disagree, the month's calls are used up), the package opens
 an item in its review queue. There is one open item per connection, problem and order; the same problem again raises
-its count. An item holds ids and field names only, never the buyer's data. It is closed as resolved or dismissed, with
+its count. An item holds only listed keys with ids, codes, counts and field names, never the buyer's data or free
+text. It is closed as resolved or dismissed, with
 who closed it and why. The manager page and agent tools for the queue come later.
 
 Documentation lives in [docs/](docs/).

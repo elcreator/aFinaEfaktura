@@ -74,9 +74,17 @@ final class MappingTransfer
         foreach ($file['mappings'] as $i => $row) {
             $domain = is_array($row) && is_string($row['domain'] ?? null) ? $row['domain'] : '';
             $key = is_array($row) && is_string($row['key'] ?? null) ? $row['key'] : '';
-            $source = is_array($row) && is_string($row['source'] ?? null) ? $row['source'] : '';
+            $rawSource = is_array($row) ? ($row['source'] ?? null) : null;
+            $source = is_string($rawSource) ? $rawSource : '';
             $value = is_array($row) ? ($row['value'] ?? null) : null;
             $entry = ['domain' => $domain, 'key' => $key, 'source' => $source, 'value' => $value, 'status' => self::INVALID, 'message' => '', 'revision' => null];
+
+            // A malformed source must not fall back to the connection-wide scope.
+            if (!self::validSource($rawSource)) {
+                $plan[] = ['message' => Lang::get('console_mappings_source_invalid', ['row' => $i])] + $entry;
+
+                continue;
+            }
 
             if (isset($seen["{$domain}\n{$key}\n{$source}"])) {
                 $plan[] = ['message' => Lang::get('console_mappings_repeated', ['row' => $i, 'mapping' => "{$domain} {$key}"])] + $entry;
@@ -109,6 +117,12 @@ final class MappingTransfer
         }
 
         return $plan;
+    }
+
+    /** Absent or empty for connection-wide; else an order source as aFina keeps it (up to 64 characters, no spaces). */
+    public static function validSource(mixed $source): bool
+    {
+        return $source === null || $source === '' || (is_string($source) && preg_match('~^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}$~', $source) === 1);
     }
 
     /**
