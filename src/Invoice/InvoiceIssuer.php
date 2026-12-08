@@ -21,6 +21,7 @@ use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
 use Elcreator\aFinaEfaktura\Http\EfakturaClient;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Clock;
 use Elcreator\aFinaEfaktura\Support\Keys;
 use Elcreator\aFinaEfaktura\Support\Settings;
@@ -31,7 +32,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *
  * - the create intent (CreateIntents) is committed before anything is sent: issue date, order revision, payload hash;
  * - an attempt that may have landed is sent again only with the same key and the same body, rebuilt with the
- *   intent's issue date; an order changed meanwhile is the review IN_DOUBT_PAYLOAD_CHANGED, nothing is sent;
+ *   intent's issue date. An order changed meanwhile (revision or payload hash) is never sent while the attempt is
+ *   uncertain: it is recovered at once by the intent's stored order number. Found, the invoice is adopted and the
+ *   review ORDER_CHANGED_AFTER_ISSUE names the change; proven absent, the changed order is created anew;
  * - an attempt proven not sent (a refusal, a failure before sending, a proven absence) is built anew with today's
  *   date under the next key, as efaktura.sk refuses a key with another body;
  * - an answer lost after sending leaves the operation unknown. Its recovery decides nothing until the last send is
@@ -57,6 +60,7 @@ final class InvoiceIssuer
         private readonly CreateIntents $intents,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly ReviewQueue $reviews,
     ) {
     }
 
@@ -81,7 +85,8 @@ final class InvoiceIssuer
         if ($intent === null) {
             $beforeNewAttempt?->__invoke();
             $draft = $build($this->clock->now());
-            $intent = $this->intents->open($connection, $key, $order, $documentType, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now());
+            $intent = $this->intents->open($connection, $key, $order, $documentType, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(),
+                self::orderNumber($draft));
         }
 
         $request = new OperationRequest(
@@ -99,7 +104,15 @@ final class InvoiceIssuer
         $refused = null;
         $sent = null;
         $doubt = null;
-        $orderNumber = (string) ($build($this->dated($connection, $intent->issueDate))->payload['order_number'] ?? '');
+        $adopted = false;
+        $current = $build($this->dated($connection, $intent->issueDate));
+        // Recovery reads by the number the attempt was sent with; an intent from before it was stored falls back.
+        $orderNumber = $intent->orderNumber ?? self::orderNumber($current) ?? '';
+        $changed = array_keys(array_filter([
+            'order_number' => $intent->orderNumber !== null && $intent->orderNumber !== self::orderNumber($current),
+            'order_revision' => $intent->orderRevision !== null && $intent->orderRevision !== (string) $order->revision,
+            'payload' => $intent->payloadHash !== self::hash($current),
+        ]));
         $result = $this->runner->run(
             $request,
             function () use ($connection, $order, $build, $client, $intent, $beforeNewAttempt, &$refused, &$sent): array {
@@ -115,7 +128,7 @@ final class InvoiceIssuer
                     }
 
                     $draft = $build($this->clock->now());
-                    $intent = $this->intents->redate($intent, $order, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now());
+                    $intent = $this->intents->redate($intent, $order, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(), self::orderNumber($draft));
                 } else {
                     $draft = $build($this->dated($connection, $intent->issueDate));
 
@@ -160,13 +173,20 @@ final class InvoiceIssuer
 
                 return $invoice->toArray();
             },
-            function (OperationContext $context) use ($connection, $client, $intent, $orderNumber, $documentType, &$doubt): Recovery {
-                return $this->recover($connection, $client, $intent, $orderNumber, $documentType, $context, $doubt);
+            function (OperationContext $context) use ($connection, $client, $intent, $orderNumber, $documentType, $changed, &$doubt, &$adopted): Recovery {
+                return $this->recover($connection, $client, $intent, $orderNumber, $documentType, $context, $changed !== [], $doubt, $adopted);
             },
         );
 
         if ($result->succeeded() && (string) ($result->result['id'] ?? '') !== '') {
-            return [IssuedInvoice::fromArray((array) $result->result), $sent];
+            $invoice = IssuedInvoice::fromArray((array) $result->result);
+
+            if ($adopted && $changed !== []) {
+                $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::ORDER_CHANGED_AFTER_ISSUE, BuyerPayload::subjectKey($order),
+                    ['order_id' => $order->localId, 'invoice_id' => $invoice->id, 'fields' => $changed, 'attempts' => $intent->attempt]);
+            }
+
+            return [$invoice, $sent];
         }
 
         if ($refused !== null && $result->state === OperationState::PENDING) {
@@ -184,6 +204,13 @@ final class InvoiceIssuer
         throw new InDoubt('Whether efaktura.sk issued the invoice is not known yet; it is recovered before anything is sent again.');
     }
 
+    private static function orderNumber(InvoiceDraft $draft): ?string
+    {
+        $number = (string) ($draft->payload['order_number'] ?? '');
+
+        return $number === '' ? null : $number;
+    }
+
     /** The payload's SHA-256, independent of key order. */
     public static function hash(InvoiceDraft $draft): string
     {
@@ -196,8 +223,13 @@ final class InvoiceIssuer
         return new \DateTimeImmutable($issueDate . ' 12:00:00', $this->settings->timeZone($connection));
     }
 
-    /** @param list<array<string, mixed>>|null $doubt set to the candidates when they cannot be told apart */
-    private function recover(Connection $connection, EfakturaClient $client, CreateIntent $intent, string $orderNumber, string $type, OperationContext $context, ?array &$doubt): Recovery
+    /**
+     * @param bool $changed the order differs from the attempt: its body cannot be sent again, so the key is not tried
+     * @param list<array<string, mixed>>|null $doubt set to the candidates when they cannot be told apart
+     * @param bool $adopted set when an invoice of the order number is adopted
+     */
+    private function recover(Connection $connection, EfakturaClient $client, CreateIntent $intent, string $orderNumber, string $type, OperationContext $context,
+        bool $changed, ?array &$doubt, bool &$adopted): Recovery
     {
         $now = $this->clock->now()->getTimestamp();
         $sent = $context->lastDispatchedAt ?? $context->createdAt;
@@ -212,7 +244,7 @@ final class InvoiceIssuer
         $trust = max(0, (int) $this->settings->get($connection, 'operations.idempotency_trust_hours', 24)) * 3600;
 
         // efaktura.sk still keeps the key: the same key and body answer the invoice if it was issued.
-        if ($intent->attemptAt !== null && $now - $intent->attemptAt->getTimestamp() < $trust) {
+        if (!$changed && $intent->attemptAt !== null && $now - $intent->attemptAt->getTimestamp() < $trust) {
             return Recovery::absent();
         }
 
@@ -233,6 +265,7 @@ final class InvoiceIssuer
 
         if (count($inWindow) === 1 && $others === []) {
             $this->intents->created($intent, (string) $inWindow[0]['id']);
+            $adopted = true;
 
             return Recovery::found(IssuedInvoice::fromApi($inWindow[0], (string) ($inWindow[0]['currency'] ?? ''), true)->toArray());
         }

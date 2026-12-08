@@ -166,7 +166,8 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             static fn (): ?OrderProviderInterface => $app->bound(OrderProviderInterface::class) ? $app->make(OrderProviderInterface::class) : null,
             $app->make(Settings::class),
         ));
-        $this->app->singleton(InvoiceIssuer::class, static fn ($app) => new InvoiceIssuer($app->make(OperationRunner::class), $app->make(CreateIntents::class), $app->make(Settings::class), $app->make(Clock::class)));
+        $this->app->singleton(InvoiceIssuer::class, static fn ($app) => new InvoiceIssuer($app->make(OperationRunner::class), $app->make(CreateIntents::class), $app->make(Settings::class), $app->make(Clock::class),
+            $app->make(ReviewQueue::class)));
         $this->app->singleton(DocumentRecorder::class, static fn ($app) => new DocumentRecorder(
             $app->make(DocumentRegistry::class),
             $app->make(DocumentQueries::class),

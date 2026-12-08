@@ -20,6 +20,7 @@ final class ReviewRequired extends EfakturaException
     // Issuing, sending and payments (EF05).
     public const IN_DOUBT_AMBIGUOUS = 'IN_DOUBT_AMBIGUOUS';
     public const IN_DOUBT_PAYLOAD_CHANGED = 'IN_DOUBT_PAYLOAD_CHANGED';
+    public const ORDER_CHANGED_AFTER_ISSUE = 'ORDER_CHANGED_AFTER_ISSUE';
     public const ROUTE_PIN_CONFLICT = 'ROUTE_PIN_CONFLICT';
     public const PEPPOL_NO_RECIPIENT = 'PEPPOL_NO_RECIPIENT';
     public const PEPPOL_PREFLIGHT_FAILED = 'PEPPOL_PREFLIGHT_FAILED';

@@ -187,7 +187,7 @@ it('creates the payment intents, the named locks and the lookup windows, adds th
         ->and(fn () => DB::table('efaktura_locks')->insert(['name' => 'afinaefaktura:finance-payment:p']))->toThrow(QueryException::class)
         ->and(fn () => DB::table('efaktura_first_tries')->insert(['connection_id' => EFAKTURA_CONNECTION, 'subject_key' => 'order:shop:813', 'first_tried_at' => '2026-12-08 11:00:00']))->toThrow(QueryException::class)
         ->and(DB::table('efaktura_payment_intents')->value('status'))->toBe('pending')
-        ->and(Schema::hasColumns('efaktura_create_intents', ['attempt', 'attempt_at']))->toBeTrue();
+        ->and(Schema::hasColumns('efaktura_create_intents', ['attempt', 'attempt_at', 'order_number']))->toBeTrue();
 
     foreach (['efaktura_payment_intents', 'efaktura_locks', 'efaktura_first_tries'] as $table) {
         expect(preg_grep('~name$|email|phone|address|street|city|ico|dic|vat|customer|buyer~i', array_diff(Schema::getColumnListing($table), ['name'])))->toBe([]);
@@ -198,5 +198,6 @@ it('creates the payment intents, the named locks and the lookup windows, adds th
     expect(Schema::hasTable('efaktura_payment_intents'))->toBeFalse()
         ->and(Schema::hasTable('efaktura_locks'))->toBeFalse()
         ->and(Schema::hasColumn('efaktura_create_intents', 'attempt'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'order_number'))->toBeFalse()
         ->and(Schema::hasTable('efaktura_create_intents'))->toBeTrue();
 });

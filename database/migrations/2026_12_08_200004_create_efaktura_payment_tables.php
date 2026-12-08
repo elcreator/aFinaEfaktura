@@ -60,10 +60,23 @@ return new class () extends Migration {
                 $table->timestamp('attempt_at')->nullable();
             });
         }
+
+        // The order number an attempt was sent with: its recovery reads efaktura.sk by it, never by today's order.
+        if (!Schema::hasColumn('efaktura_create_intents', 'order_number')) {
+            Schema::table('efaktura_create_intents', function (Blueprint $table) {
+                $table->string('order_number', 100)->nullable();
+            });
+        }
     }
 
     public function down(): void
     {
+        if (Schema::hasColumn('efaktura_create_intents', 'order_number')) {
+            Schema::table('efaktura_create_intents', function (Blueprint $table) {
+                $table->dropColumn('order_number');
+            });
+        }
+
         if (Schema::hasColumn('efaktura_create_intents', 'attempt')) {
             Schema::table('efaktura_create_intents', function (Blueprint $table) {
                 $table->dropColumn(['attempt', 'attempt_at']);

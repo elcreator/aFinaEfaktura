@@ -140,7 +140,7 @@ it('issues again under a new key and today\'s date when the create failed before
         ->and(count(array_unique(array_map(fn ($c) => $c->idempotencyKey, $this->fake->calls('POST', 'invoices')))))->toBe(2);
 });
 
-it('raises IN_DOUBT_PAYLOAD_CHANGED instead of sending a changed order under the key of a create in doubt', function () {
+it('adopts the invoice of a lost create when the order content changed under the same number, and raises ORDER_CHANGED_AFTER_ISSUE', function () {
     ($this->order)();
     $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
 
@@ -148,10 +148,58 @@ it('raises IN_DOUBT_PAYLOAD_CHANGED instead of sending a changed order under the
     efakturaTravel($this->fake, 600);
     ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
     $changed = ($this->deliver)(['amount' => 24600]);
+    $review = DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->first();
+    $invoice = ($this->invoices)()[0];
 
-    expect($changed->receipt['review'] ?? null)->toBe('IN_DOUBT_PAYLOAD_CHANGED')
+    expect($this->fake->calls('POST', 'invoices'))->toHaveCount(1)
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($this->s['orderRefs']->invoice($this->s['connection'], efakturaOrder())?->id)->toBe($invoice['id'])
+        ->and($review)->not->toBeNull()
+        ->and(json_decode($review->details, true))->toMatchArray(['order_id' => '1001', 'invoice_id' => $invoice['id']])
+        ->and(json_decode($review->details, true)['fields'])->toContain('payload')
+        ->and(json_decode($review->details, true)['fields'])->not->toContain('order_number')
+        ->and(DB::table('efaktura_create_intents')->value('status'))->toBe('created')
+        ->and($changed->kind)->toBe(DeliveryOutcome::PARKED);
+});
+
+it('finds the invoice of a lost create by the stored order number after the trust window, though the order number changed', function () {
+    ($this->setUp)(['operations' => ['idempotency_trust_hours' => 1]]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+
+    ($this->deliver)();
+    $stored = DB::table('efaktura_create_intents')->value('order_number');
+    efakturaTravel($this->fake, 2 * 3600);
+    ($this->order)(['reference' => 'DEMO-1001-B']);
+    ($this->deliver)();
+    $review = DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->first();
+    $invoices = ($this->invoices)();
+
+    expect($stored)->toBe('DEMO-1001')
         ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1)
-        ->and(($this->invoices)())->toHaveCount(1);
+        ->and($invoices)->toHaveCount(1)
+        ->and($invoices[0]['order_number'])->toBe('DEMO-1001')
+        ->and($this->s['orderRefs']->invoice($this->s['connection'], efakturaOrder())?->id)->toBe($invoices[0]['id'])
+        ->and(json_decode($review->details, true)['fields'])->toContain('order_number');
+});
+
+it('creates the changed order anew once its uncertain attempt is proven absent, under the next key', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(), 'POST', 'invoices');
+
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
+    ($this->deliver)(['amount' => 24600]);
+    $keys = array_map(fn ($c) => $c->idempotencyKey, $this->fake->calls('POST', 'invoices'));
+    $invoices = ($this->invoices)();
+
+    expect($keys)->toHaveCount(2)
+        ->and($keys[1])->not->toBe($keys[0])
+        ->and((int) DB::table('efaktura_create_intents')->value('attempt'))->toBe(2)
+        ->and($invoices)->toHaveCount(1)
+        ->and($invoices[0]['total'])->toEqual(246.0)
+        ->and(DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->count())->toBe(0);
 });
 
 it('sends a create that timed out before reaching efaktura.sk again at once, dated today, under a new key', function () {

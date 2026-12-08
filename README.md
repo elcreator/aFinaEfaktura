@@ -312,8 +312,10 @@ each order:
 3. The invoice is created once per order. If the answer was lost, the package finds out before sending anything
    again. Within `operations.idempotency_trust_hours` it repeats the request with the same `Idempotency-Key`. After
    that it looks the order up in efaktura.sk: one match is adopted, several open a review (`IN_DOUBT_AMBIGUOUS`),
-   and none on a complete list starts a new attempt. An order that changed in between opens
-   `IN_DOUBT_PAYLOAD_CHANGED`.
+   and none on a complete list starts a new attempt. The lookup uses the order number the request was sent with.
+   An order that changed in between is never sent while the first request is uncertain: it is looked up at once.
+   If the invoice is found, it is adopted and `ORDER_CHANGED_AFTER_ISSUE` names the change. If it is proven absent,
+   the changed order is created anew.
 4. The invoice is recorded in aFina's legal documents (K44) before the send, with the recipient, the variable
    symbol and the `issue_by` deadline.
 5. The invoice is sent through Peppol after a preflight (`peppol.preflight`). Missing credits, a send day that has

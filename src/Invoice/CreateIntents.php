@@ -39,7 +39,8 @@ final class CreateIntents
     }
 
     /** Records the first attempt unless one exists, and answers the stored intent. */
-    public function open(Connection $connection, string $operationKey, OrderSnapshot $order, string $documentType, string $issueDate, string $payloadHash, \DateTimeImmutable $at): CreateIntent
+    public function open(Connection $connection, string $operationKey, OrderSnapshot $order, string $documentType, string $issueDate, string $payloadHash, \DateTimeImmutable $at,
+        ?string $orderNumber = null): CreateIntent
     {
         $now = Carbon::instance($at);
         $this->db()->table(self::TABLE)->insertOrIgnore([
@@ -52,6 +53,7 @@ final class CreateIntents
             'issue_date' => $issueDate,
             'order_revision' => (string) $order->revision,
             'payload_hash' => $payloadHash,
+            'order_number' => $orderNumber,
             'status' => self::PENDING,
             'attempt' => 1,
             'attempt_at' => $now,
@@ -63,12 +65,13 @@ final class CreateIntents
     }
 
     /** A new attempt after a proven unsent one: another date, revision and hash, under the next key. */
-    public function redate(CreateIntent $intent, OrderSnapshot $order, string $issueDate, string $payloadHash, \DateTimeImmutable $at): CreateIntent
+    public function redate(CreateIntent $intent, OrderSnapshot $order, string $issueDate, string $payloadHash, \DateTimeImmutable $at, ?string $orderNumber = null): CreateIntent
     {
         $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::FAILED)->update([
             'issue_date' => $issueDate,
             'order_revision' => (string) $order->revision,
             'payload_hash' => $payloadHash,
+            'order_number' => $orderNumber,
             'status' => self::PENDING,
             'attempt' => $intent->attempt + 1,
             'attempt_at' => Carbon::instance($at),
