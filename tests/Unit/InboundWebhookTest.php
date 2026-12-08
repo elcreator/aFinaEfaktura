@@ -266,6 +266,27 @@ it('does not report an endpoint as installed when the stored secret belongs to a
         ->and($this->s['verifier']->verify(($this->sign)(($this->body)()), $after)->eventType)->toBe('peppol.document.sent');
 })->with(['another endpoint' => ['wh-other'], 'no pairing stored' => [null]]);
 
+it('keeps a replaced endpoint of another URL owed until a later cleanup deletes it', function (bool $byRotation) {
+    $first = efakturaInstallWebhook($this->s);
+    $connection = efakturaFresh($this->s, $this->connection);
+    $stored = array_diff_key($connection->config()['webhook'], ['secret_endpoint_id' => true]);
+    $this->s['repo']->upsert(new \Elcreator\aFina\Connections\ConnectionChange($connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(),
+        $connection->status(), array_replace($connection->config(), ['webhook' => $stored]), $connection->configRevision(), $connection->configKey()));
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(503), 'DELETE', '/v1/agent/webhooks/*', 1);
+
+    $result = $this->s['webhooks']->install(efakturaFresh($this->s, $this->connection), 'https://other.example.test');
+    $owed = efakturaFresh($this->s, $this->connection)->config()['webhook'];
+    $this->fake->clearFaults();
+    $byRotation ? $this->s['webhooks']->rotate(efakturaFresh($this->s, $this->connection)) : $this->s['webhooks']->cleanup(efakturaFresh($this->s, $this->connection));
+    $after = efakturaFresh($this->s, $this->connection)->config()['webhook'];
+
+    expect($result)->toMatchArray(['created' => true, 'cleanup_pending' => true])
+        ->and($owed['cleanup_ids'])->toBe([$first['id']])
+        ->and($after)->not->toHaveKey('cleanup_pending')
+        ->and($after)->not->toHaveKey('cleanup_ids')
+        ->and(array_column($this->fake->organization(FakeEfaktura::ORG)['webhooks'], 'id'))->toBe([$after['id']]);
+})->with(['by cleanup' => [false], 'by rotation' => [true]]);
+
 it('refuses a second webhook run while one holds the connection: one endpoint, the second changes nothing', function () {
     efakturaInstallWebhook($this->s);
     $second = null;

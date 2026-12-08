@@ -252,8 +252,12 @@ final class Webhooks
     private function reconcile(EfakturaClient $client, Connection $connection, string $owner, string $url, string $keep, array $also = []): array
     {
         $this->guard($connection, $owner);
+        // Ids left by an earlier failed cleanup (another URL included) stay owed until deleted.
+        $owed = $this->stored($this->connections->get($connection->id()))['cleanup_ids'] ?? [];
+        $also = array_values(array_diff(array_unique(array_merge($also, is_array($owed) ? array_map('strval', $owed) : [])), [$keep]));
         $rows = $this->list($client);
         $pending = $rows === null;
+        $left = $pending ? $also : [];
         $removed = [];
 
         foreach ($rows ?? [] as $hook) {
@@ -266,6 +270,7 @@ final class Webhooks
                     $removed[] = $id;
                 } else {
                     $pending = true;
+                    $left[] = $id;
                 }
             }
         }
@@ -273,8 +278,9 @@ final class Webhooks
         $stored = $this->stored($this->connections->get($connection->id()));
 
         if ($stored !== null && ($pending || ($stored['cleanup_pending'] ?? false) === true)) {
-            $clean = array_diff_key($stored, ['cleanup_pending' => true, 'cleanup_tried_at' => true]);
-            $this->persist($connection, $owner, [], $pending ? ['cleanup_pending' => true, 'cleanup_tried_at' => $this->clock->now()->format(DATE_ATOM)] + $clean : $clean);
+            $clean = array_diff_key($stored, ['cleanup_pending' => true, 'cleanup_tried_at' => true, 'cleanup_ids' => true]);
+            $this->persist($connection, $owner, [], $pending ? ['cleanup_pending' => true, 'cleanup_tried_at' => $this->clock->now()->format(DATE_ATOM)]
+                + ($left !== [] ? ['cleanup_ids' => array_values(array_unique($left))] : []) + $clean : $clean);
         }
 
         return [$removed, $pending];
@@ -352,9 +358,16 @@ final class Webhooks
         $current = $this->stored($this->connections->get($connection->id())) ?? $stored;
         $this->sweep($client, $connection, $owner, $target, [(string) $rotation['next_id']]);
 
+        foreach (is_array($current['cleanup_ids'] ?? null) ? $current['cleanup_ids'] : [] as $owedId) {
+            if ((string) $owedId !== (string) $rotation['next_id']) {
+                $this->guard($connection, $owner);
+                $this->delete($client, (string) $owedId, true);
+            }
+        }
+
         $rotation['phase'] = self::DONE;
         $this->persist($connection, $owner, ['webhook_secret_next' => null], ['rotation' => $rotation, 'rotated_at' => $this->clock->now()->format(DATE_ATOM)]
-            + array_diff_key($current, ['cleanup_pending' => true, 'cleanup_tried_at' => true]));
+            + array_diff_key($current, ['cleanup_pending' => true, 'cleanup_tried_at' => true, 'cleanup_ids' => true]));
         $this->phase(self::DONE);
 
         return ['id' => (string) $rotation['next_id'], 'previous' => (string) $rotation['old_id']];
