@@ -115,6 +115,28 @@ it('serves as the kernel\'s MappingValueValidator for the connection', function 
         ->and($validator->validateMapping($this->connection, MappingDomains::VAT_RATE, '*', ['vat_rate' => '21'])->ok)->toBeFalse();
 });
 
+it('writes a rate the canonical way', function (mixed $rate, ?string $canonical) {
+    expect(MappingDomains::rate($rate))->toBe($canonical);
+})->with([
+    ['023.0', '23'],
+    ['0.50', '0.5'],
+    ['00', '0'],
+    ['005.25', '5.25'],
+    ['20', '20'],
+    ['0.0', '0'],
+    [23, '23'],
+    ['100.0', '100'],
+    ['100.5', null],
+    ['abc', null],
+]);
+
+it('finds a rate:23 mapping for a line whose rate is written 023.0', function () {
+    efakturaMapping($this->connection, MappingDomains::VAT_RATE, 'rate:23', ['vat_rate' => '23']);
+
+    expect($this->mappings->vatRate($this->connection, null, '023.0'))->toBe('23')
+        ->and((new MappingDomains())->check(MappingDomains::VAT_RATE, 'rate:023', ['vat_rate' => '23'])->ok)->toBeFalse();
+});
+
 it('resolves the most specific key first, the order source before the connection, and * last', function () {
     efakturaMapping($this->connection, MappingDomains::VAT_RATE, '*', ['vat_rate' => '0'], EFAKTURA_TEST_SOURCE);
     efakturaMapping($this->connection, MappingDomains::VAT_RATE, 'rate:20', ['vat_rate' => '23']);

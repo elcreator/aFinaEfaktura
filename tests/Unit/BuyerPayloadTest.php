@@ -210,11 +210,23 @@ it('treats the company type, a company name or an IČO as a company buyer', func
         ->and(BuyerPayload::isCompany(efakturaOrder(['customer' => efakturaPerson()])))->toBeFalse();
 });
 
-it('compares only a Slovak IČ DPH with the DIČ', function () {
+it('compares only a Slovak IČ DPH with the DIČ, and two supplied VAT ids of any country with each other', function () {
     expect((new BuyerIds(null, '2099000001', 'SK2099000001'))->mismatched())->toBeFalse()
         ->and((new BuyerIds(null, '2099000001', 'SK2099000002'))->mismatched())->toBeTrue()
         ->and((new BuyerIds(null, '2099000001', 'CZ2099000002'))->mismatched())->toBeFalse()
         ->and((new BuyerIds(null, null, 'SK2099000002'))->mismatched())->toBeFalse()
         ->and((new BuyerIds(null, null, 'SK2099000002', taxIdAsVatId: 'SK2099000003'))->mismatched())->toBeTrue()
-        ->and((new BuyerIds(null, null, 'SK2099000002', taxIdAsVatId: 'CZ2099000003'))->mismatched())->toBeFalse();
+        ->and((new BuyerIds(null, null, 'SK2099000002', taxIdAsVatId: 'CZ2099000003'))->mismatched())->toBeTrue()
+        ->and((new BuyerIds(null, null, 'CZ12345678', taxIdAsVatId: 'SK2099000001'))->mismatched())->toBeTrue()
+        ->and((new BuyerIds(null, null, 'CZ12345678', taxIdAsVatId: 'cz-1234.5678'))->mismatched())->toBeFalse();
+});
+
+it('stops an order whose tax id field holds another VAT id than the VAT id field, of any country, but not the same one written otherwise', function () {
+    $other = efakturaCatch(fn () => ($this->build)(efakturaOrder(['customer' => efakturaCustomer(['taxId' => EFAKTURA_BUYER_VAT, 'vatId' => 'CZ12345678'])])));
+    $same = ($this->build)(efakturaOrder(['customer' => efakturaCustomer(['taxId' => 'sk 2099 000 001', 'vatId' => 'SK2099000001'])]));
+
+    expect($other)->toBeInstanceOf(ReviewRequired::class)
+        ->and($other->errorCode)->toBe(ReviewRequired::BUYER_IDS_MISMATCH)
+        ->and($same->customer['ic_dph'])->toBe(EFAKTURA_BUYER_VAT)
+        ->and($same->customer)->not->toHaveKey('dic');
 });

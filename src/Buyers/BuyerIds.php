@@ -61,17 +61,22 @@ final readonly class BuyerIds
     }
 
     /**
-     * Whether the ids disagree: the DIČ differs from the digits of a Slovak IČ DPH, or the tax id field holds another
-     * Slovak IČ DPH than the VAT id. Only Slovak VAT ids carry the DIČ; others are not compared.
+     * Whether the ids disagree: the tax id field holds another VAT id than the VAT id field (any country, compared
+     * without spaces, dashes and dots and case-blind), or the DIČ differs from the digits of a Slovak IČ DPH. Only a
+     * Slovak IČ DPH carries the DIČ.
      */
     public function mismatched(): bool
     {
-        if ($this->icDph === null || preg_match(self::SK_VAT_ID, $this->icDph, $m) !== 1) {
-            return false;
+        if ($this->taxIdAsVatId !== null && $this->icDph !== null && self::comparable($this->taxIdAsVatId) !== self::comparable($this->icDph)) {
+            return true;
         }
 
-        return ($this->dic !== null && $m[1] !== $this->dic)
-            || ($this->taxIdAsVatId !== null && preg_match(self::SK_VAT_ID, $this->taxIdAsVatId) === 1 && $this->taxIdAsVatId !== $this->icDph);
+        return $this->dic !== null && $this->icDph !== null && preg_match(self::SK_VAT_ID, $this->icDph, $m) === 1 && $m[1] !== $this->dic;
+    }
+
+    private static function comparable(string $vatId): string
+    {
+        return strtoupper((string) preg_replace('~[\s.\-]+~u', '', $vatId));
     }
 
     /** @return array<string, string> the fields to send */

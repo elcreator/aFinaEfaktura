@@ -171,7 +171,7 @@ order stored them:
 
 - The three ids stay apart. The IČO never stands in for the DIČ: Peppol finds the buyer by the DIČ.
 - A tax id typed with an `SK` prefix is an IČ DPH, not a DIČ. It is sent as `ic_dph` if the order has no VAT id.
-- If the DIČ differs from the digits of a Slovak IČ DPH, or the tax id field holds another IČ DPH than the VAT id, the
+- If the DIČ differs from the digits of a Slovak IČ DPH, or the tax id field holds another VAT id than the VAT id field, the
   order stops and a review item `BUYER_IDS_MISMATCH` is opened.
 - The DIČ is never taken from the IČ DPH unless you set `buyers.derive_dic_from_vat = true`.
 - An IČO that is not 8 digits is left out.

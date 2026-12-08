@@ -120,7 +120,10 @@ final class MappingDomains
 
         $rate = trim($rate);
 
-        return str_contains($rate, '.') ? rtrim(rtrim($rate, '0'), '.') : (string) (int) $rate;
+        [$whole, $fraction] = array_pad(explode('.', $rate, 2), 2, '');
+        $fraction = rtrim($fraction, '0');
+
+        return (string) (int) $whole . ($fraction !== '' ? '.' . $fraction : '');
     }
 
     /** @param array<string, scalar> $replace */
