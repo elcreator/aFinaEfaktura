@@ -103,7 +103,7 @@ final class InvoiceDelivery
 
                 if ($settled->kind === DeliveryOutcome::PARKED) {
                     $order = ['source' => $capture->commerceSource, 'entity_type' => 'order', 'entity_id' => $capture->orderLocalId];
-                    $waits[] = new WaitingFor($e->errorCode, $settled->error,
+                    $waits[] = new WaitingFor($e->errorCode, $e->getMessage(),
                         [$order, ...array_map(static fn ($w) => is_array($w) ? $w : $w->toArray(), $settled->wakeOn)]);
                     $receipts[] = ['order_local_id' => $capture->orderLocalId, 'waiting' => $e->errorCode];
 

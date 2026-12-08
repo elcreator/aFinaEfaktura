@@ -49,6 +49,22 @@ it('issues, records in K44, sends through Peppol, and posts the payment once efa
         ->and(DB::table(PaymentIntents::TABLE)->value('status'))->toBe('posted');
 });
 
+it('posts the payment of a fact id with separators once, under its URL-encoded ref', function () {
+    ($this->order)();
+    $event = ['eventId' => '0192a4f0-0000-7000-8000-0000000000f1', 'factId' => 'pay:shop/1 x'];
+
+    ($this->deliver)($event);
+    efakturaRunOriginalJob($this->s);
+    $second = ($this->deliver)($event);
+    $again = ($this->deliver)($event);
+    $invoice = $this->fake->invoice(($this->invoices)()[0]['id']);
+
+    expect($second->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($again->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($invoice['payments'])->toHaveCount(1)
+        ->and(DB::table(PaymentIntents::TABLE)->pluck('fact_ref')->all())->toBe(['pay%3Ashop%2F1%20x']);
+});
+
 it('records the invoice in K44 before the send, with the buyer as the Peppol recipient, deadlines and the variable symbol', function () {
     ($this->order)();
 

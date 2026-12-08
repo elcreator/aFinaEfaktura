@@ -149,6 +149,9 @@ it('parks a payment of two orders on the one held for Peppol, and resumes it whe
     $parked = DB::table('afina_deliveries')->first();
     $before = count($this->fake->invoices());
     $this->fake->registerParticipant('9915:2099000002');
+    $worker();
+    $unresolved = DB::table('afina_deliveries')->value('sends');
+    $stillOne = count($this->fake->invoices());
     $this->s['reviews']->resolve((int) $review->id, 'operator-1', 'The buyer registered for Peppol.');
     $worker();
     $resumed = DB::table('afina_deliveries')->first();
@@ -160,6 +163,8 @@ it('parks a payment of two orders on the one held for Peppol, and resumes it whe
         ->and($parked->status)->toBe('parked')
         ->and(json_decode($parked->wake_on, true))->toContain($wake)
         ->and($before)->toBe(1)
+        // Only resolving the review wakes it, not the worker on its own.
+        ->and([$unresolved, $stillOne])->toBe([$parked->sends, 1])
         ->and(array_column($this->fake->invoices(), 'order_number'))->toEqualCanonicalizing(['DEMO-1002', 'DEMO-1001'])
         // Resumed: now it waits only for the Peppol sends to be confirmed, before posting the payments.
         ->and($resumed->sends)->toBe($parked->sends + 1)
