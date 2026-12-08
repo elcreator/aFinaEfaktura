@@ -643,3 +643,136 @@ it('says so and fails when efaktura:invoice issues nothing for a private buyer u
     expect([$code, $out])->toBe([1, 'No invoice was issued (not_peppol).'])
         ->and(($this->invoices)())->toBe([]);
 });
+
+
+// ---- Advisor follow-ups: recovery, network, pins, coverage, gate, job window ----------------------------------
+
+it('recovers a send whose answer was lost from its status, without a second send and counting it once', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'peppol/send/*');
+
+    $lost = ($this->deliver)();
+    $inside = ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    $recovered = ($this->deliver)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($inside->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($recovered->code)->toBe('AWAITING_SENT')
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
+        ->and($this->fake->calls('GET', 'peppol/status/*'))->not->toBe([])
+        ->and($this->s['quota']->sends($this->s['connection']))->toBe(1)
+        ->and(($this->document)($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()))->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::PENDING);
+});
+
+it('refuses the send permanently when the organisation is in the other Peppol network, whatever status efaktura.sk answers', function (int $status) {
+    $this->fake->switch('peppol_network_status', $status);
+    $this->fake->peppolStatus(FakeEfaktura::ORG, ['status' => 'enrolled', 'participant_id' => '9915:2099000100', 'network' => 'live']);
+    ($this->order)();
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PERMANENT)
+        ->and($outcome->code)->toBe('peppol_network_mismatch')
+        ->and(($this->invoices)()[0]['peppol_status'])->toBe('not_sent');
+})->with([422, 403]);
+
+it('raises PEPPOL_NO_CREDIT and waits, the connection inactive, until credits are bought', function () {
+    $this->fake->credits(FakeEfaktura::ORG, 0);
+    ($this->order)();
+
+    $outcome = ($this->deliver)();
+    $this->fake->credits(FakeEfaktura::ORG, null);
+    efakturaTravel($this->fake, 600);
+    $after = ($this->deliver)();
+
+    expect([$outcome->kind, $outcome->code, $outcome->waits])->toBe([DeliveryOutcome::RETRY, DeliveryOutcome::INACTIVE, true])
+        ->and($outcome->error)->toStartWith('PEPPOL_NO_CREDIT: ')
+        ->and(DB::table('efaktura_reviews')->where('code', 'PEPPOL_NO_CREDIT')->count())->toBe(1)
+        ->and($after->code)->toBe('AWAITING_SENT');
+});
+
+it('pins the route before the create call: a lost create leaves the order pinned here', function () {
+    $order = ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+
+    $lost = ($this->deliver)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($this->s['router']->route($order))->toMatchObject(['connectionId' => $this->s['connection']->id(), 'pinned' => true]);
+});
+
+it('raises ROUTE_PIN_CONFLICT instead of moving the pin when the order is pinned to another connection than its invoice', function () {
+    ($this->order)();
+    ($this->deliver)();
+    DB::table('afina_external_refs')->where('provider', 'efaktura')->where('entity_type', 'order_route')->update(['external_id' => '0192a4f0-7c1e-7d3a-9b1e-0000000000ee']);
+
+    $outcome = ($this->deliver)(['factId' => 'fact-again']);
+
+    expect($outcome->receipt['review'] ?? null)->toBe('ROUTE_PIN_CONFLICT')
+        ->and(DB::table('afina_external_refs')->where('entity_type', 'order_route')->value('external_id'))->toBe('0192a4f0-7c1e-7d3a-9b1e-0000000000ee');
+});
+
+it('issues on the final payment once Finance covers the total, and posts the deposit too after SENT', function () {
+    ($this->order)();
+    $deposit = ['amount' => 2300, 'factId' => 'fact-deposit', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000d1', 'ledgerKind' => 'deposit', 'capturedAt' => '2026-12-05T10:00:00.000Z'];
+    $final = ['amount' => 10000, 'factId' => 'fact-final', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000f1'];
+
+    $parked = ($this->deliver)($deposit);
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(2300, $deposit['entityId']), efakturaFinancePayment(10000, $final['entityId'])];
+    ($this->deliver)($final);
+    efakturaRunOriginalJob($this->s);
+    ($this->deliver)($final);
+    ($this->deliver)($deposit);
+    $invoice = $this->fake->invoice(($this->invoices)()[0]['id']);
+
+    expect($parked->code)->toBe('AWAITING_FULL_PAYMENT')
+        ->and(array_map(fn ($p) => [$p['payment_date'], $p['amount_minor']], $invoice['payments']))->toBe([['2026-12-08', 10000], ['2026-12-05', 2300]])
+        ->and($invoice['status'])->toBe('paid');
+});
+
+it('counts no efaktura.sk capture and no other currency towards the order total', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(12300, 'x1', 'efaktura'), efakturaFinancePayment(12300, 'x2', 'card', 'CZK'), efakturaFinancePayment(100, 'x3')];
+
+    $outcome = ($this->deliver)(['amount' => 100, 'entityId' => 'x3']);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('reports a recipient outside Peppol at the payment gate without touching the document again', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'RECEIVER_NOT_REGISTERED', 'Príjemca nie je registrovaný v sieti Peppol.'), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    $order = efakturaOrder();
+    $documentId = $this->s['orderRefs']->documentId($this->s['connection'], $order);
+    $invoice = $this->s['orderRefs']->invoice($this->s['connection'], $order);
+    $before = DB::table('afina_documents')->where('id', $documentId)->value('updated_at');
+    $history = DB::table('afina_document_statuses')->count();
+    efakturaTravel($this->fake, 60);
+
+    $error = efakturaCatch(fn () => $this->s['recorder']->gate($this->s['connection'], $order, $invoice, $documentId, true));
+
+    expect($error->errorCode)->toBe('PEPPOL_NO_RECIPIENT')
+        ->and($error->parks)->toBeTrue()
+        ->and(DB::table('afina_documents')->where('id', $documentId)->value('updated_at'))->toBe($before)
+        ->and(DB::table('afina_document_statuses')->count())->toBe($history);
+});
+
+it('keeps the original job retrying until original.max_wait_hours, with pauses that reach the end of the window', function () {
+    $this->fake->switch('peppol_settle_seconds', 999999);
+    ($this->order)();
+    ($this->deliver)();
+
+    efakturaTravel($this->fake, 2 * 3600);
+    $late = efakturaRunOriginalJob($this->s, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_ATTEMPTS - 1);
+    $last = efakturaRunOriginalJob($this->s, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_ATTEMPTS);
+    $delay = fn (int $attempt, int $remaining, int $left) => \Elcreator\aFinaEfaktura\Documents\OriginalFetchJob::delay($attempt, $remaining, $left);
+
+    expect($late->kind)->toBe('retry')
+        ->and($late->retryAfterSeconds)->toBe(22 * 3600)
+        ->and($last->kind)->toBe('permanent')
+        ->and([$delay(1, 86400, 99), $delay(2, 86400, 98), $delay(6, 86000, 94), $delay(40, 600, 60)])->toBe([873, 882, 1800, 600])
+        ->and($delay(1, 30, 99))->toBe(30);
+});

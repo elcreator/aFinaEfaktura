@@ -11,6 +11,7 @@ use Elcreator\aFinaEfaktura\Delivery\PaymentsSubscriber;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
 use Illuminate\Container\Container;
+use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
     efakturaBoot();
@@ -97,4 +98,30 @@ it('wires the package\'s consumers, the original job and the invoice command thr
     expect($registry->subscriber(PaymentsSubscriber::consumerId($s['connection']->id())))->toBeInstanceOf(PaymentsSubscriber::class)
         ->and($app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class)->has(DocumentRecorder::JOB))->toBeTrue()
         ->and((string) file_get_contents(efakturaPath('src/aFinaEfakturaServiceProvider.php')))->toContain('InvoiceCommand::class');
+});
+
+
+it('parks a capture on AWAITING_SENT through the outbox and the worker, and posts it once the original job wakes it', function () {
+    $this->s['orders']->put(efakturaOrder());
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new \Elcreator\aFina\Delivery\DeliveryWorker($this->s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+        new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+    $entity = '0192a4f0-7c1e-7d3a-9b1e-00000000bbbb';
+
+    $this->s['publisher']->publish(\Elcreator\aFina\Events\Payments\PaymentEvents::captured('afina', $entity, '2026-12-08T09:30:00.000Z', new \Elcreator\aFina\Events\Money(12300, 'EUR'),
+        'final', 'card', 'ch_1', 'test', [new \Elcreator\aFina\Events\Payments\PaymentAllocation(EFAKTURA_TEST_SOURCE, '1001', 12300)], [], 'card', 'fact-1', [], false,
+        ['captured_at' => '2026-12-08T09:30:00.000Z', 'payment_id' => $entity]));
+    $worker();
+    $parked = DB::table('afina_deliveries')->value('status');
+    $job = efakturaRunOriginalJob($this->s);
+    $worker();
+    $invoice = array_values($this->fake->invoices())[0];
+
+    expect($parked)->toBe('parked')
+        ->and($job->kind)->toBe('succeeded')
+        ->and(DB::table('afina_deliveries')->value('status'))->toBe('succeeded')
+        ->and($invoice['peppol_status'])->toBe('SENT')
+        ->and($invoice['payments'])->toHaveCount(1)
+        ->and($invoice['status'])->toBe('paid');
 });

@@ -111,6 +111,17 @@ final class OriginalFetchJob implements JobHandlerInterface
         }
     }
 
+    /**
+     * The pause before the next try: doubling from JOB_DELAY_SECONDS up to half an hour, stretched so the attempts
+     * left reach the end of the window, and never past it.
+     */
+    public static function delay(int $attempt, int $remaining, int $attemptsLeft): int
+    {
+        $backoff = min(1800, DocumentRecorder::JOB_DELAY_SECONDS * 2 ** min(10, max(0, $attempt - 1)));
+
+        return max(1, min($remaining, max($backoff, (int) ceil($remaining / max(1, $attemptsLeft)))));
+    }
+
     /** @param array<string, mixed> $p */
     private function confirm(Connection $connection, LegalDocument $document, IssuedInvoice $invoice, array $p, JobRequest $request, JobRuntime $runtime): JobOutcome
     {
@@ -198,10 +209,11 @@ final class OriginalFetchJob implements JobHandlerInterface
     {
         $queued = Timestamp::parse((string) ($p['queued_at'] ?? ''));
         $wait = max(0, (int) $this->settings->get($connection, 'original.max_wait_hours', 24)) * 3600;
-        $late = $queued === null || $this->clock->now()->getTimestamp() - $queued->getTimestamp() >= $wait;
+        $elapsed = $queued === null ? $wait : $this->clock->now()->getTimestamp() - $queued->getTimestamp();
+        $left = $request->retryPolicy->maxAttempts - $runtime->attempt();
 
-        if (!$late && $runtime->attempt() < $request->retryPolicy->maxAttempts) {
-            return JobOutcome::retry($message, DocumentRecorder::JOB_DELAY_SECONDS);
+        if ($elapsed < $wait && $left > 0) {
+            return JobOutcome::retry($message, self::delay($runtime->attempt(), $wait - $elapsed, $left));
         }
 
         $this->references->update($connection, (string) ($p['commerce_source'] ?? ''), (string) ($p['order_id'] ?? ''), ['original' => OrderReferences::GIVEN_UP]);

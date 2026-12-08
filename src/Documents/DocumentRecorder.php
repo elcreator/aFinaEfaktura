@@ -180,6 +180,12 @@ final class DocumentRecorder
         });
         self::wakeOriginal($connection->id(), $invoice->id);
 
+        return $this->noRecipient($connection, $documentId, $invoice, $subjectKey, $participant, $wakeOn);
+    }
+
+    /** The review of an issued invoice whose buyer is not in Peppol, parked on the original and `$wakeOn`; no side effect. */
+    private function noRecipient(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, ?string $participant, array $wakeOn = []): ReviewRequired
+    {
         return new ReviewRequired(ReviewRequired::PEPPOL_NO_RECIPIENT, "efaktura.sk could not deliver invoice {$invoice->label()} through Peppol: the buyer is not registered. The invoice stays issued; nothing was issued or sent again.",
             $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $documentId, 'peppol_id' => $participant], true,
             [...$wakeOn, self::originalSubject($connection->id(), $invoice->id)]);
@@ -206,7 +212,11 @@ final class DocumentRecorder
 
         if ($peppol && $document->status(DocumentStatus::SUBMISSION) !== DocumentStatus::ACCEPTED) {
             if ($document->status(DocumentStatus::DELIVERY) === DocumentStatus::FAILED) {
-                throw $this->notRegistered($connection, $documentId, $invoice, $subjectKey);
+                $recipient = $document->recipient;
+
+                // Recorded by the send or the job already; the gate only reports it.
+                throw $this->noRecipient($connection, $documentId, $invoice, $subjectKey,
+                    $recipient?->peppolScheme !== null && $recipient->peppolId !== null ? $recipient->peppolScheme . ':' . $recipient->peppolId : null);
             }
 
             if ($document->status(DocumentStatus::SUBMISSION) === DocumentStatus::FAILED) {
