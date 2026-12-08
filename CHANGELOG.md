@@ -36,7 +36,9 @@ All notable changes to this package are recorded here. The format follows
   `promoted`, `old_deleted`, `done`; the state is written before each external step); the promotion of the new
   endpoint and secret is one write, and a stopped rotation goes on from its phase. The event list keeps the start of a
   first read that fails, and a send or `SENT` brings a daily read forward to `poll.events_minutes`, in the transaction
-  of the watch row.
+  of the watch row. Install stores an endpoint and its secret in one write, with `webhook.secret_endpoint_id`; an
+  endpoint whose stored secret belongs to another one is not taken as installed. Install replaces an endpoint for
+  another URL through the rotation.
 - An inbound fact is one by its invoice, kind, state, provider time and message id (the setting
   `webhooks.event_identity`: by the provider's event id). Two deliveries of one time under different message ids are
   both kept, and their conflict is reviewed.

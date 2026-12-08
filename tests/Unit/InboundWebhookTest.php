@@ -198,6 +198,74 @@ it('stays before done while the endpoint list cannot be read, and finishes on th
         ->and(efakturaFresh($this->s, $this->connection)->config()['webhook']['rotation']['phase'])->toBe('done');
 });
 
+it('installs the endpoint and its secret in one write: a stop after the create answered leaves nothing a retry adopts', function () {
+    $url = \Elcreator\aFinaEfaktura\Inbound\Webhooks::url($this->connection, 'https://shop.example.test');
+    $crashing = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],
+        static fn (string $phase) => $phase === 'answered' ? throw new \RuntimeException('stopped') : null);
+
+    $crash = efakturaCatch(fn () => $crashing->install($this->connection, $url));
+    $between = efakturaFresh($this->s, $this->connection);
+    $result = $this->s['webhooks']->install($between, $url);
+    $after = efakturaFresh($this->s, $this->connection);
+    $hooks = $this->fake->organization(FakeEfaktura::ORG)['webhooks'];
+
+    expect($crash->getMessage())->toBe('stopped')
+        ->and($between->config()['webhook'] ?? null)->toBeNull()
+        ->and(($this->secret)())->toBe($hooks[0]['secret'])
+        ->and($result['created'])->toBeTrue()
+        ->and(array_column($hooks, 'id'))->toBe([$result['id']])
+        ->and($after->config()['webhook'])->toMatchArray(['id' => $result['id'], 'secret_endpoint_id' => $result['id']])
+        ->and($this->s['verifier']->verify(($this->sign)(($this->body)()), $after)->eventType)->toBe('peppol.document.sent');
+});
+
+it('replaces an endpoint for a new URL through the rotation: a stop between its writes is finished by install, the old secret valid until then', function (string $stop) {
+    $first = efakturaInstallWebhook($this->s);
+    $old = ($this->secret)();
+    $url = \Elcreator\aFinaEfaktura\Inbound\Webhooks::url($this->connection, 'https://new.example.test');
+    $crashing = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],
+        static fn (string $phase) => $phase === $stop ? throw new \RuntimeException('stopped') : null);
+
+    $crash = efakturaCatch(fn () => $crashing->install(efakturaFresh($this->s, $this->connection), $url));
+    $between = efakturaFresh($this->s, $this->connection);
+    $oldValid = $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $old), $between)->eventType;
+    $result = $this->s['webhooks']->install($between, $url);
+    $again = $this->s['webhooks']->install(efakturaFresh($this->s, $this->connection), $url);
+    $after = efakturaFresh($this->s, $this->connection);
+    $hooks = $this->fake->organization(FakeEfaktura::ORG)['webhooks'];
+
+    expect($crash->getMessage())->toBe('stopped')
+        ->and($oldValid)->toBe('peppol.document.sent')
+        ->and($this->fake->calls('POST', '/v1/agent/webhooks'))->toHaveCount(2)
+        ->and(array_column($hooks, 'url'))->toBe([$url])
+        ->and(array_column($hooks, 'id'))->toBe([$result['id']])
+        ->and($again)->toMatchArray(['id' => $result['id'], 'created' => false])
+        ->and($after->config()['webhook'])->toMatchArray(['id' => $result['id'], 'url' => $url, 'secret_endpoint_id' => $result['id']])
+        ->and($after->config()['webhook']['rotation'])->toMatchArray(['phase' => 'done', 'old_id' => $first['id']])
+        ->and(($this->secret)())->toBe($hooks[0]['secret'])
+        ->and($this->s['verifier']->verify(($this->sign)(($this->body)()), $after)->eventType)->toBe('peppol.document.sent')
+        ->and(efakturaCatch(fn () => $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $old), $after)))->toBeInstanceOf(WebhookRejectedException::class);
+})->with(['after create' => ['created_next'], 'after promote' => ['promoted'], 'after delete' => ['old_deleted']]);
+
+it('does not report an endpoint as installed when the stored secret belongs to another endpoint, and replaces it', function (?string $pairedWith) {
+    $first = efakturaInstallWebhook($this->s);
+    $connection = efakturaFresh($this->s, $this->connection);
+    // As a write cut between the secret and the endpoint left it: the secret of an endpoint the setting does not name.
+    $stored = array_diff_key($connection->config()['webhook'], ['secret_endpoint_id' => true]) + ($pairedWith === null ? [] : ['secret_endpoint_id' => $pairedWith]);
+    $this->s['repo']->upsert(new \Elcreator\aFina\Connections\ConnectionChange($connection->provider(), $connection->type(), $connection->environment(), $connection->accountKey(),
+        $connection->status(), array_replace($connection->config(), ['webhook' => $stored]), $connection->configRevision(), $connection->configKey()));
+
+    $result = $this->s['webhooks']->install(efakturaFresh($this->s, $this->connection), $first['url']);
+    $after = efakturaFresh($this->s, $this->connection);
+    $hooks = $this->fake->organization(FakeEfaktura::ORG)['webhooks'];
+
+    expect($result['created'])->toBeTrue()
+        ->and($result['removed'])->toBe([$first['id']])
+        ->and(array_column($hooks, 'id'))->toBe([$result['id']])
+        ->and($after->config()['webhook']['secret_endpoint_id'])->toBe($result['id'])
+        ->and(($this->secret)())->toBe($hooks[0]['secret'])
+        ->and($this->s['verifier']->verify(($this->sign)(($this->body)()), $after)->eventType)->toBe('peppol.document.sent');
+})->with(['another endpoint' => ['wh-other'], 'no pairing stored' => [null]]);
+
 it('takes a 404 on deleting the old endpoint as deleted when a rotation goes on', function () {
     $install = efakturaInstallWebhook($this->s);
     $crashing = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],

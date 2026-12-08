@@ -356,7 +356,8 @@ What happens to a sent invoice reaches aFina two ways, and either is enough:
   `settings:update`, so connect again after updating. `efaktura:webhooks:rotate {connection}` replaces the secret by
   replacing the endpoint, in phases stored with the connection (`creating`, `created_next`, `promoted`, `old_deleted`,
   `done`): both secrets are accepted until the rotation is done. A rotation that stopped goes on from its phase when
-  run again, or on install, and never creates a second new endpoint.
+  run again, or on install, and never creates a second new endpoint. Install replaces an endpoint for another URL the
+  same way. The secret and the endpoint it belongs to are stored in one write.
   Deliveries come to aFina's route `afina/webhooks/{publicId}` (listed for the edge bypass). The package checks the
   HMAC-SHA256 signature over `t.body` against the current and the next secret, its age (`webhooks.max_age_hours`, 72,
   because efaktura.sk may not sign a retry again; `webhooks.future_seconds`), and in the body the organisation
