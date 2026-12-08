@@ -94,6 +94,16 @@ final class DocumentRecorder
     }
 
     /**
+     * Wakes what is parked on the order (a payment waiting for its invoice) once the invoice is recorded and referenced.
+     * The kernel already wakes a document's linked orders when it records the link; this keeps the wake explicit, also
+     * for an existing document, and wakes nothing when nothing is parked.
+     */
+    private static function wakeOrder(OrderSnapshot $order): void
+    {
+        Parking::wakeKey(DB::connection(), Subject::of(['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId])->key(), Carbon::now());
+    }
+
+    /**
      * @param \DateTimeImmutable|null $paidAt the capture that issued the invoice (`dates.payment`)
      * @param DocumentRecipient|null $recipient the buyer as issued; null (not known) records nothing new
      * @return string the K44 document id
@@ -106,6 +116,7 @@ final class DocumentRecorder
 
         if ($existing !== null) {
             $this->references->attach($connection, $order, $invoice, ['document_id' => $existing->id]);
+            self::wakeOrder($order);
 
             if (!$peppol && !self::hasOriginal($existing)) {
                 $this->enqueue($connection, $order, $invoice, $existing->id, false);
@@ -146,6 +157,7 @@ final class DocumentRecorder
 
             $this->references->attach($connection, $order, $invoice, ['document_id' => $document->id]);
             $this->holds->met($connection, $order);
+            self::wakeOrder($order);
 
             return $document->id;
         });

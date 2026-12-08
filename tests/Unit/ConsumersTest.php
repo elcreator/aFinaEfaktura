@@ -205,6 +205,38 @@ it('wakes a payment parked for the invoice when efaktura:invoice issues it, and 
         ->and(array_column($invoice['payments'], 'amount_minor'))->toBe([5000]);
 });
 
+it('wakes a payment parked on the order by its own wake when the invoice is referenced, without the kernel\'s link wake', function () {
+    $order = efakturaOrder();
+    $this->s['orders']->put($order);
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new \Elcreator\aFina\Delivery\DeliveryWorker($this->s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+        new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+    $invoice = new \Elcreator\aFinaEfaktura\Invoice\IssuedInvoice('inv-wake', '0001', 'FA', 'issued', 'invoice', 'EUR', 12300, 10000, 2300, '2026-12-08', '2026-12-08', null, null, 'DEMO-1001', null);
+    // The K44 document exists before the payment parks, so recording the link again is no kernel link wake.
+    $this->s['recorder']->record($this->s['connection'], $order, $invoice, false, new \Elcreator\aFina\Documents\DocumentRecipient('Example Buyer s.r.o.'));
+    DB::table('afina_external_refs')->delete();
+    $depositId = '0192a4f0-7c1e-7d3a-9b1e-00000000d009';
+    $deposit = \Elcreator\aFina\Events\Payments\PaymentEvents::captured('afina', $depositId, '2026-12-08T09:30:00.000Z', new \Elcreator\aFina\Events\Money(5000, 'EUR'), 'deposit',
+        'card', 'ch-wake', 'test', [new \Elcreator\aFina\Events\Payments\PaymentAllocation(EFAKTURA_TEST_SOURCE, '1001', 5000)], [], 'card', 'fact-wake', [], false,
+        ['captured_at' => '2026-12-08T09:30:00.000Z', 'payment_id' => $depositId]);
+    $row = fn () => DB::table('afina_deliveries')->where('event_id', $deposit->event_id)->first();
+    $this->s['publisher']->publish($deposit);
+    $worker();
+    $waiting = $row();
+    $worker();
+    $idle = $row()->sends;
+
+    $this->s['recorder']->record($this->s['connection'], $order, $invoice, false, null);
+    $worker();
+    $woken = $row();
+
+    expect([$waiting->status, $waiting->park_code])->toBe(['parked', 'AWAITING_FULL_PAYMENT'])
+        ->and($idle)->toBe($waiting->sends)
+        ->and($woken->sends)->toBe($waiting->sends + 1)
+        ->and($woken->park_code)->not->toBe('AWAITING_FULL_PAYMENT');
+});
+
 it('wakes a parked deposit when the final payment records the invoice, and posts both once the send is confirmed', function () {
     $this->s['orders']->put(efakturaOrder());
     $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
