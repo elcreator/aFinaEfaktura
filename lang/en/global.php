@@ -272,6 +272,7 @@ return [
     // Issuing by hand.
     'console_invoice_reason' => 'Give the reason the invoice is issued by hand: --reason="…".',
     'console_invoice_issued' => 'Issued efaktura.sk invoice :number (id :id), kept in aFina as document :document.',
+    'console_invoice_ambiguous' => 'Order :order has :count invoice creates in doubt or issued in different connections or shops; the command cannot tell which one is meant. Nothing was done.',
     'console_invoice_review' => 'No invoice: a review item was raised (:code). :message',
     'console_invoice_skipped' => 'No invoice was issued (:reason).',
 

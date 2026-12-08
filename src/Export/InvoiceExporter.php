@@ -312,6 +312,14 @@ final class InvoiceExporter
         return $this->export($connection, $order, $client, $trigger, $capture, $triggerAt, $orders->state($connection, $order));
     }
 
+    /**
+     * @return list<CreateIntent> the order id's create intents, pending or created, in any connection and source
+     */
+    public function earlierCreatesFor(string $localId): array
+    {
+        return $this->issuer->unsettledForLocalId($localId);
+    }
+
     /** The order's create intent, pending (may have landed) or created; null when there is none or it failed. */
     public function earlierCreate(Connection $connection, string $source, string $localId): ?CreateIntent
     {

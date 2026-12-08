@@ -31,6 +31,17 @@ final class CreateIntents
     {
     }
 
+    /**
+     * The invoice create intents of an order id, pending or created, in any connection and of any source.
+     *
+     * @return list<CreateIntent>
+     */
+    public function unsettledForLocalId(string $localId): array
+    {
+        return $this->db()->table(self::TABLE)->where('order_local_id', mb_strcut($localId, 0, 64, 'UTF-8'))->where('document_type', 'invoice')
+            ->where('status', '!=', self::FAILED)->orderBy('id')->get()->map(static fn (object $row) => CreateIntent::fromRow($row))->values()->all();
+    }
+
     public function find(Connection $connection, string $operationKey): ?CreateIntent
     {
         $row = $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('operation_key', $operationKey)->first();

@@ -42,19 +42,36 @@ class InvoiceCommand extends Command
         $connection = null;
 
         try {
-            $snapshot = $orders->snapshot($localId);
-            $route = $router->route($snapshot);
-            $connection = $connections->get($route->connectionId);
-            $client = $clients->forConnection($connection);
+            // A create in doubt is found by the order id before the order is read: an order the source no longer gives
+            // is still recovered from its intent (source and connection as stored), as deliveries do.
+            $earlier = $exporter->earlierCreatesFor($localId);
 
-            // An order with an invoice, or a create in doubt, goes around the order's filters, as deliveries do.
-            if ($exporter->invoiced($connection, $snapshot->source, $localId)) {
+            if (count($earlier) > 1) {
+                $this->error(Lang::get('console_invoice_ambiguous', ['order' => $localId, 'count' => count($earlier)]));
+
+                return self::FAILURE;
+            }
+
+            if ($earlier !== []) {
+                $connection = $connections->get($earlier[0]->connectionId);
                 $this->log($localId, $connection->id(), $reason);
-                $receipt = $exporter->exportInvoiced($connection, $orders, $snapshot->source, $localId, $client, InvoiceExporter::MANUAL, null, $clock->now());
+                $receipt = $exporter->exportInvoiced($connection, $orders, $earlier[0]->commerceSource, $localId, $clients->forConnection($connection),
+                    InvoiceExporter::MANUAL, null, $clock->now());
             } else {
-                $order = $orders->read($connection, $localId);
-                $this->log($localId, $connection->id(), $reason);
-                $receipt = $exporter->export($connection, $order, $client, InvoiceExporter::MANUAL, null, $clock->now());
+                $snapshot = $orders->snapshot($localId);
+                $route = $router->route($snapshot);
+                $connection = $connections->get($route->connectionId);
+                $client = $clients->forConnection($connection);
+
+                // An order with an invoice goes around the order's filters, as deliveries do.
+                if ($exporter->invoiced($connection, $snapshot->source, $localId)) {
+                    $this->log($localId, $connection->id(), $reason);
+                    $receipt = $exporter->exportInvoiced($connection, $orders, $snapshot->source, $localId, $client, InvoiceExporter::MANUAL, null, $clock->now());
+                } else {
+                    $order = $orders->read($connection, $localId);
+                    $this->log($localId, $connection->id(), $reason);
+                    $receipt = $exporter->export($connection, $order, $client, InvoiceExporter::MANUAL, null, $clock->now());
+                }
             }
         } catch (ReviewRequired $e) {
             $connection !== null && $reviews->settle($e, $connection);

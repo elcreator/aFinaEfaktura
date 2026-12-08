@@ -31,6 +31,7 @@ final readonly class CreateIntent
         public ?int $holdReviewId = null,
         /** @var array<string, ?string>|null DocumentRecipient::toArray() of the buyer the attempt was issued to */
         public ?array $recipient = null,
+        public string $connectionId = '',
     ) {
     }
 
@@ -55,7 +56,7 @@ final readonly class CreateIntent
             ($row->held_fingerprint ?? null) === null ? null : (string) $row->held_fingerprint,
             ($row->accepted_fingerprint ?? null) === null ? null : (string) $row->accepted_fingerprint,
             ($row->hold_review_id ?? null) === null ? null : (int) $row->hold_review_id,
-            is_string($row->recipient ?? null) ? (array) json_decode($row->recipient, true) : null);
+            is_string($row->recipient ?? null) ? (array) json_decode($row->recipient, true) : null, (string) ($row->connection_id ?? ''));
     }
 
     /** The `Idempotency-Key` of the attempt: the operation key for the first, `/a<n>` after it (efaktura.sk takes 255). */

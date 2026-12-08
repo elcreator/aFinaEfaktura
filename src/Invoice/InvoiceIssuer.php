@@ -235,6 +235,17 @@ final class InvoiceIssuer
         return $intent !== null && $intent->status !== CreateIntents::FAILED ? $intent : null;
     }
 
+    /**
+     * The order id's invoice create intents, pending or created, across connections and sources (for efaktura:invoice,
+     * which knows only the id).
+     *
+     * @return list<CreateIntent>
+     */
+    public function unsettledForLocalId(string $localId): array
+    {
+        return array_values(array_filter($this->intents->unsettledForLocalId($localId), static fn (CreateIntent $i) => $i->orderLocalId === $localId));
+    }
+
     /** K44 holds the order's issued invoice: its attempt keeps the buyer no longer. */
     public function recorded(Connection $connection, OrderSnapshot $order): void
     {

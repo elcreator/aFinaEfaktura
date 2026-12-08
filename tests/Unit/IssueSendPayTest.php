@@ -963,6 +963,47 @@ it('recovers with efaktura:invoice a manual create in doubt of an order since ca
     'deleted' => [['deleted' => true], 'deleted'],
 ]);
 
+it('recovers with efaktura:invoice a manual create in doubt of an order the source no longer gives: adopted, held, nothing sent', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'delivery_date' => 'trigger_date']]);
+    ($this->order)();
+    $run = fn () => efakturaRun(new \Elcreator\aFinaEfaktura\Console\InvoiceCommand(), ['order' => '1001', '--reason' => 'Issued at the counter'], $this->s['reader'], $this->s['router'],
+        $this->s['repo'], $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    [$doubt] = $run();
+    efakturaTravel($this->fake, 600);
+    unset($this->s['orders']->orders['1001']);
+
+    [$code, $out] = $run();
+    $review = DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->first();
+    $intent = DB::table('efaktura_create_intents')->first();
+
+    expect([$doubt, $code])->toBe([1, 1])
+        ->and($out)->toContain('ORDER_CHANGED_AFTER_ISSUE')
+        ->and(json_decode($review->details, true)['fields'])->toBe(['unreadable'])
+        ->and([$intent->status, $intent->invoice_id])->toBe(['created', ($this->invoices)()[0]['id']])
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(0);
+});
+
+it('refuses efaktura:invoice when the order id has creates in more than one connection or shop', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'delivery_date' => 'trigger_date']]);
+    ($this->order)();
+    $run = fn () => efakturaRun(new \Elcreator\aFinaEfaktura\Console\InvoiceCommand(), ['order' => '1001', '--reason' => 'Issued at the counter'], $this->s['reader'], $this->s['router'],
+        $this->s['repo'], $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    $run();
+    $row = (array) DB::table('efaktura_create_intents')->first();
+    unset($row['id']);
+    DB::table('efaktura_create_intents')->insert(['commerce_source' => 'other_shop', 'operation_key' => $row['operation_key'] . '-other'] + $row);
+    $calls = count($this->fake->calls('POST', 'invoices'));
+
+    [$code, $out] = $run();
+
+    expect($code)->toBe(1)
+        ->and($out)->toBe('Order 1001 has 2 invoice creates in doubt or issued in different connections or shops; the command cannot tell which one is meant. Nothing was done.')
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount($calls);
+});
+
 it('recovers a lost on_status create of an order since cancelled before the status filters', function () {
     ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
     $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
