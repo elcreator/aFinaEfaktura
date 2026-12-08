@@ -20,6 +20,7 @@ final readonly class CreateIntent
         public ?string $orderNumber = null,
         /** @var list<string> */
         public array $changedFields = [],
+        public ?bool $peppolExpected = null,
     ) {
     }
 
@@ -31,7 +32,8 @@ final readonly class CreateIntent
             (string) $row->payload_hash, (string) $row->status, max(1, (int) ($row->attempt ?? 1)),
             $at === null ? null : new \DateTimeImmutable((string) $at, new \DateTimeZone('UTC')), $row->invoice_id === null ? null : (string) $row->invoice_id,
             ($row->order_number ?? null) === null ? null : (string) $row->order_number,
-            array_values(array_filter(explode(',', (string) ($row->changed_fields ?? '')), static fn (string $f) => $f !== '')));
+            array_values(array_filter(explode(',', (string) ($row->changed_fields ?? '')), static fn (string $f) => $f !== '')),
+            ($row->peppol_expected ?? null) === null ? null : (bool) $row->peppol_expected);
     }
 
     /** The `Idempotency-Key` of the attempt: the operation key for the first, `/a<n>` after it (efaktura.sk takes 255). */

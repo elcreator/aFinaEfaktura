@@ -74,11 +74,18 @@ return new class () extends Migration {
                 $table->string('changed_fields', 191)->nullable();
             });
         }
+
+        // Whether the attempt was decided for Peppol: its recovery does not decide again on a changed order.
+        if (!Schema::hasColumn('efaktura_create_intents', 'peppol_expected')) {
+            Schema::table('efaktura_create_intents', function (Blueprint $table) {
+                $table->boolean('peppol_expected')->nullable();
+            });
+        }
     }
 
     public function down(): void
     {
-        foreach (['changed_fields', 'order_number'] as $column) {
+        foreach (['peppol_expected', 'changed_fields', 'order_number'] as $column) {
             if (Schema::hasColumn('efaktura_create_intents', $column)) {
                 Schema::table('efaktura_create_intents', function (Blueprint $table) use ($column) {
                     $table->dropColumn($column);

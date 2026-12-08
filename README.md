@@ -310,7 +310,7 @@ each order:
 2. After `send.cutoff_local` (23:30 in Bratislava) the order waits until 00:05, so the invoice is sent on the day it
    is issued (required from 2027).
 3. The invoice is created once per order. If the answer was lost, the package finds out before sending anything
-   again. Within `operations.idempotency_trust_hours` it repeats the request with the same `Idempotency-Key`. After
+   again, and before it checks the order, the payments or the buyer anew: those checks hold back only a new create. Within `operations.idempotency_trust_hours` it repeats the request with the same `Idempotency-Key`. After
    that it looks the order up in efaktura.sk: one match is adopted, several open a review (`IN_DOUBT_AMBIGUOUS`),
    and none on a complete list starts a new attempt. The lookup uses the order number the request was sent with.
    An order that changed in between is never sent while the first request is uncertain: it is looked up at once.

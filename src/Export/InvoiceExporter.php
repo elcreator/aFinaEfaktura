@@ -17,10 +17,13 @@ use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\LookupDeferred;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Exceptions\Transient;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
 use Elcreator\aFinaEfaktura\Http\EfakturaClient;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceContext;
+use Elcreator\aFinaEfaktura\Invoice\CreateIntent;
+use Elcreator\aFinaEfaktura\Invoice\InvoiceDraft;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Payments\PaymentPoster;
@@ -97,7 +100,13 @@ final class InvoiceExporter
             return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
         }
 
-        if ($invoice === null) {
+        $earlier = $invoice === null ? $this->issuer->unsettled($connection, $order) : null;
+
+        if ($earlier !== null) {
+            // An attempt that may have landed is recovered first: the gates below hold back only a new create.
+            [$invoice, $drift] = $this->recover($connection, $order, $client, $route, $trigger, $capture, $triggerAt, $earlier);
+            $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
+        } elseif ($invoice === null) {
             if ($capture !== null) {
                 $this->mayIssue($connection, $order, $capture);
             }
@@ -197,19 +206,48 @@ final class InvoiceExporter
         // The send cut-off holds back every new create attempt; one that may have landed is still recovered.
         $beforeNewAttempt = $decision->expected() ? fn () => $this->window->beforeCreate($connection) : null;
 
-        [$invoice, $draft] = $this->issuer->issue($connection, $order, fn (\DateTimeImmutable $now) => $this->builder->build($connection, $order, new InvoiceContext(
+        [$invoice, $draft] = $this->issuer->issue($connection, $order, $this->draft($connection, $order, $trigger, $capture, $triggerAt), $client, self::DOCUMENT_TYPE,
+            $beforeNewAttempt, $decision->expected());
+
+        $this->references->attach($connection, $order, $invoice, ['peppol' => $decision->toArray()]);
+        $drift = $draft !== null && $invoice->totalMinor !== null ? $invoice->totalMinor - $draft->total->amount_minor : null;
+
+        return [$invoice, $drift, $check];
+    }
+
+    /**
+     * The recovery of a create that may have landed (pending) or was answered (created), before eligibility, the
+     * payments' coverage or the recipient are looked at again: an invoice that exists is adopted and recorded whatever
+     * the order became, and changeHold() holds it when the order changed. Proven absent, the next run starts a new
+     * create through every gate. Peppol is expected as the attempt was decided.
+     *
+     * @return array{0: IssuedInvoice, 1: ?int} the invoice and the drift of its total from the draft (sent again only)
+     * @throws EfakturaException
+     */
+    private function recover(Connection $connection, OrderSnapshot $order, EfakturaClient $client, RouteDecision $route, string $trigger, ?Capture $capture,
+        ?\DateTimeImmutable $triggerAt, CreateIntent $earlier): array
+    {
+        $this->ensurePinned($connection, $order, $route);
+
+        [$invoice, $draft] = $this->issuer->issue($connection, $order, $this->draft($connection, $order, $trigger, $capture, $triggerAt), $client, self::DOCUMENT_TYPE,
+            static fn () => throw new Transient(Transient::UNKNOWN, "The earlier create of order {$order->localId} was proven not issued; the next run checks the order before a new one.", null, false));
+
+        $this->references->attach($connection, $order, $invoice, ['peppol' => ['expected' => $earlier->peppolExpected === true, 'reasons' => ['recovered_attempt']]]);
+
+        return [$invoice, $draft !== null && $invoice->totalMinor !== null ? $invoice->totalMinor - $draft->total->amount_minor : null];
+    }
+
+    /** @return \Closure(\DateTimeImmutable): InvoiceDraft */
+    private function draft(Connection $connection, OrderSnapshot $order, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt): \Closure
+    {
+        return fn (\DateTimeImmutable $now) => $this->builder->build($connection, $order, new InvoiceContext(
             now: $now,
             paymentDate: $capture?->paidAt,
             triggerDate: $triggerAt ?? $capture?->paidAt,
             trigger: $trigger,
             paymentMethodCode: $capture?->methodCode,
             documentType: self::DOCUMENT_TYPE,
-        )), $client, self::DOCUMENT_TYPE, $beforeNewAttempt);
-
-        $this->references->attach($connection, $order, $invoice, ['peppol' => $decision->toArray()]);
-        $drift = $draft !== null && $invoice->totalMinor !== null ? $invoice->totalMinor - $draft->total->amount_minor : null;
-
-        return [$invoice, $drift, $check];
+        ));
     }
 
     /** @param list<array<string, string>> $wakeOn */
@@ -355,12 +393,10 @@ final class InvoiceExporter
             return null;
         }
 
-        $records = array_values(array_filter($all, static fn (PaymentRecord $p) => $p->provider !== 'efaktura' && $p->currency === $order->currency));
-        // A Finance record names one order (aFina 0.1.7). The record of this capture still counts at most this
-        // order's allocation, so a payment split across orders can never cover one of them with its whole amount.
-        $sum = array_sum(array_map(static fn (PaymentRecord $p) => $p->id === $capture->financePaymentId && $capture->money->currency === $order->currency
-            ? min(max(0, $p->capturedMinor - $p->refundedMinor), $capture->money->amount_minor)
-            : max(0, $p->capturedMinor - $p->refundedMinor), $records));
+        // A Finance record names exactly one order (aFina 0.1.7): only this order's records count, each in full.
+        $records = array_values(array_filter($all, static fn (PaymentRecord $p) => $p->provider !== 'efaktura' && $p->currency === $order->currency
+            && $p->commerceSource === $order->source && $p->orderLocalId === $order->localId));
+        $sum = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $records));
         $listed = $capture->financePaymentId !== null && in_array($capture->financePaymentId, array_map(static fn (PaymentRecord $p) => $p->id, $records), true);
 
         if (!$listed && $capture->money->currency === $order->currency) {

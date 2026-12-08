@@ -247,11 +247,15 @@ it('creates the changed order anew once its uncertain attempt is proven absent, 
     ($this->deliver)();
     efakturaTravel($this->fake, 600);
     ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
+    $proven = ($this->deliver)(['amount' => 24600]);
+    $posts = count($this->fake->calls('POST', 'invoices'));
     ($this->deliver)(['amount' => 24600]);
     $keys = array_map(fn ($c) => $c->idempotencyKey, $this->fake->calls('POST', 'invoices'));
     $invoices = ($this->invoices)();
 
-    expect($keys)->toHaveCount(2)
+    // Proven absent, the new create waits for the next run, which checks the order first.
+    expect([$proven->kind, $posts])->toBe([DeliveryOutcome::RETRY, 1])
+        ->and($keys)->toHaveCount(2)
         ->and($keys[1])->not->toBe($keys[0])
         ->and((int) DB::table('efaktura_create_intents')->value('attempt'))->toBe(2)
         ->and($invoices)->toHaveCount(1)
@@ -304,10 +308,12 @@ it('after the trust hours sends under a new key when efaktura.sk lists no invoic
     ($this->deliver)();
 
     efakturaTravel($this->fake, 2 * 3600);
+    $proven = ($this->deliver)();
     $outcome = ($this->deliver)();
     $keys = array_map(fn ($c) => $c->idempotencyKey, $this->fake->calls('POST', 'invoices'));
 
-    expect($outcome->code)->toBe('AWAITING_SENT')
+    expect($proven->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($outcome->code)->toBe('AWAITING_SENT')
         ->and(($this->invoices)())->toHaveCount(1)
         ->and($keys)->toHaveCount(2)
         ->and($keys[0])->not->toBe($keys[1])
@@ -353,17 +359,19 @@ it('holds a new attempt after a proven unsent create back until 00:05 when the c
         ->and((int) DB::table('efaktura_create_intents')->value('attempt'))->toBe(2);
 });
 
-it('holds the new key back after the cut-off when recovery proves the old attempt unsent in the same run', function () {
+it('holds the new key back after the cut-off once recovery proved the old attempt unsent', function () {
     ($this->setUp)(['operations' => ['idempotency_trust_hours' => 1]]);
     ($this->order)();
     $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(), 'POST', 'invoices');
     ($this->deliver)();
 
     efakturaTravel($this->fake, 12 * 3600 + 40 * 60); // 23:40 in Bratislava
+    $proven = ($this->deliver)();
     $outcome = ($this->deliver)();
     $held = DB::table('efaktura_create_intents')->first();
 
-    expect($outcome->kind)->toBe(DeliveryOutcome::RETRY)
+    expect([$proven->kind, $proven->waits])->toBe([DeliveryOutcome::RETRY, false])
+        ->and($outcome->kind)->toBe(DeliveryOutcome::RETRY)
         ->and($outcome->waits)->toBeTrue()
         ->and($outcome->retryAfterSeconds)->toBe(25 * 60)
         ->and([$held->status, $held->attempt])->toBe(['failed', 1])
@@ -569,9 +577,53 @@ it('counts only its own allocation of a payment split across orders, so half a p
 })->with([
     'without Finance' => null,
     'with the share in Finance' => 6150,
-    // Not stored so by aFina 0.1.7; the record of the capture still counts only up to its allocation.
-    'with the whole payment in Finance' => 12300,
 ]);
+
+it('issues when two captures of one Finance payment cover the order together', function () {
+    ($this->order)();
+    $payment = '0192a4f0-7c1e-7d3a-9b1e-00000000c002';
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(6150, $payment)];
+
+    $first = ($this->deliver)(['entityId' => $payment, 'amount' => 6150, 'factId' => 'fact-capture-1', 'eventId' => '0192a4f0-0000-7000-8000-0000000000c1']);
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(12300, $payment)];
+    $second = ($this->deliver)(['entityId' => $payment, 'amount' => 6150, 'factId' => 'fact-capture-2', 'eventId' => '0192a4f0-0000-7000-8000-0000000000c2']);
+
+    expect([$first->kind, $first->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and($second->code)->toBe('AWAITING_SENT')
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('ignores a Finance record of another order', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(12300, '0192a4f0-7c1e-7d3a-9b1e-00000000c003', orderId: '1002')];
+
+    $outcome = ($this->deliver)(['amount' => 6150]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('adopts a lost create whatever the changed order became, records it in K44 and holds it without a send', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    // No longer issuable now: the total is raised past the capture, and the buyer left Peppol.
+    ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
+    $this->fake->unregisterParticipant('9915:2099000001', '0245:2099000001');
+
+    $held = ($this->deliver)();
+    $invoice = ($this->invoices)()[0];
+    $document = ($this->document)($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()));
+
+    expect([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and($this->s['orderRefs']->invoice($this->s['connection'], efakturaOrder())?->id)->toBe($invoice['id'])
+        ->and($document->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED)
+        ->and($this->s['orderRefs']->peppolExpected($this->s['connection'], efakturaOrder()))->toBeTrue()
+        ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent')
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1)
+        ->and(DB::table('efaktura_reviews')->pluck('code')->all())->not->toContain('PEPPOL_NO_RECIPIENT');
+});
 
 it('posts what is left after a refund: the net of the Finance payment', function () {
     ($this->order)();

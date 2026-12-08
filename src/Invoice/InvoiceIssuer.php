@@ -80,7 +80,8 @@ final class InvoiceIssuer
      * @return array{0: IssuedInvoice, 1: ?InvoiceDraft} the invoice and, when this call created it, the draft sent
      * @throws EfakturaException ReviewRequired, InDoubt, Transient or efaktura.sk's refusal
      */
-    public function issue(Connection $connection, OrderSnapshot $order, \Closure $build, EfakturaClient $client, string $documentType = 'invoice', ?\Closure $beforeNewAttempt = null): array
+    public function issue(Connection $connection, OrderSnapshot $order, \Closure $build, EfakturaClient $client, string $documentType = 'invoice', ?\Closure $beforeNewAttempt = null,
+        ?bool $peppolExpected = null): array
     {
         $key = self::key($connection, $order);
         $intent = $this->intents->find($connection, $key);
@@ -89,7 +90,7 @@ final class InvoiceIssuer
             $beforeNewAttempt?->__invoke();
             $draft = $build($this->clock->now());
             $intent = $this->intents->open($connection, $key, $order, $documentType, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(),
-                self::orderNumber($draft));
+                self::orderNumber($draft), $peppolExpected);
         }
 
         $request = new OperationRequest(
@@ -117,7 +118,7 @@ final class InvoiceIssuer
         ]));
         $result = $this->runner->run(
             $request,
-            function () use ($connection, $order, $build, $client, $intent, $beforeNewAttempt, &$refused, &$sent): array {
+            function () use ($connection, $order, $build, $client, $intent, $beforeNewAttempt, $peppolExpected, &$refused, &$sent): array {
                 $intent = $this->intents->reload($intent);
 
                 if ($intent->status === CreateIntents::FAILED) {
@@ -130,7 +131,8 @@ final class InvoiceIssuer
                     }
 
                     $draft = $build($this->clock->now());
-                    $intent = $this->intents->redate($intent, $order, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(), self::orderNumber($draft));
+                    $intent = $this->intents->redate($intent, $order, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(), self::orderNumber($draft),
+                        $peppolExpected);
                 } else {
                     $draft = $build($this->dated($connection, $intent->issueDate));
 
@@ -197,6 +199,14 @@ final class InvoiceIssuer
         }
 
         throw new InDoubt('Whether efaktura.sk issued the invoice is not known yet; it is recovered before anything is sent again.');
+    }
+
+    /** The order's create intent while an attempt may have landed (pending) or was answered (created); null otherwise. */
+    public function unsettled(Connection $connection, OrderSnapshot $order): ?CreateIntent
+    {
+        $intent = $this->intents->find($connection, self::key($connection, $order));
+
+        return $intent !== null && $intent->status !== CreateIntents::FAILED ? $intent : null;
     }
 
     private static function orderNumber(InvoiceDraft $draft): ?string
