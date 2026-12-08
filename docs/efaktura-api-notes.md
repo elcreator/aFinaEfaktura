@@ -30,7 +30,9 @@ this page against a sandbox organisation before a release.
 | Everything that needs an organisation: list filters, `limit`/`offset` paging, `X-Efaktura-Ubl-Source`, recipient lookup, `organizations/{id}`, enroll, create and send | U (the sandbox key has no organisation, and creating one was not allowed for this check) |
 
 The client was also run against the sandbox through the opt-in suite (see "Live tests" below): it lists the
-organisations and classifies the refused key as `ACCESS_REFUSED` with the request id.
+organisations and classifies the refused key as `ACCESS_REFUSED` with the request id. The connection check of EF02
+ran against the sandbox the same way (read-only): the key still lists no organisation, so the check stops at
+`error: organization_missing`, and the organisation detail and webhook list could not be seen.
 
 ## Switches of the fake
 
@@ -41,6 +43,9 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | `idempotency_ttl_hours` | 24 | How long efaktura.sk keeps an `Idempotency-Key` (the docs give no time) | The same key and body replay the stored answer for that many hours. A different body gets 409 `CONFLICT`. `null` keeps the key forever |
 | `list_filter_order_number` | off | Whether `GET /invoices?order_number=` filters | Off: the parameter is ignored and the full list comes back. On: the list is filtered |
 | `data_envelope` | on | Whether single invoice answers and lists are wrapped in `{"data": ...}` (the organisation list is, V) | Off: the fake answers bare objects and arrays. The client unwraps either way |
+| `organization_fields` | `full` | Which fields `organizations` and `organizations/{id}` carry (only `id` and `name` are certain) | `none`: id and name. `basic`: plus `ico` and `dic`. `full`: plus `ic_dph`, `country` and `plan`. The check reads each field only if present; without a DIČ it is `degraded: seller_unverified`, without a plan `auto` assumes Pro |
+| `peppol_status_field` | on | Whether `organizations/{id}` carries `peppol_status` (from the owner's docs) | Off: no Peppol state, the check shows `unknown` and adds no code |
+| `webhooks_list` | on | Whether `GET /v1/agent/webhooks` lists the organisation's endpoints | Off: 404. The check then treats the webhook state as unknown, not as a fault |
 
 ## Assumptions without a switch
 
@@ -60,13 +65,20 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | UBL | One Peppol BIS 3 skeleton (`fixtures/ubl-invoice.xml`). `X-Efaktura-Ubl-Source` is `archive` after `SENT`, otherwise `preview` | The header is documented (V from the docs, U in the sandbox). The content is a stub |
 | Send-day rule | `FakeEfaktura::sendDayRefusal()`: from 2027-01-01 the issue date must be today in Bratislava (422 `INVOICE_ISSUE_DATE_NOT_SEND_DATE`). Until then, a live invoice older than 10 days is refused (422 `INVOICE_ISSUE_DATE_TOO_OLD`) | Documented. The send endpoint that applies it comes with EF05 |
 | Enroll | Sandbox tokens: `000000000000dead` → 400, `000000000000beef` → `send_only` with reception held by another provider (unless a `migrationCode` is sent), any other hex → `enrolled` as `9915:<DIČ>`. Live: any hex → `0245:<DIČ>` | From the owner's docs. Status codes and answer bodies are assumed |
-| Bearer tokens | A token names its organisation. An expired token gets 401 `invalid_token`. A revoked one gets 401 with `WWW-Authenticate: …error_description="connection_revoked"` | From the owner's OAuth docs. The OAuth endpoints themselves come with EF02 |
+| Bearer tokens | A token acts for the companies the user chose; the first is its `org_id`, and `X-Organization-Id` picks another. Another company gets 403 "Token je viazaný na inú organizáciu". An expired token gets 401 `invalid_token`. A revoked one gets 401 with `WWW-Authenticate: …error_description="connection_revoked"` | From the owner's OAuth docs. The package always sends `X-Organization-Id`, though the docs say the first company needs none |
+| Key and token together | 400 `BAD_REQUEST` | Undocumented. The client never sends both |
+| Organisation id | Letters, digits, `-` and `_`, at most 64 (the fake uses UUIDs) | The format is not published. The package refuses anything else before sending |
+| OAuth registration (DCR) | `POST /api/auth/oauth2/register` with `client_name`, `redirect_uris`, `client_secret_basic` and `resources`. A client without the Agent API resource gets tokens the Agent API refuses (401) | From the owner's docs (A.56). Never called on the real server: it creates a real client |
+| OAuth authorize and token | PKCE S256 required; `resource` must be the Agent API. Codes last 10 minutes and work once. Access tokens are unsigned JWT look-alikes with `org_id`, valid 1 hour on the fake's clock. `offline_access` adds a refresh token | From the owner's docs (A.57, A.58). The code lifetime is assumed |
+| Refresh tokens | Rotate on every refresh. Using an old one again revokes the whole grant (OAuth 2.1 reuse detection) | Rotation is not documented. The package treats them as rotating, so aFina never refreshes inside a database transaction |
+| Revocation | `FakeEfaktura::revokeConnection()` plays the user removing the connection in efaktura.sk. No revocation endpoint | efaktura.sk documents none. Disconnecting in aFina forgets the tokens only |
+| OAuth on the sandbox and on Free | Not modelled: the package offers Connect on `live` only | Unknown whether the sandbox or the Free plan accept OAuth |
+| Webhook list | `GET /v1/agent/webhooks` answers `{"data": [{id, url, events, active}]}` without secrets | The path of the list is not documented (switch `webhooks_list`) |
 
 ## Not served yet
 
 Later cards add these:
 
-- OAuth connect (DCR, authorize, token, revoke), EF02;
 - recipient lookup, EF04;
 - `POST /peppol/send/{id}` and its states, EF05;
 - webhooks and their signatures, EF06;
@@ -97,6 +109,10 @@ EFAKTURA_FAKE_STATE=/tmp/fake-efaktura.json php -S 127.0.0.1:8099 src/Testing/fa
 Then set `http.base_url = http://127.0.0.1:8099` on a **test** connection. A live connection refuses a custom base URL
 unless `http.allow_custom_base_url` is set. For a local OAuth redirect, use a wildcard DNS name such as
 `shop.127.0.0.1.nip.io`.
+
+The fake's OAuth endpoints are served there too, so a **live** OAuth connection can be connected against it on a demo
+site (`oauth.base_url` or `http.base_url` with `http.allow_custom_base_url = true`). The browser's authorize step
+answers at once with a redirect for the live demo organisation.
 
 ## Live tests
 
