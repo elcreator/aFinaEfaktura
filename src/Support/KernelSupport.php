@@ -32,6 +32,8 @@ final class KernelSupport
         ['Elcreator\\aFina\\Connections\\OAuth\\OAuthConnectionSource', 'oauthProfile'],
         ['Elcreator\\aFina\\Connections\\OAuth\\OAuthTokens', 'forCheck'],
         ['Elcreator\\aFina\\Connections\\OAuth\\OAuthTokens', 'reportRevoked'],
+        ['Elcreator\\aFina\\Webhooks\\WebhookRegistry', 'register'],
+        ['Elcreator\\aFina\\Checkpoints\\CheckpointRepository', 'locked'],
     ];
 
     /** @param list<array{0: string, 1: ?string}> $required */

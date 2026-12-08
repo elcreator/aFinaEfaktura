@@ -345,6 +345,43 @@ each order:
 `efaktura:invoice {order} --reason="…"` issues the invoice of one order by hand (the `manual` trigger). With
 `invoice.trigger = on_status`, an order reaching one of `invoice.supply_statuses` is invoiced.
 
+## Webhooks and statuses
+
+What happens to a sent invoice reaches aFina two ways, and either is enough:
+
+- **Webhooks.** `php artisan efaktura:webhooks:install {connection} [--url=https://shop.example]` creates the
+  connection's endpoint at efaktura.sk (https only, the sandbox's marked as a test endpoint). efaktura.sk shows the
+  signing secret once, in its answer: the package stores it with the connection at once and never prints it. Endpoints
+  of the same URL whose secret the site does not hold are removed. OAuth connections need the scope
+  `settings:update`, so connect again after updating. `efaktura:webhooks:rotate {connection}` replaces the secret by
+  replacing the endpoint; both secrets are accepted until the old endpoint is gone, and a failed rotation goes on
+  when run again.
+  Deliveries come to aFina's route `afina/webhooks/{publicId}` (listed for the edge bypass). The package checks the
+  HMAC-SHA256 signature over `t.body` against the current and the next secret, its age (`webhooks.max_age_hours`, 72,
+  because efaktura.sk may not sign a retry again; `webhooks.future_seconds`), and in the body the organisation
+  (`data.orgId`) and the environment (`data.mode`: `test`, anything else live). A refused delivery fires
+  `aFinaEfaktura.WebhookRejected` with the reason and the request's IP, never the body or the secret.
+- **Polling.** Every sent invoice is read by its age: every `poll.minutes` for 2 hours, then hourly up to 48 hours,
+  then daily. After 14 days without `SENT` or `ERROR` a review (`PEPPOL_STATUS_UNKNOWN`) is opened and the invoice is
+  read no more. `efaktura:poll` runs every minute from the CMS scheduler and queues the job `efaktura.poll` only when
+  something is due; `--now` polls at once. From `poll.events_from` (2027-01-01) the Peppol event list also backs up
+  the tax authority's report webhooks.
+
+The job `efaktura.inbound` brings what came in into the K44 document, under the invoice's lock and in the order of
+efaktura.sk's own times, so late, repeated or reordered events change nothing twice:
+
+- `SENT` → `submission: accepted` with the archived UBL as the original (also after the original job gave up);
+  `ERROR` → `submission: failed` and `PEPPOL_SEND_FAILED`, or a buyer outside Peppol;
+- `peppol.document.delivered` → `delivery: delivered` with the Peppol message and transaction ids. Only a webhook
+  tells this, and only with the access point's message id; a delivery under another message id than the one kept
+  opens `DOCUMENT_CHANGED_AFTER_ISSUE`. A failed delivery → `delivery: failed` and `PEPPOL_DELIVERY_FAILED`;
+- the report to the tax authority → `reporting: pending | reported | rejected | failed`; a rejection opens
+  `REPORT_REJECTED`;
+- the delivery evidence (`evidence.fetch`) is kept with the document after `SENT` and after the delivery ended.
+
+A participant event (activation failed, reception held by another provider, deactivated) sets the connection's
+health (`participant_failed`, `peppol_send_only`, `peppol_inactive`) and runs the connection check again.
+
 ## Review queue
 
 When a person has to decide (the buyer's DIČ and IČ DPH disagree, the month's calls are used up), the package opens

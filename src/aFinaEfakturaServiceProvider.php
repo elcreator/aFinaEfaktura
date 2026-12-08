@@ -4,9 +4,12 @@
 
 namespace Elcreator\aFinaEfaktura;
 
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Documents\DocumentQueries;
@@ -18,6 +21,7 @@ use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\Webhooks\WebhookRegistry;
 use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnections;
@@ -28,6 +32,9 @@ use Elcreator\aFinaEfaktura\Console\MappingsCheckCommand;
 use Elcreator\aFinaEfaktura\Console\MappingsExportCommand;
 use Elcreator\aFinaEfaktura\Console\MappingsImportCommand;
 use Elcreator\aFinaEfaktura\Console\OrganizationsCommand;
+use Elcreator\aFinaEfaktura\Console\PollCommand;
+use Elcreator\aFinaEfaktura\Console\WebhooksInstallCommand;
+use Elcreator\aFinaEfaktura\Console\WebhooksRotateCommand;
 use Elcreator\aFinaEfaktura\Delivery\Consumers;
 use Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
@@ -38,6 +45,15 @@ use Elcreator\aFinaEfaktura\Export\OrderPayments;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
 use Elcreator\aFinaEfaktura\Http\OutcomeMapper;
+use Elcreator\aFinaEfaktura\Inbound\InboundFacts;
+use Elcreator\aFinaEfaktura\Inbound\InboundJob;
+use Elcreator\aFinaEfaktura\Inbound\InboundQueue;
+use Elcreator\aFinaEfaktura\Inbound\Poller;
+use Elcreator\aFinaEfaktura\Inbound\PollJob;
+use Elcreator\aFinaEfaktura\Inbound\SentDocuments;
+use Elcreator\aFinaEfaktura\Inbound\WebhookProcessor;
+use Elcreator\aFinaEfaktura\Inbound\Webhooks;
+use Elcreator\aFinaEfaktura\Inbound\WebhookVerifier;
 use Elcreator\aFinaEfaktura\Invoice\CreateIntents;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
@@ -144,10 +160,67 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
         $this->registerExport();
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
         $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs, Container $app): void {
-            if (KernelSupport::of($app)->supported() && !$jobs->has(DocumentRecorder::JOB)) {
-                $jobs->register(DocumentRecorder::JOB, OriginalFetchJob::class);
+            if (!KernelSupport::of($app)->supported()) {
+                return;
+            }
+
+            foreach ([DocumentRecorder::JOB => OriginalFetchJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class] as $type => $handler) {
+                if (!$jobs->has($type)) {
+                    $jobs->register($type, $handler);
+                }
             }
         });
+        $this->whenResolved(WebhookRegistry::class, static function (WebhookRegistry $webhooks, Container $app): void {
+            // Disabled: no verifier, so the kernel answers 404 to efaktura.sk's deliveries.
+            if (!KernelSupport::of($app)->supported() || !(bool) $app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
+                return;
+            }
+
+            $webhooks->register(self::PROVIDER, $app->make(WebhookVerifier::class), $app->make(WebhookProcessor::class));
+        });
+        $this->registerInbound();
+    }
+
+    /** Webhooks, polling and delivery states (EF06): all lazy. */
+    private function registerInbound(): void
+    {
+        $this->app->singleton(SentDocuments::class, static fn () => new SentDocuments());
+        $this->app->singleton(InboundFacts::class, static fn () => new InboundFacts());
+        $this->app->singleton(InboundQueue::class, static fn ($app) => new InboundQueue($app->make(TaskQueue::class)));
+        $this->app->singleton(WebhookVerifier::class, static fn ($app) => new WebhookVerifier($app->make(ConnectionRepository::class), $app->make(Settings::class), $app->make(Clock::class)));
+        $this->app->singleton(WebhookProcessor::class, static fn ($app) => new WebhookProcessor($app->make(DocumentQueries::class), $app->make(InboundFacts::class), $app->make(InboundQueue::class)));
+        $this->app->singleton(Webhooks::class, static fn ($app) => new Webhooks($app->make(ConnectionRepository::class), $app->make(EfakturaClients::class), $app->make(Clock::class)));
+        $this->app->singleton(InboundJob::class, static fn ($app) => new InboundJob(
+            $app->make(ConnectionRepository::class),
+            $app->make(DocumentQueries::class),
+            $app->make(DocumentRegistry::class),
+            $app->make(DocumentFiles::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(OrderReferences::class),
+            $app->make(Transport::class),
+            $app->make(SentDocuments::class),
+            $app->make(InboundFacts::class),
+            $app->make(ReviewQueue::class),
+            $app->make(ConnectionFlags::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+            // The organisation snapshot and health after a participant event: the kernel's check, recorded.
+            static function ($connection) use ($app): void {
+                $app->make(ConnectionManager::class)->test($connection->id());
+            },
+        ));
+        $this->app->singleton(Poller::class, static fn ($app) => new Poller(
+            $app->make(EfakturaClients::class),
+            $app->make(CheckpointRepository::class),
+            $app->make(DocumentQueries::class),
+            $app->make(SentDocuments::class),
+            $app->make(InboundFacts::class),
+            $app->make(InboundQueue::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(PollJob::class, static fn ($app) => new PollJob($app->make(ConnectionRepository::class), $app->make(Poller::class), $app->make(Settings::class)));
     }
 
     /** Issuing, sending and payments (EF05): all lazy, nothing runs while the site boots. */
@@ -177,6 +250,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(HoldDeadlines::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            $app->make(SentDocuments::class),
         ));
         $this->app->singleton(PeppolSender::class, static fn ($app) => new PeppolSender(
             $app->make(OperationRunner::class),
@@ -240,7 +314,12 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([OrganizationsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class]);
+        $this->commands([OrganizationsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
+            WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class]);
+
+        if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
+            Schedules::everyMinute($this->app, 'efaktura:poll');
+        }
     }
 
     /** The shop's name for the OAuth client name; empty when the CMS cannot tell. */

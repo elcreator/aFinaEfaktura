@@ -207,3 +207,26 @@ it('takes the EF03 switches over HTTP and keeps their defaults for a state file 
         ->and($fields)->toBe(['items[0].description', 'payment_method'])
         ->and(json_decode((string) file_get_contents($this->stateFile), true)['switches']['item_description_max'])->toBe(40);
 });
+
+it('serves webhooks over HTTP: create, signed deliveries, tick, deliver and report controls, and refuses an unknown invoice', function () {
+    $server = ($this->server)();
+    $json = static fn (FakeResponse $r) => json_decode($r->body, true);
+    $headers = efakturaFakeHeaders();
+    $server->respond('POST', '/__fake/clock', [], json_encode(['freeze' => '2026-12-08T10:00:00Z']));
+    $hook = $json($server->respond('POST', '/v1/agent/webhooks', $headers, json_encode(['url' => 'https://shop.example.test/afina/webhooks/x', 'events' => ['*'], 'test' => true])));
+    $invoice = $json($server->respond('POST', '/v1/agent/invoices', $headers, json_encode(efakturaInvoiceBody())));
+    $id = $invoice['data']['id'] ?? $invoice['id'];
+
+    $server->respond('POST', '/__fake/mark-sent', [], json_encode(['invoice' => $id]));
+    $deliver = $server->respond('POST', '/__fake/deliver', [], json_encode(['invoice' => $id]));
+    $report = $server->respond('POST', '/__fake/report', [], json_encode(['invoice' => $id, 'status' => 'rejected']));
+    $tick = $server->respond('POST', '/__fake/tick', [], '{}');
+    $unknown = $server->respond('POST', '/__fake/deliver', [], json_encode(['invoice' => 'nope']));
+    $deliveries = $json($server->respond('GET', '/__fake/deliveries', [], ''))['deliveries'];
+
+    expect($hook['data']['secret'])->toStartWith('whsec_')
+        ->and([$deliver->status, $report->status, $tick->status])->toBe([200, 200, 200])
+        ->and($unknown->status)->toBe(400)
+        ->and(array_column($deliveries, 'event'))->toBe(['peppol.document.delivered', 'peppol.document.fs_report_rejected'])
+        ->and($deliveries[0]['headers']['X-Webhook-Signature'])->toStartWith('t=');
+});

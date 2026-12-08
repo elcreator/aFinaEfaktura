@@ -5,10 +5,11 @@
 namespace Elcreator\aFinaEfaktura\Peppol;
 
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFinaEfaktura\Exceptions\NotFound;
 use Elcreator\aFinaEfaktura\Http\Download;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
 
-/** The Transport of efaktura.sk's Agent API (A.12–A.15). */
+/** The Transport of efaktura.sk's Agent API (A.12–A.16). */
 final class EfakturaTransport implements Transport
 {
     public function __construct(private readonly EfakturaClients $clients)
@@ -38,5 +39,16 @@ final class EfakturaTransport implements Transport
     public function pdf(Connection $connection, string $invoiceId): Download
     {
         return $this->clients->forConnection($connection)->download('invoices/' . rawurlencode($invoiceId) . '/pdf', 'application/pdf');
+    }
+
+    public function evidence(Connection $connection, string $invoiceId): ?array
+    {
+        try {
+            $data = $this->clients->forConnection($connection)->get('peppol/sent/' . rawurlencode($invoiceId) . '/evidence')->data;
+        } catch (NotFound) {
+            return null;
+        }
+
+        return is_array($data) && $data !== [] ? $data : null;
     }
 }

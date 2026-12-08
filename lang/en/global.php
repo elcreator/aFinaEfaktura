@@ -144,6 +144,7 @@ return [
     'degraded_sends_over_plan' => 'More Peppol documents were sent this month than the plan includes: credits are spent.',
     'degraded_insufficient_credit' => 'efaktura.sk refused a Peppol send for missing credit within the last day.',
     'degraded_org_read_only' => 'efaktura.sk answered that the organisation is read-only (plan expired) within the last day.',
+    'degraded_participant_failed' => "efaktura.sk reports that the organisation's Peppol activation failed: check the verification code from the Financial Administration portal and enrol again.",
 
     // Routing, buyer, lines and mappings (EF03, spec §6–§8).
     'error_routing_no_connection' => 'No efaktura.sk connection can take the order now; it waits.',
@@ -237,6 +238,9 @@ return [
     'error_already_sent' => 'efaktura.sk says the invoice was sent through Peppol already.',
     'error_receiver_not_registered' => 'efaktura.sk refused the Peppol send: the buyer is not registered in Peppol.',
     'error_document_changed_after_issue' => 'aFina already keeps this invoice with other content; nothing was changed.',
+    'error_peppol_status_unknown' => 'efaktura.sk neither confirmed nor refused the Peppol send within 14 days.',
+    'error_report_rejected' => 'The tax authority rejected the report of the invoice.',
+    'error_peppol_delivery_failed' => "The Peppol delivery to the buyer's access point failed.",
     'error_awaiting_invoice' => 'The payment waits for the invoice of its order.',
     'error_awaiting_full_payment' => 'The invoice waits until the order is paid in full.',
     'error_awaiting_sent' => 'The payment waits until efaktura.sk confirms the Peppol send.',
@@ -270,6 +274,9 @@ return [
     'remedy_awaiting_sent' => 'Nothing to do; the payment is posted once efaktura.sk confirms the send.',
     'remedy_awaiting_original' => 'Nothing to do; the payment is posted once the original is kept, or once the package stops waiting for it.',
     'remedy_send_cutoff' => 'Nothing to do; the invoice is issued and sent after midnight.',
+    'remedy_peppol_status_unknown' => "Check the invoice's Peppol status in efaktura.sk. If it was sent, resolve the review: a later webhook or efaktura:poll --now records it; nothing is sent again automatically.",
+    'remedy_report_rejected' => 'Check the report in efaktura.sk with your accountant; the invoice itself stays as issued.',
+    'remedy_peppol_delivery_failed' => "Check the invoice's Peppol status in efaktura.sk and decide with your accountant how to deliver it; nothing is sent again automatically.",
 
     // Issuing by hand.
     'console_invoice_reason' => 'Give the reason the invoice is issued by hand: --reason="…".',
@@ -304,4 +311,19 @@ return [
     'console_mappings_repeated' => 'Row :row repeats :mapping.',
     'console_mappings_managed' => 'Managed by :by; left as it is.',
     'console_mappings_domain_unknown' => 'Unknown domains :domains; known: :known.',
+
+    // Webhooks and polling (EF06).
+    'console_webhooks_no_url' => 'The site URL is unknown or not a URL; pass it with --url=https://…',
+    'console_webhooks_https' => 'efaktura.sk sends webhooks only to https URLs; pass an https site URL with --url.',
+    'console_webhooks_no_secret' => 'efaktura.sk answered without the endpoint id or its signing secret; nothing was stored. Run the command again: the endpoint it may have made is removed then.',
+    'console_webhooks_refused' => 'efaktura.sk refused to create the webhook: the connection needs the scope settings:update (connect again) or a plan with webhooks.',
+    'console_webhooks_polling' => 'Sent invoices are polled anyway; webhooks only make their states arrive sooner.',
+    'console_webhooks_created' => 'Created efaktura.sk webhook :id for :url; its signing secret is stored with the connection.',
+    'console_webhooks_kept' => 'The efaktura.sk webhook :id for :url is installed already.',
+    'console_webhooks_removed' => 'Removed endpoints whose secret the site does not hold: :ids.',
+    'console_webhooks_not_installed' => 'No webhook is installed for this connection; run efaktura:webhooks:install first.',
+    'console_webhooks_rotate_pending' => 'The old endpoint could not be removed; both secrets stay valid. Run the rotation again.',
+    'console_webhooks_rotate_again' => 'The rotation stopped; the secrets it stored stay valid. Run it again to finish.',
+    'console_webhooks_rotated' => 'The webhook signing secret was replaced; the endpoint is now :id.',
+    'console_poll_queued' => 'Queued the efaktura.sk poll of :count connections.',
 ];

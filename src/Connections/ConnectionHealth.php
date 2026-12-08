@@ -36,7 +36,9 @@ use Elcreator\aFinaEfaktura\Support\Lang;
  * 4. the organisation snapshot (`organizations/{id}`): its DIČ against `seller_dic` (`error: seller_mismatch`;
  *    `degraded: seller_unverified` without one) and its Peppol state;
  * 5. webhooks: none registered is `degraded: no_webhooks` (statuses by polling only); an unknown list is no fault;
- * 6. the month's calls and sends, and the refusals recorded at run time within a day.
+ * 6. the month's calls and sends, and the refusals recorded at run time within a day;
+ * 7. the Peppol participant as its latest webhook told (EF06): activation failed, reception held elsewhere (send
+ *    only), deactivated; kept until a later participant event.
  *
  * No dry-run invoice is sent to probe scopes: it would spend the per-minute and monthly calls. A missing scope shows
  * up as SCOPE_MISSING on the first refusal. A token is never renewed here just to prove it: the organisation read
@@ -54,6 +56,7 @@ final class ConnectionHealth
     public const SENDS_OVER_PLAN = 'sends_over_plan';
     public const INSUFFICIENT_CREDIT = 'insufficient_credit';
     public const ORG_READ_ONLY = 'org_read_only';
+    public const PARTICIPANT_FAILED = 'participant_failed';
 
     public const KEY_ENVIRONMENT_MISMATCH = 'KEY_ENVIRONMENT_MISMATCH';
     public const SELLER_MISMATCH = 'seller_mismatch';
@@ -240,6 +243,14 @@ final class ConnectionHealth
                 $codes[] = $code;
             } else {
                 $flags->clear($current->id(), $flag);
+            }
+        }
+
+        // Step 7.
+        foreach ([ConnectionFlags::PARTICIPANT_FAILED => self::PARTICIPANT_FAILED, ConnectionFlags::PARTICIPANT_SEND_ONLY => self::PEPPOL_SEND_ONLY,
+            ConnectionFlags::PARTICIPANT_DEACTIVATED => self::PEPPOL_INACTIVE] as $flag => $code) {
+            if ($flags->at($current->id(), $flag) !== null) {
+                $codes[] = $code;
             }
         }
 

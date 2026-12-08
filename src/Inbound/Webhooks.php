@@ -1,0 +1,211 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Inbound;
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionChange;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
+use Elcreator\aFinaEfaktura\Exceptions\NotFound;
+use Elcreator\aFinaEfaktura\Http\EfakturaClient;
+use Elcreator\aFinaEfaktura\Http\EfakturaClients;
+use Elcreator\aFinaEfaktura\Support\Clock;
+
+/**
+ * Installs and rotates the webhook endpoint of a connection at efaktura.sk (spec §16.1, A.22). efaktura.sk makes the
+ * signing secret and shows it once, in the answer to the create; so it is stored right then, and an endpoint whose
+ * secret the site does not hold (the answer was lost) is never adopted: it is removed and replaced. The secret is
+ * never printed or logged. The endpoint's id and URL go to the connection's setting `webhook`.
+ *
+ * Rotation replaces the endpoint (efaktura.sk documents no secret rotation): a new endpoint for the same URL, its
+ * secret kept as `webhook_secret_next` (the verifier accepts both), then the old endpoint deleted and the new secret
+ * promoted. A failed delete keeps both valid; running the rotation again goes on from the delete.
+ */
+final class Webhooks
+{
+    public const SETTING = 'webhook';
+
+    public function __construct(private readonly ConnectionRepository $connections, private readonly EfakturaClients $clients, private readonly Clock $clock)
+    {
+    }
+
+    /**
+     * The webhook URL of the connection on the site's base URL: the kernel's route `afina/webhooks/<public id>`.
+     *
+     * @throws \InvalidArgumentException without a usable base, or without https, which efaktura.sk requires (the
+     *                                   message is a lang key)
+     */
+    public static function url(Connection $connection, ?string $base): string
+    {
+        $base = rtrim(trim((string) $base), '/');
+
+        if ($base === '' || filter_var($base, FILTER_VALIDATE_URL) === false || !preg_match('~^https?://~i', $base)) {
+            throw new \InvalidArgumentException('console_webhooks_no_url');
+        }
+
+        if (!str_starts_with(strtolower($base), 'https://')) {
+            throw new \InvalidArgumentException('console_webhooks_https');
+        }
+
+        return $base . '/' . WebhookVerifier::ROUTE . '/' . $connection->publicId();
+    }
+
+    /** The site's base URL as the CMS knows it, never from a request's Host. */
+    public static function siteUrl(): ?string
+    {
+        foreach (['EVO_SITE_URL', 'MODX_SITE_URL'] as $constant) {
+            if (defined($constant) && is_string(constant($constant)) && constant($constant) !== '') {
+                return (string) constant($constant);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{id: string, url: string, created: bool, removed: list<string>}
+     * @throws EfakturaException a refusal (scope `settings:update`, a plan without webhooks) or a failure
+     * @throws \UnexpectedValueException when efaktura.sk answers without an id or a secret (a lang key)
+     */
+    public function install(Connection $connection, string $url): array
+    {
+        $client = $this->clients->forConnection($connection);
+        $hooks = $this->list($client);
+        $stored = $this->stored($connection);
+        $secret = (string) ($this->connections->credentials($connection->id())['webhook_secret'] ?? '');
+
+        if ($stored !== null && ($stored['url'] ?? null) === $url && $secret !== ''
+            && ($hooks === null || array_filter($hooks, static fn (array $h) => (string) ($h['id'] ?? '') === $stored['id'] && ($h['url'] ?? null) === $url) !== [])) {
+            return ['id' => $stored['id'], 'url' => $url, 'created' => false, 'removed' => []];
+        }
+
+        [$id, $new] = $this->create($client, $connection, $url);
+        $this->credentials($connection, ['webhook_secret' => $new, 'webhook_secret_next' => null]);
+        $this->remember($connection, ['id' => $id, 'url' => $url, 'events' => WebhookEvents::SUBSCRIBED, 'test' => $connection->environment() === 'test',
+            'installed_at' => $this->clock->now()->format(DATE_ATOM)]);
+        $removed = [];
+
+        // Endpoints of this URL the site holds no secret for (a lost answer, the one replaced): they could only fail.
+        foreach ($hooks ?? [] as $hook) {
+            $other = (string) ($hook['id'] ?? '');
+
+            if ($other !== '' && $other !== $id && (($hook['url'] ?? null) === $url || $other === ($stored['id'] ?? null)) && $this->delete($client, $other)) {
+                $removed[] = $other;
+            }
+        }
+
+        return ['id' => $id, 'url' => $url, 'created' => true, 'removed' => $removed];
+    }
+
+    /**
+     * @return array{id: string, previous: string}
+     * @throws \LogicException when no webhook was installed (a lang key)
+     * @throws EfakturaException a refusal or failure; after the new endpoint exists, both secrets stay valid
+     */
+    public function rotate(Connection $connection): array
+    {
+        $stored = $this->stored($connection);
+
+        if ($stored === null) {
+            throw new \LogicException('console_webhooks_not_installed');
+        }
+
+        $client = $this->clients->forConnection($connection);
+        $credentials = $this->connections->credentials($connection->id());
+        $next = (string) ($stored['next_id'] ?? '');
+
+        if ($next === '' || !is_string($credentials['webhook_secret_next'] ?? null) || $credentials['webhook_secret_next'] === '') {
+            [$next, $secret] = $this->create($client, $connection, (string) $stored['url']);
+            $this->credentials($connection, ['webhook_secret_next' => $secret]);
+            $this->remember($connection, ['next_id' => $next] + $stored);
+        }
+
+        if (!$this->delete($client, $stored['id'], true)) {
+            throw new \LogicException('console_webhooks_rotate_pending');
+        }
+
+        $secret = (string) ($this->connections->credentials($connection->id())['webhook_secret_next'] ?? '');
+        $this->credentials($connection, ['webhook_secret' => $secret, 'webhook_secret_next' => null]);
+        $promoted = ['id' => $next, 'rotated_at' => $this->clock->now()->format(DATE_ATOM)] + $stored;
+        unset($promoted['next_id']);
+        $this->remember($connection, $promoted);
+
+        return ['id' => $next, 'previous' => $stored['id']];
+    }
+
+    /** @return array<string, mixed>|null the setting `webhook` with an id and a URL */
+    public function stored(Connection $connection): ?array
+    {
+        $hook = $connection->config()[self::SETTING] ?? null;
+
+        return is_array($hook) && is_string($hook['id'] ?? null) && $hook['id'] !== '' && is_string($hook['url'] ?? null) ? $hook : null;
+    }
+
+    /** @return array{0: string, 1: string} the new endpoint's id and secret */
+    private function create(EfakturaClient $client, Connection $connection, string $url): array
+    {
+        $body = ['url' => $url, 'events' => WebhookEvents::SUBSCRIBED];
+
+        // The sandbox's events go to endpoints marked as test endpoints (A.51; the field name is assumed).
+        if ($connection->environment() === 'test') {
+            $body['test'] = true;
+        }
+
+        $hook = $client->post('webhooks', $body)->data;
+        $id = is_scalar($hook['id'] ?? null) ? (string) $hook['id'] : '';
+        $secret = is_string($hook['secret'] ?? null) ? $hook['secret'] : '';
+
+        if ($id === '' || $secret === '') {
+            throw new \UnexpectedValueException('console_webhooks_no_secret');
+        }
+
+        return [$id, $secret];
+    }
+
+    /** @return list<array<string, mixed>>|null the endpoints, or null when the list cannot be read */
+    private function list(EfakturaClient $client): ?array
+    {
+        try {
+            $rows = $client->get('webhooks')->data;
+        } catch (EfakturaException) {
+            return null;
+        }
+
+        return array_is_list($rows) ? array_values(array_filter($rows, 'is_array')) : null;
+    }
+
+    /** @param bool $strict a failure other than 404 is thrown (rotation), else it is only reported as false */
+    private function delete(EfakturaClient $client, string $id, bool $strict = false): bool
+    {
+        try {
+            $client->delete('webhooks/' . rawurlencode($id));
+        } catch (NotFound) {
+            return true;
+        } catch (EfakturaException $e) {
+            if ($strict) {
+                throw $e;
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /** @param array<string, ?string> $update */
+    private function credentials(Connection $connection, array $update): void
+    {
+        $this->connections->withLock($connection->id(), fn (Connection $current) => $this->connections->replaceCredentials($current->id(), $current->credentialsRevision(), $update));
+    }
+
+    /** @param array<string, mixed> $hook */
+    private function remember(Connection $connection, array $hook): void
+    {
+        $this->connections->withLock($connection->id(), function (Connection $current) use ($hook): void {
+            $this->connections->upsert(new ConnectionChange($current->provider(), $current->type(), $current->environment(), $current->accountKey(),
+                $current->status(), array_replace($current->config(), [self::SETTING => $hook]), $current->configRevision(), $current->configKey()));
+        });
+    }
+}

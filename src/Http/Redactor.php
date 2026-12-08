@@ -17,7 +17,7 @@ final class Redactor
 
     /** Keys and header names masked at any depth, compared case-insensitively. */
     public const KEYS = [
-        'x-api-key', 'api_key', 'apikey', 'authorization', 'x-webhook-signature', 'webhook_secret', 'secret',
+        'x-api-key', 'api_key', 'apikey', 'authorization', 'x-webhook-signature', 'webhook_secret', 'webhook_secret_next', 'secret',
         'access_token', 'refresh_token', 'id_token', 'client_secret', 'client_id', 'token', 'code_verifier',
         'password', 'signature',
     ];

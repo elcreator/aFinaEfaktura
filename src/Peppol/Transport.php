@@ -33,4 +33,13 @@ interface Transport
 
     /** The PDF rendering. */
     public function pdf(Connection $connection, string $invoiceId): Download;
+
+    /**
+     * The delivery evidence of a sent invoice (A.16; its shape is not published): the answer's data, or null when the
+     * access point has none (yet).
+     *
+     * @return array<array-key, mixed>|null
+     * @throws EfakturaException
+     */
+    public function evidence(Connection $connection, string $invoiceId): ?array;
 }

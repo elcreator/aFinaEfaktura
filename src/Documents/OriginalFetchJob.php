@@ -12,23 +12,19 @@ use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\LegalDocument;
-use Elcreator\aFina\Documents\StatusReport;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Jobs\JobHandlerInterface;
 use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Jobs\JobRequest;
 use Elcreator\aFina\Jobs\JobRuntime;
-use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
-use Elcreator\aFinaEfaktura\Http\Download;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Peppol\Transport;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Clock;
 use Elcreator\aFinaEfaktura\Support\Settings;
-use Illuminate\Support\Facades\DB;
 
 /**
  * The job `efaktura.original` (spec §15.3): confirms a Peppol send and keeps the invoice's legal original.
@@ -85,7 +81,7 @@ final class OriginalFetchJob implements JobHandlerInterface
             }
 
             if (!DocumentRecorder::hasOriginal($document)) {
-                $file = $peppol ? $this->archive($connection, $invoice) : $this->transport->pdf($connection, $invoice->id);
+                $file = $peppol ? $this->recorder->archive($connection, $invoice) : $this->transport->pdf($connection, $invoice->id);
 
                 if ($file === null) {
                     return $this->later($connection, $document, $invoice, $p, $request, $runtime, 'PREVIEW', 'efaktura.sk still serves the UBL as a preview.');
@@ -96,7 +92,7 @@ final class OriginalFetchJob implements JobHandlerInterface
             }
 
             if ($peppol) {
-                $this->visual($connection, $document->id, $invoice, $subjectKey);
+                $this->recorder->keepVisual($connection, $document->id, $invoice, $subjectKey);
             }
 
             return JobOutcome::succeeded(['original' => 'stored']);
@@ -125,77 +121,32 @@ final class OriginalFetchJob implements JobHandlerInterface
     {
         $status = $this->transport->status($connection, $invoice->id);
         $subjectKey = (string) ($p['subject_key'] ?? '');
+        // Read before the commit: the confirmation and the original become visible together.
+        $ubl = $status->sent() ? $this->recorder->archive($connection, $invoice, true) : null;
+        $applied = $this->recorder->applyStatus($connection, $document->id, $invoice, $subjectKey, $status, $ubl);
 
-        if ($status->notRegistered()) {
-            $this->reviews->settle($this->recorder->notRegistered($connection, $document->id, $invoice, $subjectKey), $connection);
-
-            return JobOutcome::permanent('The buyer is not registered in Peppol.');
-        }
-
-        if ($status->failed()) {
-            $this->registry->transition($document->id, new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::FAILED, $this->clock->now(), 'peppol_error', aFinaEfakturaServiceProvider::PROVIDER));
-            $this->reviews->settle(new ReviewRequired(ReviewRequired::PEPPOL_SEND_FAILED, "efaktura.sk could not send invoice {$invoice->label()} through Peppol; nothing was sent again.",
-                $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $document->id]), $connection);
+        if ($applied['review'] !== null) {
+            $this->reviews->settle($applied['review'], $connection);
             DocumentRecorder::wakeOriginal($connection->id(), $invoice->id);
 
-            return JobOutcome::permanent('The Peppol send failed.');
+            return JobOutcome::permanent($applied['state'] === DocumentRecorder::SEND_NOT_REGISTERED ? 'The buyer is not registered in Peppol.' : 'The Peppol send failed.');
         }
 
-        if (!$status->sent()) {
+        if ($applied['state'] === DocumentRecorder::SEND_MISSING) {
+            return JobOutcome::permanent('The K44 document of the invoice is gone.');
+        }
+
+        if ($applied['state'] !== DocumentRecorder::SEND_ACCEPTED) {
             return $this->later($connection, $document, $invoice, $p, $request, $runtime, 'NOT_SENT', "The Peppol send is {$status->state}.");
         }
 
-        // Read before the commit: the confirmation and the original become visible together.
-        $ubl = $this->archive($connection, $invoice, true);
-
-        DB::connection()->transaction(function () use ($document, $invoice, $ubl, $subjectKey, $status): void {
-            $this->registry->transition($document->id, new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::ACCEPTED, $this->at($status->at), null, aFinaEfakturaServiceProvider::PROVIDER));
-
-            if ($ubl !== null && !DocumentRecorder::hasOriginal($document)) {
-                $this->recorder->store($document->id, $ubl, DocumentFile::ORIGINAL, $invoice, $subjectKey, self::profile($ubl->bytes));
-            }
-        });
-        DocumentRecorder::wakeOriginal($connection->id(), $invoice->id);
-
-        if ($ubl === null) {
+        if ($ubl === null && !DocumentRecorder::hasOriginal($this->queries->find($document->id) ?? $document)) {
             return $this->later($connection, $document, $invoice, $p, $request, $runtime, 'PREVIEW', 'efaktura.sk still serves the UBL as a preview.');
         }
 
-        $this->visual($connection, $document->id, $invoice, $subjectKey);
+        $this->recorder->keepVisual($connection, $document->id, $invoice, $subjectKey);
 
         return JobOutcome::succeeded(['submission' => 'accepted', 'original' => 'stored']);
-    }
-
-    /** The archived UBL, or null while efaktura.sk serves only a preview (or, when $quiet, cannot serve it). */
-    private function archive(Connection $connection, IssuedInvoice $invoice, bool $quiet = false): ?Download
-    {
-        try {
-            $ubl = $this->transport->ubl($connection, $invoice->id);
-        } catch (EfakturaException $e) {
-            if ($quiet) {
-                return null;
-            }
-
-            throw $e;
-        }
-
-        return $ubl->isArchive() ? $ubl : null;
-    }
-
-    /** The PDF as the visual rendering; it gates nothing, so a failure is left alone. */
-    private function visual(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey): void
-    {
-        $document = $this->queries->find($documentId);
-
-        if ($document === null || array_filter($document->files, static fn (DocumentFile $f) => $f->role === DocumentFile::VISUAL) !== []) {
-            return;
-        }
-
-        try {
-            $this->recorder->store($documentId, $this->transport->pdf($connection, $invoice->id), DocumentFile::VISUAL, $invoice, $subjectKey);
-        } catch (EfakturaException) {
-            // The rendering is a convenience; the original is kept.
-        }
     }
 
     /**
@@ -230,13 +181,6 @@ final class OriginalFetchJob implements JobHandlerInterface
         DocumentRecorder::wakeOriginal($connection->id(), $invoice->id);
 
         return JobOutcome::permanent($message);
-    }
-
-    private function at(?string $at): \DateTimeImmutable
-    {
-        $parsed = $at === null ? null : Timestamp::parse($at);
-
-        return $parsed === null ? $this->clock->now() : \DateTimeImmutable::createFromInterface($parsed);
     }
 
     /** The UBL's CustomizationID (the Peppol BIS profile), at most 191 characters. */

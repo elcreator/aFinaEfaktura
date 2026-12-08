@@ -7,6 +7,19 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- Webhooks and statuses (EF06): `efaktura:webhooks:install` and `efaktura:webhooks:rotate` (the signing secret stored
+  from efaktura.sk's answer, rotation by a second endpoint), a verifier for the kernel's webhook route (HMAC over
+  `t.body`, current and next secret, age, organisation and mode; refusals fire `aFinaEfaktura.WebhookRejected`), the
+  job `efaktura.inbound` (send state, delivery with the Peppol message id, report state and delivery evidence into
+  K44, in the order of efaktura.sk's times, under the invoice's lock), participant events in the connection's health,
+  `efaktura:poll` with the job `efaktura.poll` (status reads by the send's age, `PEPPOL_STATUS_UNKNOWN` after 14 days,
+  the Peppol event list from 2027), the tables `efaktura_sent_documents` and `efaktura_inbound_facts`, the settings
+  `webhooks.*`, `poll.events_minutes`, `poll.events_from` and `evidence.fetch`, and the OAuth scope `settings:update`.
+- `FakeEfaktura`: webhook endpoints with signed deliveries, delivery and report events by its clock (`tick()`),
+  participant events on enrolment, the Peppol event list and delivery evidence, and the switches
+  `webhook_resign_retries`, `webhook_live_mode`, `webhook_test_flag_required`, `fs_report_event_style`,
+  `fs_report_outcome`, `events_invoice_field`, `evidence_available`, `peppol_deliver_seconds` and `fs_report_seconds`.
+  A route registered later overrides an earlier one of the same method and path.
 - Issuing, sending and payments (EF05): the invoice of a fully paid order is issued once (create intents,
   recovery of a lost answer by key or by the order's invoices), recorded in K44 before the send, sent through
   Peppol after a preflight and inside the send window, and paid in efaktura.sk only after a confirmed `SENT` and

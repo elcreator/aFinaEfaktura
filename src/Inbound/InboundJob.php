@@ -1,0 +1,363 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Inbound;
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Documents\DocumentConflictException;
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Jobs\JobHandlerInterface;
+use Elcreator\aFina\Jobs\JobOutcome;
+use Elcreator\aFina\Jobs\JobRequest;
+use Elcreator\aFina\Jobs\JobRuntime;
+use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
+use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
+use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
+use Elcreator\aFinaEfaktura\Exceptions\ConnectionInactive;
+use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
+use Elcreator\aFinaEfaktura\Exceptions\RateLimited;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Export\OrderReferences;
+use Elcreator\aFinaEfaktura\Http\Download;
+use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
+use Elcreator\aFinaEfaktura\Peppol\PeppolStatus;
+use Elcreator\aFinaEfaktura\Peppol\Transport;
+use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
+use Elcreator\aFinaEfaktura\Support\Clock;
+use Elcreator\aFinaEfaktura\Support\Settings;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The job `efaktura.inbound` (spec §16): what webhooks and the poller found out, brought into K44. Queued with ids
+ * only; it decides from efaktura.sk now and from the facts recorded, so a repeat, a late or a reordered event is
+ * harmless, and an event that comes while it runs makes the kernel run it once more afterwards.
+ *
+ * Kind `doc` (one invoice, deduplicated as `doc:<invoice id>`):
+ * - reads the Peppol send state while K44 holds no final one (DocumentRecorder::applyStatus(): `SENT` →
+ *   `submission: accepted`, `ERROR` → failed or a buyer outside Peppol), with the archived UBL as the original when
+ *   the send is confirmed and none is kept (also when `efaktura.original` gave up before a late `SENT`; while
+ *   efaktura.sk still serves a preview then, that job is queued again);
+ * - applies the recorded facts in the order of the provider's times: `delivered` (the buyer's access point received
+ *   it; the only source is the webhook) with the Peppol message and transaction ids, a failed delivery, and the
+ *   tax authority's report state (`REPORT_REJECTED` on a rejection);
+ * - keeps the delivery evidence (A.16) after `SENT` and after the delivery ended, at most twice;
+ * - all K44 writes under the invoice's named lock, no call to efaktura.sk inside the transaction.
+ *
+ * Kind `org`: the latest participant fact sets the connection's participant flags, then the connection is checked
+ * again (its organisation snapshot and health).
+ */
+final class InboundJob implements JobHandlerInterface
+{
+    public const TYPE = 'efaktura.inbound';
+    public const KIND_DOCUMENT = 'doc';
+    public const KIND_ORGANIZATION = 'org';
+    public const ATTEMPTS = 8;
+
+    /**
+     * @param (\Closure(Connection): void)|null $check runs the connection's check and records it (ConnectionManager::test)
+     */
+    public function __construct(
+        private readonly ConnectionRepository $connections,
+        private readonly DocumentQueries $queries,
+        private readonly DocumentRegistry $registry,
+        private readonly DocumentFiles $files,
+        private readonly DocumentRecorder $recorder,
+        private readonly OrderReferences $references,
+        private readonly Transport $transport,
+        private readonly SentDocuments $sent,
+        private readonly InboundFacts $facts,
+        private readonly ReviewQueue $reviews,
+        private readonly ConnectionFlags $flags,
+        private readonly Settings $settings,
+        private readonly Clock $clock,
+        private readonly ?\Closure $check = null,
+    ) {
+    }
+
+    public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome
+    {
+        $p = $request->payload;
+
+        if (!(bool) $this->settings->get(null, 'enabled', true)) {
+            return JobOutcome::succeeded(['skipped' => 'disabled']);
+        }
+
+        try {
+            $connection = $this->connections->get((string) ($p['connection_id'] ?? $request->context->connectionId));
+        } catch (ConnectionException) {
+            return JobOutcome::permanent('The efaktura.sk connection is gone.');
+        }
+
+        if (!in_array($connection->status(), ['active', 'degraded'], true)) {
+            return JobOutcome::retry("The efaktura.sk connection is {$connection->status()}; what came in is applied once it is usable.", 3600);
+        }
+
+        if (($p['kind'] ?? self::KIND_DOCUMENT) === self::KIND_ORGANIZATION) {
+            return JobOutcome::succeeded($this->organization($connection));
+        }
+
+        $invoiceId = (string) ($p['invoice_id'] ?? '');
+        $document = $invoiceId === '' ? null : $this->queries->findByExternal(aFinaEfakturaServiceProvider::PROVIDER, $connection->id(), $connection->environment(), $invoiceId);
+
+        if ($document === null) {
+            return JobOutcome::succeeded(['invoice_id' => $invoiceId, 'skipped' => 'unknown_document']);
+        }
+
+        try {
+            return JobOutcome::succeeded($this->document($connection, $document, $invoiceId));
+        } catch (RateLimited $e) {
+            return JobOutcome::retry($e->getMessage(), max(1, $e->retryAfterSeconds));
+        } catch (ConnectionInactive $e) {
+            return JobOutcome::retry($e->getMessage(), 3600);
+        } catch (ReviewRequired $e) {
+            $this->reviews->settle($e, $connection);
+
+            return JobOutcome::succeeded(['invoice_id' => $invoiceId, 'review' => $e->errorCode]);
+        } catch (EfakturaException $e) {
+            return $e->retryable() ? JobOutcome::retry($e->getMessage()) : JobOutcome::permanent($e->getMessage(), (string) $e->remedy());
+        }
+    }
+
+    /** @return array<string, mixed> the receipt */
+    private function document(Connection $connection, LegalDocument $document, string $invoiceId): array
+    {
+        $order = $document->linksOf(DocumentLink::ORDER)[0] ?? null;
+        $source = $order?->source ?? '';
+        $localId = $order?->id ?? '';
+        $subjectKey = $localId !== '' ? BuyerPayload::subjectKeyFor($source, $localId) : ReviewQueue::subject('document:' . $document->id);
+        $metadata = $localId !== '' ? $this->references->metadataFor($connection, $source, $localId) : [];
+        $invoice = IssuedInvoice::fromArray((array) ($metadata['invoice'] ?? []));
+
+        if ($invoice->id !== $invoiceId) {
+            $invoice = IssuedInvoice::fromArray(['id' => $invoiceId, 'number' => (string) $document->number, 'prefix' => $document->series,
+                'currency' => $document->totals?->total->currency ?? '']);
+        }
+
+        $peppol = $document->format === LegalDocument::PEPPOL_BIS3;
+        $row = $this->sent->find($connection->id(), $invoiceId);
+        $now = $this->clock->now();
+
+        if ($row === null && $peppol) {
+            // Sent before this version watched sends: from now on it is.
+            $this->sent->track($connection, $invoiceId, $document->id, $source, $localId, $subjectKey, $now, $now);
+            $row = $this->sent->find($connection->id(), $invoiceId);
+        }
+
+        // Reads first, outside any transaction.
+        $submission = $document->status(DocumentStatus::SUBMISSION);
+        $settled = in_array($submission, [DocumentStatus::ACCEPTED, DocumentStatus::FAILED], true) || $document->status(DocumentStatus::DELIVERY) === DocumentStatus::FAILED;
+        $status = $peppol && !$settled ? $this->transport->status($connection, $invoiceId) : null;
+        $accepted = $submission === DocumentStatus::ACCEPTED || ($status?->sent() ?? false);
+        $ubl = $accepted && $peppol && !DocumentRecorder::hasOriginal($document) ? $this->recorder->archive($connection, $invoice, true) : null;
+        $pending = $this->facts->pending($connection->id(), $invoiceId);
+        $deliveryEnded = in_array($document->status(DocumentStatus::DELIVERY), [DocumentStatus::DELIVERED, DocumentStatus::FAILED], true)
+            || array_filter($pending, static fn (object $f) => in_array($f->kind, [InboundFacts::DELIVERED, InboundFacts::DELIVERY_FAILED], true)) !== [];
+        $stage = $row?->evidence;
+        $want = match (true) {
+            !$accepted || !$peppol || !(bool) $this->settings->get($connection, 'evidence.fetch', true) => null,
+            $deliveryEnded && $stage !== SentDocuments::EVIDENCE_DELIVERED => SentDocuments::EVIDENCE_DELIVERED,
+            $stage === null => SentDocuments::EVIDENCE_SENT,
+            default => null,
+        };
+        $evidence = null;
+
+        if ($want !== null) {
+            try {
+                $evidence = $this->transport->evidence($connection, $invoiceId) ?? [];
+            } catch (EfakturaException) {
+                $want = null; // read again next time
+            }
+        }
+
+        $receipt = ['invoice_id' => $invoiceId];
+        $reviews = [];
+
+        DB::connection()->transaction(function () use ($connection, $document, $invoice, $invoiceId, $subjectKey, $status, $ubl, $want, $evidence, $row, &$receipt, &$reviews): void {
+            DocumentRecorder::lock($connection->id(), $invoiceId);
+
+            if ($status !== null) {
+                $applied = $this->recorder->applyStatus($connection, $document->id, $invoice, $subjectKey, $status, $ubl);
+                $receipt['send'] = $applied['state'];
+
+                if ($applied['review'] !== null) {
+                    $reviews[] = $applied['review'];
+                }
+            } elseif ($ubl !== null) {
+                $this->recorder->applyStatus($connection, $document->id, $invoice, $subjectKey, new PeppolStatus(PeppolStatus::SENT), $ubl);
+            }
+
+            $applied = [];
+
+            foreach ($this->facts->pending($connection->id(), $invoiceId) as $fact) {
+                $review = $this->apply($connection, $document->id, $invoice, $subjectKey, $fact);
+                $applied[] = (int) $fact->id;
+                $receipt['facts'][] = $fact->kind . ':' . $fact->status;
+
+                if ($review !== null) {
+                    $reviews[] = $review;
+                }
+            }
+
+            $this->facts->applied($applied);
+
+            if ($want !== null && is_array($evidence) && $evidence !== []) {
+                $this->keepEvidence($document->id, $invoice, $evidence);
+                $receipt['evidence'] = $want;
+            }
+
+            if ($row !== null) {
+                $this->remember($connection->id(), $invoiceId, $this->queries->find($document->id) ?? $document, $status, $want);
+            }
+        });
+
+        foreach ($reviews as $review) {
+            $this->reviews->settle($review, $connection);
+            $receipt['reviews'][] = $review->errorCode;
+        }
+
+        $current = $this->queries->find($document->id) ?? $document;
+
+        if ($peppol && $current->status(DocumentStatus::SUBMISSION) === DocumentStatus::ACCEPTED) {
+            $receipt['submission'] = DocumentStatus::ACCEPTED;
+
+            if (DocumentRecorder::hasOriginal($current)) {
+                $this->recorder->keepVisual($connection, $document->id, $invoice, $subjectKey);
+            } elseif (($metadata['original'] ?? null) === OrderReferences::GIVEN_UP && $localId !== '') {
+                // A late confirmation after the original job stopped: it asks for the archive again, in a new window.
+                $this->recorder->enqueueRound($connection, ['connection_id' => $connection->id(), 'document_id' => $document->id, 'invoice' => $invoice->toArray(),
+                    'peppol' => true, 'subject_key' => $subjectKey, 'commerce_source' => $source, 'order_id' => $localId,
+                    'queued_at' => Timestamp::format($this->clock->now())], 0, DocumentRecorder::JOB_DELAY_SECONDS);
+                $receipt['original'] = 'queued';
+            }
+        }
+
+        DocumentRecorder::wakeOriginal($connection->id(), $invoiceId);
+
+        return $receipt;
+    }
+
+    /**
+     * Writes what the run saw to the invoice's watch row: a settled send is read no more. The poller moves
+     * `next_poll_at` without the invoice's lock, so a change it made between is read again (revision check).
+     */
+    private function remember(string $connectionId, string $invoiceId, LegalDocument $current, ?PeppolStatus $status, ?string $evidence): void
+    {
+        $final = in_array($current->status(DocumentStatus::SUBMISSION), [DocumentStatus::ACCEPTED, DocumentStatus::FAILED], true)
+            || $current->status(DocumentStatus::DELIVERY) === DocumentStatus::FAILED;
+
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $row = $this->sent->find($connectionId, $invoiceId);
+
+            if ($row === null || $this->sent->update($row, [
+                'state' => $status?->state ?? $row->state,
+                'settled_at' => $final ? ($row->settled_at ?? SentDocuments::utc($this->clock->now())) : null,
+                'next_poll_at' => $final ? null : $row->next_poll_at,
+                'reporting' => $current->status(DocumentStatus::REPORTING) ?? $row->reporting,
+                'evidence' => $evidence ?? $row->evidence,
+            ])) {
+                return;
+            }
+        }
+    }
+
+    /** Applies one recorded fact to the document; answers the review it calls for, if any. */
+    private function apply(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, object $fact): ?ReviewRequired
+    {
+        $at = (string) $fact->occurred_at;
+        $source = $fact->source === InboundFacts::SOURCE_EVENTS ? 'efaktura_events' : 'efaktura_webhook';
+        $details = ['invoice_id' => $invoice->id, 'document_id' => $documentId];
+
+        if ($fact->kind === InboundFacts::DELIVERED) {
+            $ids = array_filter(['peppol_message_id' => $fact->message_id, 'peppol_transaction_id' => $fact->transaction_id], static fn ($v) => is_string($v) && $v !== '');
+
+            try {
+                $this->registry->amend($documentId, identifiers: $ids);
+            } catch (DocumentConflictException $e) {
+                // Another message id for the same invoice: nothing is taken as delivered on its word.
+                return new ReviewRequired(ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE, "efaktura.sk reported a delivery of invoice {$invoice->label()} under another Peppol message"
+                    . ' than the one kept; the delivery was not recorded.', $subjectKey, $details + ['fields' => array_values($e->fields ?? ['identifiers'])]);
+            }
+
+            $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::DELIVERED, $at, null, $source, null, (string) $fact->message_id));
+
+            return null;
+        }
+
+        if ($fact->kind === InboundFacts::DELIVERY_FAILED) {
+            if ($fact->status === 'not_registered') {
+                return $this->recorder->notRegistered($connection, $documentId, $invoice, $subjectKey);
+            }
+
+            $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $at, $fact->code !== null ? strtolower((string) $fact->code) : 'peppol_delivery_failed', $source));
+
+            return new ReviewRequired(ReviewRequired::PEPPOL_DELIVERY_FAILED, "efaktura.sk reports that the Peppol delivery of invoice {$invoice->label()} failed; nothing was sent again.",
+                $subjectKey, $details + array_filter(['code' => $fact->code !== null && preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', (string) $fact->code) === 1 ? (string) $fact->code : null]));
+        }
+
+        if ($fact->kind === InboundFacts::REPORTING && DocumentStatus::valid(DocumentStatus::REPORTING, $fact->status)) {
+            $this->registry->transition($documentId, new StatusReport(DocumentStatus::REPORTING, (string) $fact->status, $at, null, $source));
+
+            if ($fact->status === DocumentStatus::REJECTED && $this->queries->find($documentId)?->status(DocumentStatus::REPORTING) === DocumentStatus::REJECTED) {
+                return new ReviewRequired(ReviewRequired::REPORT_REJECTED, "The tax authority rejected the report of invoice {$invoice->label()} (efaktura.sk); check it in efaktura.sk with your accountant.",
+                    $subjectKey, $details);
+            }
+        }
+
+        return null;
+    }
+
+    /** @param array<array-key, mixed> $evidence */
+    private function keepEvidence(string $documentId, IssuedInvoice $invoice, array $evidence): void
+    {
+        $json = (string) json_encode($evidence, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+        $name = preg_replace('~[^A-Za-z0-9._-]+~', '-', $invoice->label() !== '' ? $invoice->label() : $invoice->id) . '-evidence.json';
+        $this->registry->attach($documentId, $this->files->put($json, DocumentFile::DELIVERY_EVIDENCE, 'application/json', $name));
+    }
+
+    /** @return array<string, mixed> the receipt */
+    private function organization(Connection $connection): array
+    {
+        $latest = $this->facts->latest($connection->id(), InboundFacts::ORGANIZATION, InboundFacts::PARTICIPANT);
+        $receipt = ['participant' => $latest?->status];
+
+        if ($latest !== null) {
+            $flag = match ($latest->status) {
+                WebhookEvents::PARTICIPANT_STATE_FAILED => ConnectionFlags::PARTICIPANT_FAILED,
+                WebhookEvents::HELD, WebhookEvents::MOVED => ConnectionFlags::PARTICIPANT_SEND_ONLY,
+                WebhookEvents::DEACTIVATED => ConnectionFlags::PARTICIPANT_DEACTIVATED,
+                default => null,
+            };
+
+            foreach (ConnectionFlags::PARTICIPANT as $name) {
+                $name === $flag ? $this->flags->set($connection->id(), $name) : $this->flags->clear($connection->id(), $name);
+            }
+
+            $pending = array_values(array_filter($this->facts->pending($connection->id(), InboundFacts::ORGANIZATION), static fn (object $f) => $f->kind === InboundFacts::PARTICIPANT));
+            $this->facts->applied(array_map(static fn (object $f) => (int) $f->id, $pending));
+        }
+
+        if ($this->check !== null) {
+            try {
+                ($this->check)($connection);
+                $receipt['checked'] = true;
+            } catch (\Throwable $e) {
+                $receipt['checked'] = false;
+                $receipt['check_error'] = $e::class;
+            }
+        }
+
+        return $receipt;
+    }
+}

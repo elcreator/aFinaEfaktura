@@ -70,6 +70,12 @@ final class OrderReferences
         return (array) ($this->find($connection, $order)?->metadata ?? []);
     }
 
+    /** @return array<string, mixed> the metadata of an order's invoice known by the order's ids only (inbound jobs) */
+    public function metadataFor(Connection $connection, string $commerceSource, string $orderLocalId): array
+    {
+        return (array) ($this->references->find($this->queryFor($connection, $commerceSource, $orderLocalId))?->metadata ?? []);
+    }
+
     public function documentId(Connection $connection, OrderSnapshot $order): ?string
     {
         $id = $this->metadata($connection, $order)['document_id'] ?? null;

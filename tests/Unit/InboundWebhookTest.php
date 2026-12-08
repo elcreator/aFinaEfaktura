@@ -1,0 +1,427 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Hooks\EdgeBypass;
+use Elcreator\aFina\Webhooks\VerifiedWebhook;
+use Elcreator\aFina\Webhooks\WebhookRejectedException;
+use Elcreator\aFina\Webhooks\WebhookRequest;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Inbound\InboundFacts;
+use Elcreator\aFinaEfaktura\Inbound\InboundJob;
+use Elcreator\aFinaEfaktura\Inbound\SentDocuments;
+use Elcreator\aFinaEfaktura\Inbound\WebhookVerifier;
+use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
+use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
+use Elcreator\aFinaEfaktura\Testing\FakeWebhooks;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    efakturaBoot();
+    $this->fake = FakeEfaktura::seeded();
+    efakturaFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->s = efakturaInbound($this->fake);
+    $this->connection = $this->s['connection'];
+    $this->events = [];
+    $dispatcher = new \Illuminate\Events\Dispatcher(\Illuminate\Container\Container::getInstance());
+    $dispatcher->listen(WebhookVerifier::EVENT_REJECTED, function (array $payload) {
+        $this->events[] = $payload;
+    });
+    \Illuminate\Container\Container::getInstance()->instance('events', $dispatcher);
+    // An issued and sent Peppol invoice of order 1001: its id and K44 document id.
+    $this->send = function (): array {
+        $this->s['orders']->put(efakturaOrder());
+        $this->s['delivery']->payment($this->connection->id(), efakturaCaptured());
+        $invoice = array_values($this->fake->invoices())[0];
+
+        return [$invoice['id'], $this->s['orderRefs']->documentId($this->connection, efakturaOrder())];
+    };
+    $this->document = fn (string $id) => $this->s['queries']->find($id);
+    // efaktura.sk moves on by its clock: the due webhooks are delivered and the jobs they queue run.
+    $this->settle = function (int $seconds = 0): void {
+        efakturaTravel($this->fake, $seconds);
+        $this->fake->tick();
+        efakturaPump($this->fake, $this->s);
+        efakturaWork($this->s);
+    };
+    $this->secret = fn () => (string) ($this->s['repo']->credentials($this->connection->id())['webhook_secret'] ?? '');
+    $this->sign = function (array $body, ?int $t = null, ?string $secret = null, string $id = 'whd-x1'): WebhookRequest {
+        $raw = (string) json_encode($body);
+        $headers = FakeWebhooks::headers($id, (string) ($body['event'] ?? ''), $raw, $secret ?? ($this->secret)(), $t ?? $this->fake->now()->getTimestamp());
+
+        return new WebhookRequest($raw, array_change_key_case($headers, CASE_LOWER));
+    };
+    $this->body = fn (array $data = [], string $event = 'peppol.document.sent') => ['event' => $event, 'timestamp' => '2026-12-08T10:00:00.000Z',
+        'data' => $data + ['orgId' => FakeEfaktura::ORG, 'mode' => 'test']];
+    $this->jobs = fn () => DB::table('afina_jobs')->where('job_type', InboundJob::TYPE)->get();
+});
+
+// ---- Install and rotate ----------------------------------------------------------------------------------------
+
+it('installs the endpoint over https with the sandbox flag, stores the secret from the answer, and never journals it', function () {
+    $result = efakturaInstallWebhook($this->s);
+    $connection = efakturaFresh($this->s, $this->connection);
+    $hook = $this->fake->organization(FakeEfaktura::ORG)['webhooks'][0];
+    $again = $this->s['webhooks']->install($connection, $result['url']);
+
+    expect($result)->toMatchArray(['created' => true, 'removed' => [], 'url' => 'https://shop.example.test/afina/webhooks/' . $this->connection->publicId()])
+        ->and(($this->secret)())->toBe($hook['secret'])
+        ->and($hook['test'])->toBeTrue()
+        ->and($hook['events'])->toContain('peppol.document.delivered', 'participant.failed', 'peppol.document.fs_report_rejected')
+        ->and($connection->config()['webhook'])->toMatchArray(['id' => $hook['id'], 'url' => $result['url'], 'test' => true])
+        ->and(json_encode($connection->config()))->not->toContain($hook['secret'])
+        ->and($again['created'])->toBeFalse()
+        ->and(json_encode($this->fake->state()->journal))->not->toContain($hook['secret'])
+        ->and($this->s['logger']->records ?? [])->each(fn ($r) => $r->not->toContain($hook['secret']));
+});
+
+it('refuses a plain http or missing site URL before calling efaktura.sk', function () {
+    expect(efakturaCatch(fn () => \Elcreator\aFinaEfaktura\Inbound\Webhooks::url($this->connection, 'http://shop.example.test'))->getMessage())->toBe('console_webhooks_https')
+        ->and(efakturaCatch(fn () => \Elcreator\aFinaEfaktura\Inbound\Webhooks::url($this->connection, null))->getMessage())->toBe('console_webhooks_no_url')
+        ->and($this->fake->calls('POST', '/v1/agent/webhooks'))->toBe([]);
+});
+
+it('replaces an endpoint whose secret was lost with the answer, and removes the orphan', function () {
+    $url = \Elcreator\aFinaEfaktura\Inbound\Webhooks::url($this->connection, 'https://shop.example.test');
+    $this->fake->addWebhook(FakeEfaktura::ORG, $url, ['peppol.*']);
+    $orphan = $this->fake->organization(FakeEfaktura::ORG)['webhooks'][0]['id'];
+
+    $result = $this->s['webhooks']->install($this->connection, $url);
+    $hooks = $this->fake->organization(FakeEfaktura::ORG)['webhooks'];
+
+    expect($result['created'])->toBeTrue()
+        ->and($result['removed'])->toBe([$orphan])
+        ->and(array_column($hooks, 'id'))->toBe([$result['id']]);
+});
+
+it('rotates by a new endpoint: both secrets verify in between, then the old endpoint is gone and its secret refused', function () {
+    efakturaInstallWebhook($this->s);
+    $old = ($this->secret)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(503), 'DELETE', '/v1/agent/webhooks/*', 1);
+
+    $failed = efakturaCatch(fn () => $this->s['webhooks']->rotate(efakturaFresh($this->s, $this->connection)));
+    $credentials = $this->s['repo']->credentials($this->connection->id());
+    $mid = efakturaFresh($this->s, $this->connection);
+    $bothOld = $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $old), $mid);
+    $bothNew = $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $credentials['webhook_secret_next']), $mid);
+    $done = $this->s['webhooks']->rotate($mid);
+    $after = efakturaFresh($this->s, $this->connection);
+
+    expect($failed)->toBeInstanceOf(\Elcreator\aFinaEfaktura\Exceptions\EfakturaException::class)
+        ->and([$bothOld->eventType, $bothNew->eventType])->toBe(['peppol.document.sent', 'peppol.document.sent'])
+        ->and(($this->secret)())->toBe($credentials['webhook_secret_next'])
+        ->and($this->s['repo']->credentials($this->connection->id())['webhook_secret_next'] ?? null)->toBeNull()
+        ->and(array_column($this->fake->organization(FakeEfaktura::ORG)['webhooks'], 'id'))->toBe([$done['id']])
+        ->and($after->config()['webhook']['id'])->toBe($done['id'])
+        ->and(efakturaCatch(fn () => $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $old), $after)))->toBeInstanceOf(WebhookRejectedException::class);
+});
+
+// ---- Verifier ------------------------------------------------------------------------------------------------
+
+it('verifies HMAC over t.body, takes X-Webhook-Id as the event id, and leaves the replay window to its own age check', function () {
+    efakturaInstallWebhook($this->s);
+
+    $verified = $this->s['verifier']->verify(($this->sign)(($this->body)()), efakturaFresh($this->s, $this->connection));
+
+    expect($verified)->toEqual(new VerifiedWebhook('test', 'peppol.document.sent', 'whd-x1'))
+        ->and($this->events)->toBe([]);
+});
+
+it('refuses with its own event: no secret, malformed, wrong signature, too old, ahead, other organisation, other mode', function () {
+    $refuse = fn (WebhookRequest $r) => efakturaCatch(fn () => $this->s['verifier']->verify($r, efakturaFresh($this->s, $this->connection)));
+    $none = $refuse(($this->sign)(($this->body)(), null, 'x'));
+    efakturaInstallWebhook($this->s);
+    $now = $this->fake->now()->getTimestamp();
+    $raw = (string) json_encode(($this->body)());
+
+    $malformed = $refuse(new WebhookRequest($raw, ['x-webhook-signature' => 'sha256=abc']));
+    $wrong = $refuse(($this->sign)(($this->body)(), null, 'another-secret'));
+    $old = $refuse(($this->sign)(($this->body)(), $now - 72 * 3600 - 1));
+    $ahead = $refuse(($this->sign)(($this->body)(), $now + 301));
+    $org = $refuse(($this->sign)(($this->body)(['orgId' => FakeEfaktura::ORG_FOREIGN])));
+    $noOrg = $refuse(($this->sign)(['event' => 'peppol.document.sent', 'data' => ['mode' => 'test']]));
+    $live = $refuse(($this->sign)(($this->body)(['mode' => 'live'])));
+    $missing = $refuse(($this->sign)(['event' => 'peppol.document.sent', 'data' => ['orgId' => FakeEfaktura::ORG]]));
+
+    expect([$none, $malformed, $wrong, $old, $ahead, $org, $noOrg, $live, $missing])->each->toBeInstanceOf(WebhookRejectedException::class)
+        ->and(array_column($this->events, 'reason'))->toBe(['no_secret', 'malformed', 'signature', 'stale', 'stale', 'organization', 'organization', 'environment', 'environment'])
+        ->and($this->events[0])->toHaveKeys(['route', 'provider', 'connection_public_id', 'reason', 'ip', 'at'])
+        ->and($this->events[0]['route'])->toBe('afina/webhooks/{publicId}')
+        ->and(json_encode($this->events))->not->toContain(($this->secret)());
+});
+
+it('takes a retry with its first signature within webhooks.max_age_hours, and the IP of a refusal from the request only', function () {
+    efakturaInstallWebhook($this->s);
+    $app = \Illuminate\Container\Container::getInstance();
+    $app->instance('request', \Illuminate\Http\Request::create('/afina/webhooks/x', 'POST', server: ['REMOTE_ADDR' => '203.0.113.7', 'HTTP_X_FORWARDED_FOR' => '198.51.100.1']));
+    $request = ($this->sign)(($this->body)());
+
+    efakturaTravel($this->fake, 60 * 3600);
+    $retry = $this->s['verifier']->verify($request, efakturaFresh($this->s, $this->connection));
+    efakturaCatch(fn () => $this->s['verifier']->verify(($this->sign)(($this->body)(), null, 'x'), efakturaFresh($this->s, $this->connection)));
+
+    expect($retry->eventId)->toBe('whd-x1')
+        ->and($this->events[0]['ip'])->toBe('203.0.113.7');
+});
+
+it('reads the signature header strictly and the mode as test only when it says so', function () {
+    $hex = str_repeat('a', 64);
+
+    expect(WebhookVerifier::parse("t=1,v1={$hex}"))->toBe(['1', [$hex]])
+        ->and(WebhookVerifier::parse("t=1,v0=zz,v1={$hex},v1=" . str_repeat('b', 64)))->toBe(['1', [$hex, str_repeat('b', 64)]])
+        ->and(WebhookVerifier::parse("t=1,t=2,v1={$hex}"))->toBeNull()
+        ->and(WebhookVerifier::parse("v1={$hex}"))->toBeNull()
+        ->and(WebhookVerifier::parse('t=1,v1=short'))->toBeNull()
+        ->and(WebhookVerifier::parse('t=1' . str_repeat(",v1={$hex}", 6)))->toBeNull()
+        ->and(WebhookVerifier::environment(['mode' => 'TEST']))->toBe('test')
+        ->and(WebhookVerifier::environment(['mode' => 'production']))->toBe('live')
+        ->and(WebhookVerifier::environment([], 'test'))->toBe('test')
+        ->and(WebhookVerifier::eventId(str_repeat('k', 300)))->toBe('k-' . hash('sha256', str_repeat('k', 300)))
+        ->and(WebhookVerifier::eventId(' '))->toBeNull();
+});
+
+it('serves the kernel webhook route the edge bypass already lists', function () {
+    expect(EdgeBypass::ROUTES)->toContain(WebhookVerifier::ROUTE_TEMPLATE)
+        ->and((new EdgeBypass('/'))()['paths'])->toContain('/afina/webhooks/*')
+        ->and((new EdgeBypass('/'))()['waf_skip'])->toBeTrue();
+});
+
+// ---- Statuses through webhooks ---------------------------------------------------------------------------------
+
+it('confirms SENT, then the delivery with its message id and evidence, then the report, all from signed webhooks', function () {
+    efakturaInstallWebhook($this->s);
+    [$invoiceId, $documentId] = ($this->send)();
+
+    $this->fake->tick();
+    $sent = efakturaPump($this->fake, $this->s);
+    efakturaWork($this->s);
+    $afterSent = ($this->document)($documentId);
+    efakturaTravel($this->fake, 60);
+    $this->fake->tick();
+    $delivered = efakturaPump($this->fake, $this->s);
+    efakturaWork($this->s);
+    $afterDelivery = ($this->document)($documentId);
+    ($this->settle)(3600);
+    $document = ($this->document)($documentId);
+    $row = $this->s['sent']->find($this->connection->id(), $invoiceId);
+    $evidence = array_values(array_filter($document->files, static fn (DocumentFile $f) => $f->role === DocumentFile::DELIVERY_EVIDENCE));
+
+    expect(array_map(static fn ($r) => $r->status, [...$sent, ...$delivered]))->each->toBeLessThan(300)
+        ->and($afterSent->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::ACCEPTED)
+        ->and($afterSent->original())->not->toBeNull()
+        ->and($afterDelivery->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED)
+        ->and($document->identifiers['peppol_message_id'] ?? null)->toBe(FakeWebhooks::messageId($invoiceId))
+        ->and($document->status(DocumentStatus::REPORTING))->toBe('reported')
+        ->and($evidence)->toHaveCount(2)
+        ->and($row->evidence)->toBe(SentDocuments::EVIDENCE_DELIVERED)
+        ->and($row->settled_at)->not->toBeNull()
+        ->and($row->next_poll_at)->toBeNull()
+        ->and($row->reporting)->toBe('reported')
+        ->and(DB::table(InboundFacts::TABLE)->whereNull('applied_at')->count())->toBe(0);
+});
+
+it('applies the facts by their own time, whatever order they arrive in, and a repeated delivery once', function () {
+    efakturaInstallWebhook($this->s);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    $connection = efakturaFresh($this->s, $this->connection);
+    $report = ($this->body)(['invoiceId' => $invoiceId], 'peppol.document.fs_report_rejected');
+    $report['timestamp'] = '2026-12-08T12:00:00.000Z';
+    $earlier = ($this->body)(['invoiceId' => $invoiceId], 'peppol.document.fs_report_submitted');
+    $earlier['timestamp'] = '2026-12-08T11:00:00.000Z';
+
+    $first = $this->s['intake']->handle($connection->publicId(), ($this->sign)($report, null, null, 'whd-r2'));
+    $second = $this->s['intake']->handle($connection->publicId(), ($this->sign)($earlier, null, null, 'whd-r1'));
+    $repeat = $this->s['intake']->handle($connection->publicId(), ($this->sign)($report, null, null, 'whd-r2'));
+    efakturaWork($this->s);
+    $document = ($this->document)($documentId);
+    $reviews = DB::table('efaktura_reviews')->where('code', ReviewRequired::REPORT_REJECTED)->get();
+
+    expect([$first->status, $second->status, $repeat->status])->each->toBeLessThan(300)
+        ->and($document->status(DocumentStatus::REPORTING))->toBe('rejected')
+        ->and($reviews)->toHaveCount(1)
+        ->and(DB::table(InboundFacts::TABLE)->where('kind', InboundFacts::REPORTING)->count())->toBe(2);
+});
+
+it('runs the invoice job once more when an event comes while it runs, so nothing is lost', function () {
+    efakturaInstallWebhook($this->s);
+    [$invoiceId, $documentId] = ($this->send)();
+    $this->fake->tick();
+    efakturaPump($this->fake, $this->s);
+    $connection = efakturaFresh($this->s, $this->connection);
+    $posted = false;
+    $reads = 0;
+    // The PDF is read after the job's transaction: an event then is applied only by the run the kernel adds.
+    $this->fake->route('GET', '/invoices/{id}/pdf', function () use (&$posted, &$reads, $connection, $invoiceId) {
+        $reads++;
+
+        if (!$posted) {
+            $posted = true;
+            $body = ($this->body)(['invoiceId' => $invoiceId], 'peppol.document.fs_report_accepted');
+            $this->s['intake']->handle($connection->publicId(), ($this->sign)($body, null, null, 'whd-during'));
+        }
+
+        return \Elcreator\aFinaEfaktura\Testing\FakeResponse::error(404, 'NOT_FOUND', 'Not yet.');
+    });
+
+    efakturaWork($this->s);
+
+    expect($posted)->toBeTrue()
+        ->and($reads)->toBeGreaterThanOrEqual(2)
+        ->and(($this->document)($documentId)->status(DocumentStatus::REPORTING))->toBe('reported')
+        ->and(DB::table(InboundFacts::TABLE)->whereNull('applied_at')->count())->toBe(0);
+});
+
+it('takes no delivery without the access point message id and makes up no time for a fact', function () {
+    efakturaInstallWebhook($this->s);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    $connection = efakturaFresh($this->s, $this->connection);
+    $noTime = ($this->body)(['invoiceId' => $invoiceId, 'messageId' => 'm-1'], 'peppol.document.delivered');
+    unset($noTime['timestamp']);
+
+    $this->s['intake']->handle($connection->publicId(), ($this->sign)(($this->body)(['invoiceId' => $invoiceId], 'peppol.document.delivered'), null, null, 'whd-d1'));
+    $this->s['intake']->handle($connection->publicId(), ($this->sign)($noTime, null, null, 'whd-d2'));
+    efakturaWork($this->s);
+
+    expect(($this->document)($documentId)->status(DocumentStatus::DELIVERY))->not->toBe(DocumentStatus::DELIVERED)
+        ->and(DB::table(InboundFacts::TABLE)->where('kind', InboundFacts::DELIVERED)->count())->toBe(0);
+});
+
+it('raises DOCUMENT_CHANGED_AFTER_ISSUE for a delivery under another message id than the one kept', function () {
+    efakturaInstallWebhook($this->s);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    ($this->settle)(60);
+    $other = ($this->body)(['invoiceId' => $invoiceId, 'messageId' => 'as4-other@ap.example.test'], 'peppol.document.delivered');
+    $other['timestamp'] = '2026-12-08T10:05:00.000Z';
+
+    $this->s['intake']->handle(efakturaFresh($this->s, $this->connection)->publicId(), ($this->sign)($other, null, null, 'whd-other'));
+    efakturaWork($this->s);
+
+    expect(($this->document)($documentId)->identifiers['peppol_message_id'])->toBe(FakeWebhooks::messageId($invoiceId))
+        ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE)->count())->toBe(1);
+});
+
+it('marks the delivery failed with a review on peppol.document.failed, and a buyer outside Peppol as not registered', function () {
+    efakturaInstallWebhook($this->s);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    $failed = ($this->body)(['invoiceId' => $invoiceId, 'error' => ['code' => 'DELIVERY_FAILED', 'message' => 'AS4 timeout']], 'peppol.document.failed');
+    $failed['timestamp'] = '2026-12-08T10:10:00.000Z';
+
+    $this->s['intake']->handle(efakturaFresh($this->s, $this->connection)->publicId(), ($this->sign)($failed, null, null, 'whd-f1'));
+    efakturaWork($this->s);
+    $document = ($this->document)($documentId);
+
+    expect($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::FAILED)
+        ->and($document->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::ACCEPTED)
+        ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::PEPPOL_DELIVERY_FAILED)->value('details'))->toContain('DELIVERY_FAILED');
+});
+
+it('acknowledges events of invoices the package did not issue, and unknown events, without a job', function () {
+    efakturaInstallWebhook($this->s);
+    $connection = efakturaFresh($this->s, $this->connection);
+
+    $foreign = $this->s['intake']->handle($connection->publicId(), ($this->sign)(($this->body)(['invoiceId' => 'not-ours-1']), null, null, 'whd-n1'));
+    $other = $this->s['intake']->handle($connection->publicId(), ($this->sign)(($this->body)([], 'organization.updated'), null, null, 'whd-n2'));
+    $broken = $this->s['intake']->handle($connection->publicId(), ($this->sign)(['data' => ['orgId' => FakeEfaktura::ORG, 'mode' => 'test']], null, null, 'whd-n3'));
+
+    expect([$foreign->status, $other->status, $broken->status])->each->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->where('state', 'quarantined')->count())->toBe(1)
+        ->and(($this->jobs)())->toHaveCount(0);
+});
+
+// ---- Participant -----------------------------------------------------------------------------------------------
+
+it('flags the participant from participant.failed after the dead and beef tokens, checks the connection, and clears on activation', function () {
+    efakturaInstallWebhook($this->s);
+    $enroll = fn (string $token) => efakturaFake($this->fake, 'POST', 'peppol/enroll', ['verificationTokenHex' => $token]);
+
+    $enroll(FakeEfaktura::ENROLL_INVALID);
+    efakturaPump($this->fake, $this->s);
+    efakturaWork($this->s);
+    $failed = $this->s['flags']->at($this->connection->id(), ConnectionFlags::PARTICIPANT_FAILED);
+    $enroll(FakeEfaktura::ENROLL_HELD_ELSEWHERE);
+    efakturaTravel($this->fake, 1);
+    efakturaPump($this->fake, $this->s);
+    efakturaWork($this->s);
+    $held = [$this->s['flags']->at($this->connection->id(), ConnectionFlags::PARTICIPANT_FAILED), $this->s['flags']->at($this->connection->id(), ConnectionFlags::PARTICIPANT_SEND_ONLY)];
+    $enroll('00000000000000aa');
+    efakturaTravel($this->fake, 1);
+    efakturaPump($this->fake, $this->s);
+    efakturaWork($this->s);
+
+    expect($failed)->not->toBeNull()
+        ->and($held[0])->toBeNull()
+        ->and($held[1])->not->toBeNull()
+        ->and(count($this->s['checks']))->toBe(3)
+        ->and($this->s['flags']->at($this->connection->id(), ConnectionFlags::PARTICIPANT_SEND_ONLY))->toBeNull();
+});
+
+it('reports participant_failed in the connection check while the flag is set', function () {
+    $this->s['flags']->set($this->connection->id(), ConnectionFlags::PARTICIPANT_FAILED);
+
+    $saved = $this->s['manager']->test($this->connection->id());
+
+    expect($saved->check->status)->toBe('degraded')
+        ->and($saved->check->message)->toContain('participant_failed');
+});
+
+// ---- Fake ------------------------------------------------------------------------------------------------------
+
+it('sends nothing without an endpoint, and sandbox events only to endpoints marked test', function () {
+    [$invoiceId] = ($this->send)();
+    $this->fake->tick();
+    $none = $this->fake->deliveries();
+    $this->fake->addWebhook(FakeEfaktura::ORG, 'https://shop.example.test/hook', ['*']);
+    $this->fake->webhooks()->reported(FakeEfaktura::ORG, $invoiceId);
+    $unflagged = $this->fake->deliveries();
+    $this->fake->switch('webhook_test_flag_required', false);
+    $this->fake->state()->organizations[FakeEfaktura::ORG]['webhooks'][0]['secret'] = 'whsec_x';
+    $this->fake->webhooks()->reported(FakeEfaktura::ORG, $invoiceId, 'rejected');
+
+    expect($none)->toBe([])
+        ->and($unflagged)->toBe([])
+        ->and($this->fake->deliveries())->toHaveCount(1)
+        ->and(json_decode($this->fake->deliveries()[0]['body'], true)['event'])->toBe('peppol.document.fs_report_rejected')
+        ->and(json_decode($this->fake->deliveries()[0]['body'], true)['data'])->toMatchArray(['orgId' => FakeEfaktura::ORG, 'mode' => 'test', 'invoiceId' => $invoiceId]);
+});
+
+it('keeps the first signature of a redelivery unless webhook_resign_retries, and masks webhook secrets in its journal', function () {
+    efakturaInstallWebhook($this->s);
+    $this->fake->webhooks()->participant(FakeEfaktura::ORG, 'participant.activated');
+    $first = $this->fake->deliveries()[0];
+    efakturaTravel($this->fake, 600);
+
+    $kept = $this->fake->webhooks()->redeliver($first['id']);
+    $this->fake->switch('webhook_resign_retries');
+    $resigned = $this->fake->webhooks()->redeliver($first['id']);
+
+    expect($kept['headers'][FakeWebhooks::SIGNATURE])->toBe($first['headers'][FakeWebhooks::SIGNATURE])
+        ->and($resigned['headers'][FakeWebhooks::SIGNATURE])->not->toBe($first['headers'][FakeWebhooks::SIGNATURE])
+        ->and($resigned['attempts'])->toBe(3)
+        ->and($this->fake->knownSecrets())->toContain(($this->secret)());
+});
+
+it('installs and rotates from the console without printing a secret, and refuses an http site URL', function () {
+    $install = new \Elcreator\aFinaEfaktura\Console\WebhooksInstallCommand();
+    $install->setLaravel(\Illuminate\Container\Container::getInstance());
+    $rotate = new \Elcreator\aFinaEfaktura\Console\WebhooksRotateCommand();
+    $rotate->setLaravel(\Illuminate\Container\Container::getInstance());
+
+    [$refused, $http] = efakturaRun($install, ['connection' => $this->connection->id(), '--url' => 'http://shop.example.test'], $this->s['connections'], $this->s['webhooks']);
+    [$notYet] = efakturaRun($rotate, ['connection' => $this->connection->id()], $this->s['connections'], $this->s['webhooks']);
+    [$code, $out] = efakturaRun($install, ['connection' => $this->connection->id(), '--url' => 'https://shop.example.test'], $this->s['connections'], $this->s['webhooks']);
+    $first = ($this->secret)();
+    [$rotated, $rotateOut] = efakturaRun($rotate, ['connection' => $this->connection->id()], $this->s['connections'], $this->s['webhooks']);
+
+    expect([$refused, $notYet, $code, $rotated])->toBe([1, 1, 0, 0])
+        ->and($http)->toContain('https')
+        ->and($out)->toContain('Created efaktura.sk webhook')
+        ->and($out . $rotateOut)->not->toContain($first)
+        ->and($rotateOut)->not->toContain(($this->secret)())
+        ->and(($this->secret)())->not->toBe($first);
+});

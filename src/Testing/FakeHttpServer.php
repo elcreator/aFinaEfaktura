@@ -152,6 +152,20 @@ final class FakeHttpServer
                     return FakeResponse::json(200, ['ok' => true, 'participants' => $fake->state()->participants]);
                 case $method === 'GET' && $action === 'records':
                     return FakeResponse::json(200, ['records' => $fake->invoices((string) ($query['organization'] ?? FakeEfaktura::ORG))]);
+                case $method === 'GET' && $action === 'deliveries':
+                    return FakeResponse::json(200, ['deliveries' => $fake->deliveries()]);
+                case $method === 'POST' && $action === 'tick':
+                    $fake->tick((string) ($input['organization'] ?? FakeEfaktura::ORG));
+
+                    return FakeResponse::json(200, ['ok' => true]);
+                case $method === 'POST' && $action === 'deliver':
+                    $fake->webhooks()->delivered((string) ($input['organization'] ?? FakeEfaktura::ORG), (string) ($input['invoice'] ?? ''));
+
+                    return FakeResponse::json(200, ['ok' => true]);
+                case $method === 'POST' && $action === 'report':
+                    $fake->webhooks()->reported((string) ($input['organization'] ?? FakeEfaktura::ORG), (string) ($input['invoice'] ?? ''), (string) ($input['status'] ?? 'accepted'));
+
+                    return FakeResponse::json(200, ['ok' => true]);
             }
         } catch (\InvalidArgumentException $e) {
             return FakeResponse::json(400, ['ok' => false, 'error' => $e->getMessage()]);

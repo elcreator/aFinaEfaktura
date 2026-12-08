@@ -37,7 +37,8 @@ return [
         // Shown on efaktura.sk's consent screen; null: "aFinaEfaktura · <site name>".
         'client_name' => null,
         // Asked at Connect; openid and offline_access are always added. Changing them needs a new Connect.
-        'scopes' => ['invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download'],
+        // settings:update creates the webhook endpoint (efaktura:webhooks:install).
+        'scopes' => ['invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download', 'settings:update'],
     ],
 
     // First matching rule picks the connection of an order: ['match' => ['currency' => 'EUR', 'country' => ['SK']],
@@ -121,7 +122,18 @@ return [
 
     'refunds' => ['mode' => 'lines', 'line_name' => ['en' => 'Refund']],
 
-    'poll' => ['minutes' => 5],
+    // Sent invoices are read by the send's age (every `minutes` for 2 hours, then hourly, then daily up to 14 days).
+    // From `events_from` (local date) the Peppol event list backs up the report webhooks every `events_minutes`
+    // while a report is awaited, else daily.
+    'poll' => ['minutes' => 5, 'events_minutes' => 60, 'events_from' => '2027-01-01'],
+
+    // Inbound webhooks. A delivery signed more than `max_age_hours` ago or `future_seconds` ahead is refused; only
+    // with `trust_signed_at` does the kernel's shorter replay window apply to the signed time (efaktura.sk may not
+    // sign a retry again). `missing_mode`: the environment of an event without `data.mode`.
+    'webhooks' => ['max_age_hours' => 72, 'future_seconds' => 300, 'trust_signed_at' => false, 'missing_mode' => 'live'],
+
+    // Delivery evidence (A.16) is read after SENT and after the delivery ended, and kept with the document.
+    'evidence' => ['fetch' => true],
 
     // `auto` takes the monthly call limit from the plan; `defer` waits for the next month when it is used up.
     'quota' => ['monthly' => 'auto', 'on_exhausted' => 'defer'],
