@@ -187,7 +187,7 @@ it('never guesses between two equal captures of the same day whose answers were 
     $a = ($this->deliver)(['factId' => 'fact-a', 'amount' => 6050]);
 
     expect($early->kind)->toBe(DeliveryOutcome::RETRY)
-        ->and([$a->receipt['review'] ?? null, $b->receipt['review'] ?? null])->toBe(['IN_DOUBT_AMBIGUOUS', 'IN_DOUBT_AMBIGUOUS'])
+        ->and([($a->kind === DeliveryOutcome::PARKED ? $a->code : null), ($b->kind === DeliveryOutcome::PARKED ? $b->code : null)])->toBe(['IN_DOUBT_AMBIGUOUS', 'IN_DOUBT_AMBIGUOUS'])
         ->and(($this->payments)())->toHaveCount(2)
         ->and(($this->intents)())->toBe([['fact-a', 'pending', null], ['fact-b', 'pending', null]]);
 });
@@ -203,7 +203,7 @@ it('does not take an equal payment recorded after the send window for a write th
     ($this->paidByHand)('60.50', '2026-12-08');
     $outcome = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
 
-    expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+    expect(($outcome->kind === DeliveryOutcome::PARKED ? $outcome->code : null))->toBe('IN_DOUBT_AMBIGUOUS')
         ->and(($this->payments)())->toHaveCount(1)
         ->and(($this->intents)())->toBe([['fact-1', 'pending', null]]);
 });
@@ -241,7 +241,7 @@ it('adopts no equal payment inside the send window, and reviews once its own wri
     $after = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
 
     expect($inWindow->kind)->toBe(DeliveryOutcome::RETRY)
-        ->and($after->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+        ->and(($after->kind === DeliveryOutcome::PARKED ? $after->code : null))->toBe('IN_DOUBT_AMBIGUOUS')
         ->and(($this->payments)())->toHaveCount(2)
         ->and(($this->intents)())->toBe([['fact-1', 'pending', null]]);
 });
@@ -255,7 +255,7 @@ it('raises a review instead of adopting when an equal payment appeared next to t
     efakturaTravel($this->fake, 400);
     $outcome = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
 
-    expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+    expect(($outcome->kind === DeliveryOutcome::PARKED ? $outcome->code : null))->toBe('IN_DOUBT_AMBIGUOUS')
         ->and(($this->intents)())->toBe([['fact-1', 'pending', null]]);
 });
 
@@ -270,7 +270,7 @@ it('adopts nothing after a lost answer when the only equal payment has no create
     efakturaTravel($this->fake, 400);
     $outcome = ($this->deliver)(['factId' => 'fact-1']);
 
-    expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+    expect(($outcome->kind === DeliveryOutcome::PARKED ? $outcome->code : null))->toBe('IN_DOUBT_AMBIGUOUS')
         ->and(($this->intents)())->toBe([['fact-1', 'pending', null]]);
 });
 
@@ -281,7 +281,7 @@ it('raises IN_DOUBT_AMBIGUOUS on a paid invoice with two equal payments instead 
 
     $outcome = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
 
-    expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+    expect(($outcome->kind === DeliveryOutcome::PARKED ? $outcome->code : null))->toBe('IN_DOUBT_AMBIGUOUS')
         ->and(($this->intents)())->toBe([['fact-1', 'failed', null]]);
 });
 
@@ -293,7 +293,7 @@ it('adopts a matching payment on an invoice that is already paid, and raises ALR
     $refused = ($this->deliver)(['factId' => 'fact-2', 'amount' => 500]);
 
     expect($adopted->receipt)->toMatchArray(['payment_id' => $byHand, 'payment_adopted' => true])
-        ->and($refused->receipt['review'])->toBe('ALREADY_PAID')
+        ->and(($refused->kind === DeliveryOutcome::PARKED ? $refused->code : null))->toBe('ALREADY_PAID')
         ->and(($this->payments)())->toHaveCount(1)
         ->and(($this->intents)())->toBe([['fact-1', 'posted', $byHand], ['fact-2', 'failed', null]]);
 });

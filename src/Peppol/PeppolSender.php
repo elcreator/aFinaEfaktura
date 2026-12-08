@@ -95,7 +95,7 @@ final class PeppolSender
         $counted = false;
         $result = $this->runner->run(
             $request,
-            function () use ($connection, $invoice, $issueDate, $key, $subjectKey, &$refused, &$counted): array {
+            function () use ($connection, $order, $invoice, $issueDate, $key, $subjectKey, &$refused, &$counted): array {
                 if ($this->window->dayMissed($connection, $issueDate)) {
                     $refused = new SendDateRefused(SendDateRefused::SEND_DAY_MISSED, "Invoice {$invoice->label()} was issued on {$invoice->issueDate} and can be sent through Peppol only on its issue day (from 2027).");
 
@@ -113,7 +113,8 @@ final class PeppolSender
 
                     if (!$check->ready) {
                         $refused = new ReviewRequired(ReviewRequired::PEPPOL_PREFLIGHT_FAILED, "efaktura.sk's preflight says invoice {$invoice->label()} cannot be sent through Peppol yet ("
-                            . (implode(', ', $check->repair) ?: 'no reason given') . '); nothing was sent.', $subjectKey, ['invoice_id' => $invoice->id, 'codes' => $check->repair]);
+                            . (implode(', ', $check->repair) ?: 'no reason given') . '); nothing was sent.', $subjectKey, ['invoice_id' => $invoice->id, 'codes' => $check->repair], true,
+                            [InvoiceExporter::orderSubject($order)]);
 
                         throw new OperationNotSentException('PEPPOL_PREFLIGHT_FAILED');
                     }

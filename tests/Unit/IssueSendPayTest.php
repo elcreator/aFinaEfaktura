@@ -295,8 +295,8 @@ it('after the idempotency trust hours adopts the one invoice of the order, or ra
             ->and(($this->invoices)())->toHaveCount(1)
             ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
     } else {
-        expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
-            ->and($this->s['reviews']->find($outcome->receipt['review_id'])->details['invoice_ids'])->toHaveCount(2)
+        expect(($outcome->kind === DeliveryOutcome::PARKED ? $outcome->code : null))->toBe('IN_DOUBT_AMBIGUOUS')
+            ->and(json_decode((string) DB::table('efaktura_reviews')->where('code', 'IN_DOUBT_AMBIGUOUS')->value('details'), true)['invoice_ids'])->toHaveCount(2)
             ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
     }
 })->with([1, 2]);
@@ -389,8 +389,8 @@ it('raises PEPPOL_PREFLIGHT_FAILED with the repair codes and sends nothing while
 
     $outcome = ($this->deliver)();
 
-    expect($outcome->receipt['review'] ?? null)->toBe('PEPPOL_PREFLIGHT_FAILED')
-        ->and($this->s['reviews']->find($outcome->receipt['review_id'])->details['codes'])->toBe(['MISSING_BUYER_ADDRESS'])
+    expect(($outcome->kind === DeliveryOutcome::PARKED ? $outcome->code : null))->toBe('PEPPOL_PREFLIGHT_FAILED')
+        ->and(json_decode((string) DB::table('efaktura_reviews')->where('code', 'PEPPOL_PREFLIGHT_FAILED')->value('details'), true)['codes'])->toBe(['MISSING_BUYER_ADDRESS'])
         ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent');
 });
 
@@ -417,7 +417,7 @@ it('refuses to send an invoice issued on an earlier day from 2027 on and raises 
 
     $outcome = ($this->deliver)();
 
-    expect($outcome->receipt['review'] ?? null)->toBe('SEND_DAY_MISSED')
+    expect(($outcome->kind === DeliveryOutcome::PARKED ? $outcome->code : null))->toBe('SEND_DAY_MISSED')
         ->and(($this->invoices)()[0]['peppol_status'])->toBe('not_sent')
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
 });
@@ -726,7 +726,7 @@ it('raises IN_DOUBT_AMBIGUOUS for a payment in doubt when efaktura.sk does not l
     efakturaTravel($this->fake, 600);
     $outcome = ($this->deliver)();
 
-    expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+    expect(($outcome->kind === DeliveryOutcome::PARKED ? $outcome->code : null))->toBe('IN_DOUBT_AMBIGUOUS')
         ->and($this->fake->invoice(($this->invoices)()[0]['id'])['payments'])->toHaveCount(1);
 });
 
@@ -793,7 +793,7 @@ it('raises ALREADY_PAID when efaktura.sk refuses the payment and no payment of t
 
     $outcome = ($this->deliver)();
 
-    expect($outcome->receipt['review'] ?? null)->toBe('ALREADY_PAID')
+    expect(($outcome->kind === DeliveryOutcome::PARKED ? $outcome->code : null))->toBe('ALREADY_PAID')
         ->and($this->fake->invoice($id)['payments'])->toHaveCount(1)
         ->and(DB::table(PaymentIntents::TABLE)->value('status'))->not->toBe('posted');
 });
@@ -1048,6 +1048,42 @@ it('refuses to record or send an invoice without its legal dates even when hande
         ->and($send->errorCode)->toBe('INVOICE_DATE_UNKNOWN')
         ->and(DB::table('afina_documents')->count())->toBe(0)
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(0);
+});
+
+it('parks a payment on a failed Peppol preflight and sends once and posts the payment after the review is resolved', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::rateLimited(), 'POST', 'invoices/*/preflight');
+    $first = ($this->deliver)();
+    $id = ($this->invoices)()[0]['id'];
+    $this->fake->preflightRepair($id, ['BUYER_ADDRESS_MISSING']);
+
+    $held = ($this->deliver)();
+    $review = DB::table('efaktura_reviews')->where('code', 'PEPPOL_PREFLIGHT_FAILED')->first();
+    $this->fake->preflightRepair($id, []);
+    $this->s['reviews']->resolve((int) $review->id, 'operator-1', 'The buyer address is fixed in efaktura.sk.');
+    $woken = ($this->deliver)();
+    efakturaRunOriginalJob($this->s);
+    $paid = ($this->deliver)();
+    $invoice = $this->fake->invoice($id);
+
+    expect($first->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'PEPPOL_PREFLIGHT_FAILED'])
+        ->and(array_map(fn ($w) => $w->toArray(), $held->wakeOn))->toContain(['source' => EFAKTURA_TEST_SOURCE, 'entity_type' => 'order', 'entity_id' => '1001'])
+        ->and($woken->code)->toBe('AWAITING_SENT')
+        ->and($paid->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
+        ->and($invoice['payments'])->toHaveCount(1)
+        ->and($invoice['status'])->toBe('paid');
+});
+
+it('parks a delivery on any review raised while exporting, also one raised as informational', function () {
+    ($this->order)(['lines' => [efakturaLine(['unit' => 10000])], 'total' => 99999]);
+
+    $held = ($this->deliver)(['amount' => 99999]);
+
+    expect([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'TOTAL_MISMATCH'])
+        ->and(array_map(fn ($w) => $w->toArray(), $held->wakeOn))->toContain(['source' => EFAKTURA_TEST_SOURCE, 'entity_type' => 'order', 'entity_id' => '1001'])
+        ->and(($this->invoices)())->toBe([]);
 });
 
 it('recovers a lost on_status create of an order since cancelled before the status filters', function () {
@@ -1451,7 +1487,7 @@ it('raises ROUTE_PIN_CONFLICT instead of moving the pin when the order is pinned
 
     $outcome = ($this->deliver)(['factId' => 'fact-again']);
 
-    expect($outcome->receipt['review'] ?? null)->toBe('ROUTE_PIN_CONFLICT')
+    expect(($outcome->kind === DeliveryOutcome::PARKED ? $outcome->code : null))->toBe('ROUTE_PIN_CONFLICT')
         ->and(DB::table('afina_external_refs')->where('entity_type', 'order_route')->value('external_id'))->toBe('0192a4f0-7c1e-7d3a-9b1e-0000000000ee');
 });
 

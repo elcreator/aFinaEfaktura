@@ -87,15 +87,30 @@ final class InvoiceExporter
     }
 
     /**
+     * Every review raised here blocks the issue, the send or the payment of this delivery, so it parks the delivery:
+     * woken by the order and by the review's close (a review raised as informational elsewhere is parked here too).
+     *
+     * @param list<string> $orderState why an order whose create is recovered may no longer be invoiced (`cancelled`,
+     *        `deleted`): an invoice recovered for it is recorded and held, never sent
      * @return array<string, mixed> the delivery receipt: `skipped`, or the invoice, its K44 document, the send and the payment
      * @throws EfakturaException
      */
-    /**
-     * @param list<string> $orderState why an order whose create is recovered may no longer be invoiced (`cancelled`,
-     *        `deleted`): an invoice recovered for it is recorded and held, never sent
-     */
     public function export(Connection $connection, OrderSnapshot $order, EfakturaClient $client, string $trigger, ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null,
         array $orderState = []): array
+    {
+        try {
+            return $this->exportOrder($connection, $order, $client, $trigger, $capture, $triggerAt, $orderState);
+        } catch (ReviewRequired $e) {
+            throw $e->parks ? $e : self::parked($e, [self::orderSubject($order)]);
+        }
+    }
+
+    /**
+     * @param list<string> $orderState
+     * @return array<string, mixed>
+     */
+    private function exportOrder(Connection $connection, OrderSnapshot $order, EfakturaClient $client, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt,
+        array $orderState): array
     {
         $invoice = $this->references->invoice($connection, $order);
         $receipt = [];
