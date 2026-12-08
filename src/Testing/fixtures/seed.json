@@ -1,0 +1,72 @@
+{
+  "_comment": "Invented data for FakeEfaktura. No real company, person, key or organisation. Company ids are fictitious.",
+  "keys": {
+    "efk_pk_test_fake-key-0001": {
+      "environment": "test",
+      "organizations": ["7d0f3c1e-0000-4000-8000-000000000001", "7d0f3c1e-0000-4000-8000-000000000002"],
+      "per_minute": 100
+    },
+    "efk_pk_test_fake-key-read": {
+      "environment": "test",
+      "organizations": ["7d0f3c1e-0000-4000-8000-000000000001"],
+      "scopes": ["invoice:read", "invoice:download"],
+      "per_minute": 100
+    },
+    "efk_live_fake-key-0001": {
+      "environment": "live",
+      "organizations": ["7d0f3c1e-0000-4000-8000-000000000004"],
+      "per_minute": 40
+    }
+  },
+  "organizations": {
+    "7d0f3c1e-0000-4000-8000-000000000001": {
+      "environment": "test",
+      "organization": {
+        "name": "Demo Shop Example s.r.o.",
+        "ico": "99000100",
+        "dic": "2099000100",
+        "ic_dph": "SK2099000100",
+        "country": "SK"
+      },
+      "peppol_status": {"status": "enrolled", "participant_id": "9915:2099000100"},
+      "number_prefix": "FA"
+    },
+    "7d0f3c1e-0000-4000-8000-000000000002": {
+      "environment": "test",
+      "organization": {
+        "name": "Second Shop Example s.r.o.",
+        "ico": "99000200",
+        "dic": "2099000200",
+        "ic_dph": "SK2099000200",
+        "country": "SK"
+      },
+      "peppol_status": {"status": "not_enrolled"},
+      "number_prefix": "FB"
+    },
+    "7d0f3c1e-0000-4000-8000-000000000003": {
+      "environment": "test",
+      "organization": {
+        "name": "Foreign Example s.r.o.",
+        "ico": "99000300",
+        "dic": "2099000300",
+        "ic_dph": "SK2099000300",
+        "country": "SK"
+      },
+      "peppol_status": {"status": "enrolled", "participant_id": "9915:2099000300"},
+      "number_prefix": "FC"
+    },
+    "7d0f3c1e-0000-4000-8000-000000000004": {
+      "environment": "live",
+      "organization": {
+        "name": "Live Shop Example s.r.o.",
+        "ico": "99000400",
+        "dic": "2099000400",
+        "ic_dph": "SK2099000400",
+        "country": "SK"
+      },
+      "peppol_status": {"status": "enrolled", "participant_id": "0245:2099000400"},
+      "number_prefix": "FL"
+    }
+  },
+  "registry": ["99000500", "2099000500"]
+}

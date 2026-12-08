@@ -1,0 +1,116 @@
+# efaktura.sk API notes
+
+This page lists what the package and its fake (`src/Testing/FakeEfaktura.php`, `src/Testing/FakeApi.php`) assume
+about the efaktura.sk agent API, `https://api.efaktura.sk/v1/agent`. Sources were read on 2026-12-08:
+
+- the public developer docs, https://developers.efaktura.sk/sk/docs (invoices, organisations, Peppol, webhooks,
+  errors, limits);
+- the sandbox terms, https://developers.efaktura.sk/en/sandbox-terms (version 2026-11-16-v4);
+- the partner portal and the docs the owner provided (enroll, `organizations/{id}`, OAuth, webhooks);
+- read-only calls against the sandbox with a partner sandbox key.
+
+Each fact is marked one of two ways:
+
+- **V** (verified): read on one of those pages, or seen in the sandbox.
+- **U** (unverified): assumed, conflicting, or impossible to check without an organisation.
+
+Every U behaviour the fake models is either a named switch or listed below, so it can be corrected in one place. Re-check
+this page against a sandbox organisation before a release.
+
+## Verified in the sandbox (read-only, 2026-12-08)
+
+| Fact | Status |
+|---|---|
+| `GET /v1/agent/organizations` needs only `X-API-Key` and answers `{"data": [...]}`. A partner sandbox key with no organisations gets `{"data": []}` | V |
+| `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix seconds) are sent on 200 and 403, not on 401. `X-RateLimit-Limit` is 100 for a partner key | V |
+| `X-Request-Id` is sent on every answer. Error bodies carry the same id as `error.request_id` | V |
+| A missing key gives 401 `{"error": {"code": "UNAUTHORIZED", "message": "Chýba hlavička X-API-Key.", "request_id": ...}}`. A wrong key gives 401 `UNAUTHORIZED` with a text pointing to the developer portal | V |
+| An organisation endpoint without `X-Organization-Id` gives 403 `FORBIDDEN` "X-Organization-Id header is required for this endpoint" | V |
+| Error texts mix Slovak and English | V |
+| Everything that needs an organisation: list filters, `limit`/`offset` paging, `X-Efaktura-Ubl-Source`, recipient lookup, `organizations/{id}`, enroll, create and send | U (the sandbox key has no organisation, and creating one was not allowed for this check) |
+
+The client was also run against the sandbox through the opt-in suite (see "Live tests" below): it lists the
+organisations and classifies the refused key as `ACCESS_REFUSED` with the request id.
+
+## Switches of the fake
+
+Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"name": value}`.
+
+| Switch | Default | Unverified fact | Effect |
+|---|---|---|---|
+| `idempotency_ttl_hours` | 24 | How long efaktura.sk keeps an `Idempotency-Key` (the docs give no time) | The same key and body replay the stored answer for that many hours. A different body gets 409 `CONFLICT`. `null` keeps the key forever |
+| `list_filter_order_number` | off | Whether `GET /invoices?order_number=` filters | Off: the parameter is ignored and the full list comes back. On: the list is filtered |
+| `data_envelope` | on | Whether single invoice answers and lists are wrapped in `{"data": ...}` (the organisation list is, V) | Off: the fake answers bare objects and arrays. The client unwraps either way |
+
+## Assumptions without a switch
+
+| Topic | What the fake does | Why it is an assumption |
+|---|---|---|
+| Paging | `limit` (default 100, at most 1000) and `offset`. Lists carry `total`, `limit` and `offset`. The client stops at a short page or at `meta.has_more === false` | Paging is not documented for every list. Never seen in the sandbox |
+| Foreign organisation | 403 `FORBIDDEN` "The API key has no access to this organization." | Only the status is assumed. The wording is invented |
+| Monthly limit | 429 `API_LIMIT_EXCEEDED` past the organisation's monthly calls. The count restarts in a new Bratislava month. The client defers to the 1st at 00:05 Bratislava time | The code is documented. The month boundary and its time zone are not |
+| Per-key window | A fixed 60-second window per key, then 429 `RATE_LIMITED` with `Retry-After` and the `X-RateLimit-*` headers | Whether the window is fixed or sliding is not documented |
+| `POST /invoices` 30 a minute, `GET …/pdf` 10 a minute | Counted per organisation, with 429 `RATE_LIMITED` and `Retry-After` | The limits are documented. Whether they count per organisation or per key is not |
+| Register check in the sandbox | Company ids absent from the fake's registry, without `made_up_details: true`, get 409 `IDENTITY_MISMATCH` | The behaviour is documented. The body is assumed |
+| 402 credit | Flat body `{"error": "…", "code": "INSUFFICIENT_CREDIT"}` | Peppol send errors use the flat shape (V for the send-day codes). Credit is assumed to be the same |
+| Peppol state errors | Mapped from text: "Peppol účet nie je aktívny" → `PEPPOL_INACTIVE`, "… v inej Peppol sieti …" → `PEPPOL_NETWORK_MISMATCH`, both permanent with a remedy | The texts are documented. The status and code are not (spec question V-8) |
+| Scope missing | 403 "API key does not have scope: X" → `SCOPE_MISSING`. Any other 403 `FORBIDDEN` stays `FORBIDDEN` | Only this text is documented |
+| Numbers | `YYYYNNNN` per organisation and issue year, with the organisation's prefix | The format of the organisation's number series is not documented |
+| Totals | Line by line, rounded to 2 decimals (net prices, or gross with `prices_include_vat`) | Rounding is not documented |
+| UBL | One Peppol BIS 3 skeleton (`fixtures/ubl-invoice.xml`). `X-Efaktura-Ubl-Source` is `archive` after `SENT`, otherwise `preview` | The header is documented (V from the docs, U in the sandbox). The content is a stub |
+| Send-day rule | `FakeEfaktura::sendDayRefusal()`: from 2027-01-01 the issue date must be today in Bratislava (422 `INVOICE_ISSUE_DATE_NOT_SEND_DATE`). Until then, a live invoice older than 10 days is refused (422 `INVOICE_ISSUE_DATE_TOO_OLD`) | Documented. The send endpoint that applies it comes with EF05 |
+| Enroll | Sandbox tokens: `000000000000dead` → 400, `000000000000beef` → `send_only` with reception held by another provider (unless a `migrationCode` is sent), any other hex → `enrolled` as `9915:<DIČ>`. Live: any hex → `0245:<DIČ>` | From the owner's docs. Status codes and answer bodies are assumed |
+| Bearer tokens | A token names its organisation. An expired token gets 401 `invalid_token`. A revoked one gets 401 with `WWW-Authenticate: …error_description="connection_revoked"` | From the owner's OAuth docs. The OAuth endpoints themselves come with EF02 |
+
+## Not served yet
+
+Later cards add these:
+
+- OAuth connect (DCR, authorize, token, revoke), EF02;
+- recipient lookup, EF04;
+- `POST /peppol/send/{id}` and its states, EF05;
+- webhooks and their signatures, EF06;
+- `PATCH`, cancellation and credit notes, EF09 and later.
+
+The partner API (creating organisations) and SAPI-SK are outside the MVP.
+
+## Control endpoints of the HTTP mode
+
+These endpoints have no authentication and are not journaled. Use them locally and for demos only:
+
+- `GET /__fake/health`;
+- `GET` and `DELETE /__fake/journal`;
+- `POST /__fake/reset`;
+- `POST` and `DELETE /__fake/faults`, with `{kind, status, code, message, flat, retry_after, delay, method, path, times}`;
+- `POST /__fake/clock` with `{freeze, advance}`;
+- `POST /__fake/limits` with `{key, per_minute}` or `{organization, monthly}`;
+- `POST /__fake/switches`;
+- `POST /__fake/mark-sent` with `{invoice, organization}`;
+- `GET /__fake/records?organization=`.
+
+To start it:
+
+```
+EFAKTURA_FAKE_STATE=/tmp/fake-efaktura.json php -S 127.0.0.1:8099 src/Testing/fake-efaktura-router.php
+```
+
+Then set `http.base_url = http://127.0.0.1:8099` on a **test** connection. A live connection refuses a custom base URL
+unless `http.allow_custom_base_url` is set. For a local OAuth redirect, use a wildcard DNS name such as
+`shop.127.0.0.1.nip.io`.
+
+## Live tests
+
+`tests/Live` runs only on request, with your own sandbox key:
+
+```
+EFAKTURA_SANDBOX_KEY=<your efk_pk_test_ key> pest --testsuite live
+```
+
+It makes only read calls, never creates, enrolls or sends, and is skipped when the variable is unset or the sandbox is
+unreachable or failing. Follow the sandbox terms (CONTRIBUTING.md):
+
+- use your own key and never share it;
+- send no real data;
+- stay under 1,000 calls a day;
+- run no load tests;
+- use the fake, not the sandbox, for demos and videos.

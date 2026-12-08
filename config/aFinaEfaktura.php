@@ -1,0 +1,107 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/*
+ * aFinaEfaktura settings, merged under `cms.settings.aFinaEfaktura` (spec §21). A connection may override any key
+ * in its undeclared setting `overrides`. No secrets here: the API key, OAuth tokens and the webhook secret are
+ * credentials of the aFina connection.
+ */
+
+return [
+    'enabled' => true,
+
+    // Legal dates (issue, delivery, payment, months of the quota) are local dates in this zone.
+    'timezone' => 'Europe/Bratislava',
+
+    'http' => [
+        'timeout' => 30,
+        'connect_timeout' => 10,
+        // Requests kept back from efaktura.sk's per-minute window: at or below it the client waits for the reset
+        // (up to 10 s) or defers.
+        'reserve' => 3,
+        // Only for the fake server (src/Testing); a live connection refuses it unless allow_custom_base_url is true.
+        'base_url' => null,
+        'allow_custom_base_url' => false,
+        // The User-Agent is `<app_name>/<package version>`.
+        'app_name' => 'aFinaEfaktura',
+        // Pages one paginate() call reads at most (limit/offset lists).
+        'max_pages' => 100,
+    ],
+
+    // First matching rule picks the connection of an order (currency, language, domain, payer country).
+    'routing' => ['rules' => []],
+
+    // Shop status codes; `commerce_source` pins the order source when several are bound.
+    'orders' => ['cancelled_statuses' => [], 'commerce_source' => null],
+
+    'buyers' => [
+        'send_contact' => ['company' => true, 'person' => false],
+        // ISO-2 codes for shops that store only a country name.
+        'country_map' => [],
+        // Owner decision (Q5, 2026-12-08): never derive DIČ from IČ DPH by default. The VAT id is only compared
+        // with DIČ; a mismatch is a review.
+        'derive_dic_from_vat' => false,
+    ],
+
+    'items' => ['unit' => 'ks', 'send_ean' => false, 'discount_line_name' => ['en' => 'Discount']],
+
+    // Rates efaktura.sk accepts; never 0 % by default. Null price mode refuses (PRICE_MODE_UNKNOWN).
+    'tax' => ['allowed_rates' => ['0', '5', '19', '23'], 'prices_include_tax_default' => null],
+
+    'rounding' => ['tolerance_minor' => 1, 'tolerance_max_minor' => 5, 'line_name' => ['en' => 'Rounding']],
+
+    // A non-EUR order needs an exchange rate: `none` refuses (EXCHANGE_RATE_REQUIRED), `fixed` reads `fixed`.
+    'currency' => ['rate_source' => 'none', 'fixed' => []],
+
+    'shipping' => ['line_name' => []],
+
+    'invoice' => [
+        'trigger' => 'on_payment',
+        // Owner decision (Q4, 2026-12-08): issue only documents that must go through Peppol (B2B/B2G). B2C orders
+        // stay with the shop and get a `skipped: not_peppol` receipt; unclear cases go to review. eKasa is out of
+        // scope. `all` also issues the other invoices in efaktura.sk, without Peppol.
+        'scope' => 'peppol_only',
+        'delivery_date' => 'payment_date',
+        'supply_statuses' => [],
+        'due_days' => 14,
+        'note' => [],
+        'dry_run_first' => false,
+        // Owner decision (Q8, 2026-12-08): the payment is recorded in efaktura.sk only after a confirmed SENT,
+        // never via `already_paid` at create. No automatic cancel or reissue.
+        'mark_paid' => 'after_send',
+    ],
+
+    'peppol' => [
+        'supplier_sk_vat_payer' => null,
+        'excluded_scenarios' => [],
+        'block_on_unknown' => true,
+        // Owner decision (Q3, 2026-12-08): a buyer not on Peppol is put on hold with a notification, a deadline
+        // and a required operator action. Never a silent PDF, never a second invoice.
+        'on_not_registered' => 'hold',
+        'preflight' => true,
+        'lookup_retry_minutes' => 60,
+        'status_alert_hours' => 4,
+    ],
+
+    // After this local time no new Peppol invoice is created that day (issue date = send date from 2027).
+    'send' => ['cutoff_local' => '23:30'],
+
+    // The rules stay in the package; storage, warnings and events come from a shared kernel card. `report_days`
+    // is null on purpose: handing the invoice to a delivery provider fulfils the duty (§85o(9)), so
+    // `report_by = issue + 5 days` is not universal. Set it only on your adviser's instruction.
+    'deadlines' => ['issue_days' => 15, 'report_days' => null, 'alert_days_before' => 3],
+
+    'original' => ['max_wait_hours' => 24],
+
+    'refunds' => ['mode' => 'lines', 'line_name' => ['en' => 'Refund']],
+
+    'poll' => ['minutes' => 5],
+
+    // `auto` takes the monthly call limit from the plan; `defer` waits for the next month when it is used up.
+    'quota' => ['monthly' => 'auto', 'on_exhausted' => 'defer'],
+
+    'operations' => ['absent_margin_seconds' => 120, 'idempotency_trust_hours' => 24],
+
+    'mcp' => ['enabled' => true, 'server' => null],
+];

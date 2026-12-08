@@ -1,0 +1,793 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Testing;
+
+use Illuminate\Http\Client\Factory;
+use Illuminate\Http\Client\Request;
+
+/**
+ * A stateful fake of the efaktura.sk Agent API, for tests, the demo stand (`efaktura:demo --fake`, EF10) and videos.
+ * No request ever leaves the process (or the HTTP stub): there are no real efaktura.sk calls.
+ *
+ * - In-process: `install($http)` answers every request to api.efaktura.sk made through a Laravel HTTP client
+ *   factory; requests to other hosts fall through to the factory's other fakes.
+ * - HTTP: FakeHttpServer serves the same engine behind `php -S`, keeping its state in a file.
+ *
+ * The engine authenticates the API key (`X-API-Key`, with `X-Organization-Id` for an organisation's data) or an
+ * OAuth bearer token, checks the scope a route needs, counts the per-minute limit of the key (`X-RateLimit-*`
+ * headers, 429 with `Retry-After`), the per-organisation limits (30 invoice creates and 10 PDFs a minute) and the
+ * monthly calls of each organisation. Every request is journaled (method, path, query, body with secrets and email
+ * addresses masked, status, fake-clock time, the hash of an `Idempotency-Key`); faults can be injected per method and
+ * path. Routes are a table (see route()), so later cards add endpoints the same way.
+ *
+ * The engine depends on plain PHP only, so the HTTP stub runs without the CMS autoloader. Anything not verified in
+ * the spec's Appendix A is a named switch or listed in docs/efaktura-api-notes.md. Fixtures are invented
+ * (`example.test`, fictitious IČO and DIČ).
+ */
+final class FakeEfaktura
+{
+    public const HOST = 'api.efaktura.sk';
+    public const PREFIX = '/v1/agent';
+
+    /** Seeded credentials, obviously fake. Their shape never matches a real key. */
+    public const KEY_TEST = 'efk_pk_test_fake-key-0001';
+    public const KEY_TEST_READ_ONLY = 'efk_pk_test_fake-key-read';
+    public const KEY_LIVE = 'efk_live_fake-key-0001';
+    public const TOKEN = 'fake-oauth-access-0001';
+
+    /** Seeded organisations: the demo shop (Peppol enrolled), a second one of the same key, one the keys cannot use. */
+    public const ORG = '7d0f3c1e-0000-4000-8000-000000000001';
+    public const ORG_NEW = '7d0f3c1e-0000-4000-8000-000000000002';
+    public const ORG_FOREIGN = '7d0f3c1e-0000-4000-8000-000000000003';
+    public const ORG_LIVE = '7d0f3c1e-0000-4000-8000-000000000004';
+
+    /** Sandbox enrolment test tokens (owner-supplied docs, 2026-12-08). */
+    public const ENROLL_INVALID = '000000000000dead';
+    public const ENROLL_HELD_ELSEWHERE = '000000000000beef';
+
+    public const DOCUMENT_TYPES = ['invoice', 'proforma', 'self_invoice', 'final_invoice', 'credit_note', 'debit_note'];
+    public const VAT_RATES = ['0', '5', '19', '23'];
+
+    /** Per organisation and minute (A.24). */
+    public const INVOICE_CREATES_PER_MINUTE = 30;
+    public const PDFS_PER_MINUTE = 10;
+
+    public const TIME_ZONE = 'Europe/Bratislava';
+    public const MASK = '********';
+
+    /**
+     * Unverified behaviour (Appendix A, U), with the value the fake assumes until the sandbox gate (G4) checks it.
+     *
+     * - `idempotency_ttl_hours` (A.8): how long efaktura.sk keeps an `Idempotency-Key`; null keeps it forever.
+     * - `list_filter_order_number` (A.42): whether `GET invoices?order_number=` filters; off ignores the parameter.
+     * - `data_envelope` (A.38): whether invoice answers come inside `{"data": ...}`. The organisation list does
+     *   (sandbox, 2026-12-08); `organizations/{id}` never does (owner-supplied docs).
+     */
+    public const SWITCHES = [
+        'idempotency_ttl_hours' => 24,
+        'list_filter_order_number' => false,
+        'data_envelope' => true,
+    ];
+
+    /** Request keys the journal masks at any depth. */
+    private const SECRET_KEYS = ['api_key', 'x-api-key', 'authorization', 'token', 'access_token', 'refresh_token', 'client_secret', 'webhook_secret', 'secret', 'signature', 'x-webhook-signature', 'password', 'code_verifier', 'verificationtokenhex', 'migrationcode'];
+
+    private const EMAIL = '~[\w.+\-]+(?:@|%40)[\w\-]+(?:\.[\w\-]+)+~i';
+
+    private FakeState $state;
+
+    /** @var list<array{method: string, regex: string, handler: callable, organization: bool, scope: ?string}> */
+    private array $routes = [];
+
+    /** HTTP mode: serve any host. */
+    private bool $anyHost = false;
+
+    public function __construct(?FakeState $state = null)
+    {
+        $this->state = $state ?? self::seededState();
+        (new FakeApi($this))->register();
+    }
+
+    public static function seeded(): self
+    {
+        return new self();
+    }
+
+    public static function fromArray(array $data): self
+    {
+        return new self(FakeState::fromArray($data));
+    }
+
+    public function toArray(): array
+    {
+        return $this->state->toArray();
+    }
+
+    /** Forgets everything (documents, journal, faults) and starts from `$state`. */
+    public function resetTo(FakeState $state): self
+    {
+        $this->state = $state;
+
+        return $this;
+    }
+
+    /** @internal for the engine's own handlers */
+    public function state(): FakeState
+    {
+        return $this->state;
+    }
+
+    /** HTTP mode: answer whatever host the request names. */
+    public function serveAnyHost(): self
+    {
+        $this->anyHost = true;
+
+        return $this;
+    }
+
+    /**
+     * Adds an endpoint. `$pattern` is a path below /v1/agent with `{id}` placeholders, e.g. `/invoices/{id}/pdf`.
+     * `$organization` routes act for an organisation: an API key must send `X-Organization-Id` for one it may use; a
+     * token acts for its `org_id` unless the header names another consented one. `$scope` is checked first.
+     *
+     * @param callable(FakeRequest): FakeResponse $handler
+     */
+    public function route(string $method, string $pattern, callable $handler, bool $organization = true, ?string $scope = null): self
+    {
+        $regex = strtr(preg_quote($pattern, '~'), ['\{id\}' => '(?P<id>[A-Za-z0-9-]{1,64})']);
+        $this->routes[] = ['method' => strtoupper($method), 'regex' => '~^' . $regex . '$~', 'handler' => $handler, 'organization' => $organization, 'scope' => $scope];
+
+        return $this;
+    }
+
+    // ---- In-process adapter ---------------------------------------------------------------------------------
+
+    /** Answers api.efaktura.sk on `$http`; other hosts fall through to its other fakes. */
+    public function install(Factory $http): Factory
+    {
+        return $http->fake(function (Request $request) {
+            if (!$this->recognises($request->url())) {
+                return null;
+            }
+
+            $headers = [];
+
+            foreach ($request->headers() as $name => $values) {
+                $headers[$name] = implode(', ', (array) $values);
+            }
+
+            $response = $this->handle($request->method(), $request->url(), $headers, $request->body());
+
+            if ($response->timeout !== null) {
+                return Factory::failedConnection($response->timeout->kind === Fault::TIMEOUT
+                    ? 'cURL error 28: Connection timed out after 10001 milliseconds (FakeEfaktura timeout)'
+                    : 'cURL error 28: Operation timed out after 30001 milliseconds with 0 bytes received (FakeEfaktura timeout_after_write)');
+            }
+
+            return Factory::response($response->body, $response->status, $response->headers);
+        });
+    }
+
+    public function recognises(string $url): bool
+    {
+        return $this->anyHost || strtolower((string) parse_url($url, PHP_URL_HOST)) === self::HOST;
+    }
+
+    // ---- Engine ---------------------------------------------------------------------------------------------
+
+    /** @param array<string, string|list<string>> $headers */
+    public function handle(string $method, string $url, array $headers = [], string $body = ''): FakeResponse
+    {
+        $method = strtoupper($method);
+        $parts = parse_url($url) ?: [];
+        $fullPath = '/' . ltrim(rawurldecode((string) ($parts['path'] ?? '/')), '/');
+        parse_str((string) ($parts['query'] ?? ''), $query);
+        $headers = self::normalizeHeaders($headers);
+        $params = self::parseBody($body);
+        $fault = null;
+        $requestId = $this->nextRequestId();
+
+        if (!str_starts_with($fullPath, self::PREFIX . '/')) {
+            $response = FakeResponse::error(404, 'NOT_FOUND', 'FakeEfaktura serves only /v1/agent.');
+        } else {
+            $fault = $this->takeFault($method, $fullPath);
+            $request = new FakeRequest($method, substr($fullPath, strlen(self::PREFIX)), $query, $params, $headers);
+            $response = $fault !== null && !$fault->appliesRequest()
+                ? $this->faultResponse($fault)
+                : $this->dispatch($request, $fault);
+
+            if ($fault !== null && $fault->isTimeout()) {
+                $response = $response->withTimeout($fault);
+            }
+        }
+
+        $response = $this->stamp($response, $requestId);
+        $idempotencyKey = $headers['idempotency-key'] ?? null;
+
+        $this->state->journal[] = (new FakeCall(
+            $method,
+            $fullPath,
+            $this->journalSafe(array_map(static fn ($v) => is_array($v) ? (string) json_encode($v) : (string) $v, $query)),
+            is_array($params) ? $this->journalSafe($params) : self::MASK,
+            $response->status,
+            $this->now()->format('Y-m-d\TH:i:s.vP'),
+            isset($headers['x-api-key']) ? 'api_key' : (str_starts_with(strtolower($headers['authorization'] ?? ''), 'bearer ') ? 'bearer' : null),
+            isset($headers['x-organization-id']) ? substr($headers['x-organization-id'], 0, 64) : null,
+            $idempotencyKey !== null ? substr(hash('sha256', $idempotencyKey), 0, 8) : null,
+            $fault?->kind,
+        ))->toArray();
+
+        return $response;
+    }
+
+    private function dispatch(FakeRequest $request, ?Fault $fault): FakeResponse
+    {
+        $principal = null;
+
+        try {
+            $principal = $this->authenticate($request);
+            $limited = $this->countKey($principal);
+
+            if ($limited !== null) {
+                return $limited;
+            }
+
+            return $this->routeTo($request, $principal, $fault)->withHeaders($this->rateHeaders($principal));
+        } catch (FakeRejection $e) {
+            return $principal === null ? $e->response : $e->response->withHeaders($this->rateHeaders($principal));
+        }
+    }
+
+    private function routeTo(FakeRequest $request, array $principal, ?Fault $fault): FakeResponse
+    {
+        $pathKnown = false;
+
+        foreach ($this->routes as $route) {
+            if (preg_match($route['regex'], $request->path, $m) !== 1) {
+                continue;
+            }
+
+            $pathKnown = true;
+
+            if ($route['method'] !== $request->method) {
+                continue;
+            }
+
+            if ($route['scope'] !== null && !in_array($route['scope'], $principal['scopes'], true)) {
+                throw new FakeRejection(FakeResponse::error(403, 'FORBIDDEN', ($principal['kind'] === 'bearer' ? 'Token' : 'API key') . ' does not have scope: ' . $route['scope']));
+            }
+
+            $organization = $route['organization'] ? $this->organizationFor($request, $principal) : null;
+
+            if ($organization !== null) {
+                $this->countMonthly($organization);
+            }
+
+            $params = array_filter($m, 'is_string', ARRAY_FILTER_USE_KEY);
+            $response = ($route['handler'])($request->with($params, $principal, $organization));
+
+            return $fault?->kind === Fault::PREVIEW_UBL && isset($response->headers['X-Efaktura-Ubl-Source'])
+                ? $response->withHeaders(['X-Efaktura-Ubl-Source' => 'preview'])
+                : $response;
+        }
+
+        return $pathKnown
+            ? FakeResponse::error(405, 'METHOD_NOT_ALLOWED', 'FakeEfaktura does not serve this method here.')
+            : FakeResponse::error(404, 'NOT_FOUND', 'FakeEfaktura does not serve this path.');
+    }
+
+    /**
+     * The caller: an API key (texts of the 401 answers as the sandbox gave them on 2026-12-08) or a bearer token
+     * (WWW-Authenticate as the owner-supplied OAuth docs describe).
+     *
+     * @return array{kind: string, id: string, environment: string, organizations: list<string>, scopes: list<string>, per_minute: int}
+     */
+    private function authenticate(FakeRequest $request): array
+    {
+        $key = $request->headers['x-api-key'] ?? null;
+        $bearer = preg_match('~^Bearer\s+(\S+)$~i', $request->headers['authorization'] ?? '', $m) === 1 ? $m[1] : null;
+
+        if ($key === null && $bearer !== null) {
+            $row = $this->state->tokens[$bearer] ?? null;
+            $challenge = 'Bearer error="invalid_token"';
+
+            if ($row !== null && ($row['revoked'] ?? false)) {
+                throw new FakeRejection(FakeResponse::error(401, 'UNAUTHORIZED', 'connection_revoked')
+                    ->withHeaders(['WWW-Authenticate' => $challenge . ', error_description="connection_revoked"']));
+            }
+
+            if ($row === null || (int) $row['expires_at'] <= $this->now()->getTimestamp()) {
+                throw new FakeRejection(FakeResponse::error(401, 'UNAUTHORIZED', 'invalid_token')->withHeaders(['WWW-Authenticate' => $challenge]));
+            }
+
+            return ['kind' => 'bearer', 'id' => 'token:' . substr(hash('sha256', $bearer), 0, 16)] + $row;
+        }
+
+        if ($key === null || $key === '') {
+            throw new FakeRejection(FakeResponse::error(401, 'UNAUTHORIZED', 'Chýba hlavička X-API-Key.'));
+        }
+
+        $row = $this->state->keys[$key] ?? null;
+
+        if ($row === null) {
+            throw new FakeRejection(FakeResponse::error(401, 'UNAUTHORIZED', 'Neplatný API kľúč. Testovacie kľúče vydáva portál pre vývojárov.'));
+        }
+
+        return ['kind' => 'api_key', 'id' => 'key:' . substr(hash('sha256', $key), 0, 16)] + $row;
+    }
+
+    /** The organisation a request acts for, or a 403 as efaktura.sk answers it. */
+    private function organizationFor(FakeRequest $request, array $principal): string
+    {
+        $header = $request->headers['x-organization-id'] ?? null;
+
+        if ($principal['kind'] === 'bearer') {
+            $org = $header ?? ($principal['organizations'][0] ?? null);
+
+            if ($org === null || !in_array($org, $principal['organizations'], true)) {
+                throw new FakeRejection(FakeResponse::error(403, 'FORBIDDEN', 'Token je viazaný na inú organizáciu.'));
+            }
+
+            return $org;
+        }
+
+        if ($header === null || $header === '') {
+            throw new FakeRejection(FakeResponse::error(403, 'FORBIDDEN', 'X-Organization-Id header is required for this endpoint'));
+        }
+
+        if (!in_array($header, $principal['organizations'], true) || !isset($this->state->organizations[$header])) {
+            // The wording for a foreign organisation is not verified (docs/efaktura-api-notes.md).
+            throw new FakeRejection(FakeResponse::error(403, 'FORBIDDEN', 'The API key has no access to this organization.'));
+        }
+
+        return $header;
+    }
+
+    /** Counts one request in the key's minute window; answers 429 `RATE_LIMITED` when it is spent. */
+    private function countKey(array $principal): ?FakeResponse
+    {
+        if ($this->countWindow($principal['id'], (int) $principal['per_minute'])) {
+            return null;
+        }
+
+        return FakeResponse::error(429, 'RATE_LIMITED', 'Príliš veľa požiadaviek. Skúste to znova neskôr.')
+            ->withHeaders(['Retry-After' => (string) $this->windowRemaining($principal['id'])] + $this->rateHeaders($principal));
+    }
+
+    /**
+     * Counts one request in a minute window: true while within `$limit`.
+     *
+     * @internal also used by FakeApi for the per-organisation limits
+     */
+    public function countWindow(string $name, int $limit): bool
+    {
+        $now = $this->now()->getTimestamp();
+        $window = &$this->state->windows[$name];
+
+        if ($window === null || $now - (int) $window['started'] >= 60) {
+            $window = ['started' => $now, 'count' => 0];
+        }
+
+        $window['count']++;
+
+        return $window['count'] <= $limit;
+    }
+
+    /** @internal seconds until a window resets */
+    public function windowRemaining(string $name): int
+    {
+        $window = $this->state->windows[$name] ?? null;
+
+        return $window === null ? 0 : max(1, (int) $window['started'] + 60 - $this->now()->getTimestamp());
+    }
+
+    /** @internal a 429 for a per-organisation window */
+    public function windowExceeded(string $name, string $what): FakeResponse
+    {
+        return FakeResponse::error(429, 'RATE_LIMITED', "Limit {$what} za minútu bol prekročený.")->withHeaders(['Retry-After' => (string) $this->windowRemaining($name)]);
+    }
+
+    /** @return array<string, string> */
+    private function rateHeaders(array $principal): array
+    {
+        $window = $this->state->windows[$principal['id']] ?? ['started' => $this->now()->getTimestamp(), 'count' => 0];
+
+        return [
+            'X-RateLimit-Limit' => (string) $principal['per_minute'],
+            'X-RateLimit-Remaining' => (string) max(0, (int) $principal['per_minute'] - (int) $window['count']),
+            'X-RateLimit-Reset' => (string) ((int) $window['started'] + 60),
+        ];
+    }
+
+    /** The organisation's monthly call counter (A.24), restarted in a new Bratislava month; 429 past its limit. */
+    private function countMonthly(string $org): void
+    {
+        $record = &$this->state->organizations[$org];
+        $month = $this->now()->setTimezone(new \DateTimeZone(self::TIME_ZONE))->format('Y-m');
+
+        if (($record['calls_month'] ?? null) !== $month) {
+            $record['calls_month'] = $month;
+            $record['calls'] = 0;
+        }
+
+        $record['calls']++;
+
+        if (($record['monthly_limit'] ?? null) !== null && $record['calls'] > (int) $record['monthly_limit']) {
+            throw new FakeRejection(FakeResponse::error(429, 'API_LIMIT_EXCEEDED', 'Mesačný limit API volaní bol prekročený.'));
+        }
+    }
+
+    private function faultResponse(Fault $fault): FakeResponse
+    {
+        return match ($fault->kind) {
+            Fault::RATE_LIMITED => FakeResponse::error(429, 'RATE_LIMITED', $fault->message)->withHeaders(['Retry-After' => (string) $fault->retryAfter]),
+            Fault::API_LIMIT_EXCEEDED, Fault::SERVER_ERROR => FakeResponse::error($fault->status, $fault->code, $fault->message),
+            Fault::ERROR => $fault->flat ? FakeResponse::flat($fault->status, $fault->code, $fault->message) : FakeResponse::error($fault->status, $fault->code, $fault->message),
+            default => new FakeResponse(0, '', [], $fault),
+        };
+    }
+
+    /** Adds `X-Request-Id`, and the same id as `error.request_id` in a nested error body (sandbox, 2026-12-08). */
+    private function stamp(FakeResponse $response, string $requestId): FakeResponse
+    {
+        if ($response->status === 0) {
+            return $response;
+        }
+
+        $data = $response->status >= 400 ? $response->data() : [];
+
+        if (is_array($data['error'] ?? null)) {
+            $data['error']['request_id'] = $requestId;
+            $response = $response->withBody((string) json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION));
+        }
+
+        return $response->withHeaders(['X-Request-Id' => $requestId]);
+    }
+
+    private function nextRequestId(): string
+    {
+        return sprintf('00000000-0000-4000-a000-%012d', ++$this->state->sequence);
+    }
+
+    // ---- Faults ---------------------------------------------------------------------------------------------
+
+    /**
+     * Answers the next `$times` matching requests with `$fault`. `$path` is a glob over the request path: `*` is
+     * one segment, `**` anything. A pattern without a leading slash is relative to `/v1/agent/`, e.g. `invoices` or
+     * `invoices/*\/pdf`.
+     */
+    public function inject(Fault $fault, string $method = '*', string $path = '**', int $times = 1): self
+    {
+        $this->state->faults[] = ['fault' => $fault->toArray(), 'method' => strtoupper($method), 'path' => $path, 'remaining' => max(1, $times)];
+
+        return $this;
+    }
+
+    public function clearFaults(): self
+    {
+        $this->state->faults = [];
+
+        return $this;
+    }
+
+    private function takeFault(string $method, string $path): ?Fault
+    {
+        foreach ($this->state->faults as $i => $entry) {
+            if (($entry['method'] === '*' || $entry['method'] === $method) && self::pathMatches($entry['path'], $path)) {
+                if (--$this->state->faults[$i]['remaining'] <= 0) {
+                    array_splice($this->state->faults, $i, 1);
+                }
+
+                return Fault::fromArray($entry['fault']);
+            }
+        }
+
+        return null;
+    }
+
+    public static function pathMatches(string $pattern, string $path): bool
+    {
+        if (!str_starts_with($pattern, '/')) {
+            $pattern = self::PREFIX . '/' . $pattern;
+        }
+
+        $regex = strtr(preg_quote($pattern, '~'), ['\*\*' => '.*', '\*' => '[^/]*']);
+
+        return preg_match('~^' . $regex . '$~', $path) === 1;
+    }
+
+    // ---- Switches and limits --------------------------------------------------------------------------------
+
+    public function switch(string $name, int|bool|null $value = true): self
+    {
+        if (!array_key_exists($name, self::SWITCHES)) {
+            throw new \InvalidArgumentException("Unknown switch {$name}.");
+        }
+
+        $this->state->switches[$name] = $value;
+
+        return $this;
+    }
+
+    public function switchValue(string $name): int|bool|null
+    {
+        return array_key_exists($name, $this->state->switches) ? $this->state->switches[$name] : (self::SWITCHES[$name] ?? null);
+    }
+
+    /** Sets a key's per-minute limit (Pro 40, Ultra 80, Max 200, partner 100, A.24). */
+    public function keyLimit(string $key, int $perMinute): self
+    {
+        if (!isset($this->state->keys[$key]) || $perMinute < 1) {
+            throw new \InvalidArgumentException('Unknown key or a limit below 1.');
+        }
+
+        $this->state->keys[$key]['per_minute'] = $perMinute;
+
+        return $this;
+    }
+
+    /** Sets an organisation's monthly call limit; null removes it. */
+    public function monthlyLimit(string $org, ?int $limit): self
+    {
+        $this->organization($org);
+        $this->state->organizations[$org]['monthly_limit'] = $limit;
+
+        return $this;
+    }
+
+    /** Calls the organisation made this month. */
+    public function callsThisMonth(string $org = self::ORG): int
+    {
+        return (int) ($this->state->organizations[$org]['calls'] ?? 0);
+    }
+
+    /** Adds or replaces an API key. */
+    public function addKey(string $key, string $environment, array $organizations, ?array $scopes = null, int $perMinute = 40): self
+    {
+        $this->state->keys[$key] = ['environment' => $environment, 'organizations' => array_values($organizations), 'scopes' => $scopes ?? FakeApi::ALL_SCOPES, 'per_minute' => $perMinute];
+
+        return $this;
+    }
+
+    /** Adds an OAuth access token (EF02 issues them through the fake's token endpoint); the first organisation is its `org_id`. */
+    public function addToken(string $token, array $organizations, string $environment = 'test', ?array $scopes = null, int $ttl = 3600): self
+    {
+        $this->state->tokens[$token] = ['environment' => $environment, 'organizations' => array_values($organizations), 'scopes' => $scopes ?? FakeApi::ALL_SCOPES,
+            'per_minute' => 40, 'expires_at' => $this->now()->getTimestamp() + $ttl, 'revoked' => false];
+
+        return $this;
+    }
+
+    /** The user revokes the connection in efaktura.sk (Settings → Integrations): its tokens answer `connection_revoked`. */
+    public function revokeToken(string $token): self
+    {
+        if (isset($this->state->tokens[$token])) {
+            $this->state->tokens[$token]['revoked'] = true;
+        }
+
+        return $this;
+    }
+
+    // ---- Journal --------------------------------------------------------------------------------------------
+
+    /** @return list<FakeCall> in order, optionally filtered by method and path glob */
+    public function calls(?string $method = null, ?string $path = null): array
+    {
+        $calls = array_map(static fn (array $row) => FakeCall::fromArray($row), $this->state->journal);
+
+        return array_values(array_filter($calls, static fn (FakeCall $call) => ($method === null || $call->method === strtoupper($method))
+            && ($path === null || self::pathMatches($path, $call->path))));
+    }
+
+    /** Writes efaktura.sk applied, including those whose answer was lost. */
+    public function writes(?string $path = null): array
+    {
+        return array_values(array_filter($this->calls(null, $path), static fn (FakeCall $call) => $call->isWrite() && $call->applied()));
+    }
+
+    public function clearJournal(): self
+    {
+        $this->state->journal = [];
+
+        return $this;
+    }
+
+    /**
+     * Secret keys masked at any depth, the fake's own keys and tokens masked wherever they appear, and email
+     * addresses masked.
+     *
+     * @param array<array-key, mixed> $values
+     */
+    private function journalSafe(array $values): array
+    {
+        foreach ($values as $key => $value) {
+            if (is_string($key) && in_array(strtolower($key), self::SECRET_KEYS, true)) {
+                $values[$key] = $value === '' || $value === null ? '' : self::MASK;
+            } elseif (is_array($value)) {
+                $values[$key] = $this->journalSafe($value);
+            } elseif (is_string($value) && $value !== '') {
+                $values[$key] = (string) preg_replace(self::EMAIL, self::MASK, str_replace($this->knownSecrets(), self::MASK, $value));
+            }
+        }
+
+        return $values;
+    }
+
+    /** @return list<string> */
+    private function knownSecrets(): array
+    {
+        return array_values(array_filter([...array_map('strval', array_keys($this->state->keys)), ...array_map('strval', array_keys($this->state->tokens))], static fn (string $s) => $s !== ''));
+    }
+
+    // ---- Clock ----------------------------------------------------------------------------------------------
+
+    public function now(): \DateTimeImmutable
+    {
+        $utc = new \DateTimeZone('UTC');
+
+        if ($this->state->frozenAt !== null) {
+            return (new \DateTimeImmutable($this->state->frozenAt))->setTimezone($utc);
+        }
+
+        return (new \DateTimeImmutable('now', $utc))->modify(sprintf('%+d seconds', $this->state->offset));
+    }
+
+    /** Today in Bratislava, the date efaktura.sk's issue and send rules use. */
+    public function today(): string
+    {
+        return $this->now()->setTimezone(new \DateTimeZone(self::TIME_ZONE))->format('Y-m-d');
+    }
+
+    public function freeze(\DateTimeInterface|string $at): self
+    {
+        $at = is_string($at) ? new \DateTimeImmutable($at, new \DateTimeZone('UTC')) : \DateTimeImmutable::createFromInterface($at);
+        $this->state->frozenAt = $at->format('Y-m-d\TH:i:s.uP');
+
+        return $this;
+    }
+
+    public function advance(int $seconds): self
+    {
+        if ($this->state->frozenAt !== null) {
+            $this->state->frozenAt = $this->now()->modify(sprintf('%+d seconds', $seconds))->format('Y-m-d\TH:i:s.uP');
+        } else {
+            $this->state->offset += $seconds;
+        }
+
+        return $this;
+    }
+
+    // ---- Records --------------------------------------------------------------------------------------------
+
+    /** @return array<string, mixed> the organisation's state; a FakeRejection (404) for an unknown id */
+    public function organization(string $org): array
+    {
+        return $this->state->organizations[$org] ?? throw new FakeRejection(FakeResponse::error(404, 'NOT_FOUND', 'Organizácia neexistuje.'));
+    }
+
+    /** @return list<array<string, mixed>> the organisation's invoices in creation order */
+    public function invoices(string $org = self::ORG): array
+    {
+        return array_values($this->state->organizations[$org]['invoices'] ?? []);
+    }
+
+    public function invoice(string $id, string $org = self::ORG): ?array
+    {
+        return $this->state->organizations[$org]['invoices'][$id] ?? null;
+    }
+
+    /** Marks an invoice as sent through Peppol (`SENT`, the AS4 receipt), until EF05 adds the send endpoint. */
+    public function markSent(string $id, string $org = self::ORG): self
+    {
+        if (!isset($this->state->organizations[$org]['invoices'][$id])) {
+            throw new \InvalidArgumentException('Unknown invoice.');
+        }
+
+        $this->state->organizations[$org]['invoices'][$id]['peppol_status'] = 'SENT';
+
+        return $this;
+    }
+
+    /** Adds `$count` invoices directly (for list and paging tests), numbered like created ones. */
+    public function seedInvoices(int $count, string $org = self::ORG, array $override = []): self
+    {
+        $api = new FakeApi($this);
+
+        for ($i = 0; $i < $count; $i++) {
+            $api->store($org, $override + FakeApi::sampleInvoice());
+        }
+
+        return $this;
+    }
+
+    /**
+     * The Peppol send-day rule (A.26), checked by the send endpoint EF05 adds: from 2027-01-01 the issue date must be
+     * today in Bratislava (422 `INVOICE_ISSUE_DATE_NOT_SEND_DATE`); until 2026-12-31 a live invoice older than 10
+     * days is refused (422 `INVOICE_ISSUE_DATE_TOO_OLD`). Both with the flat body.
+     */
+    public function sendDayRefusal(array $invoice, string $environment): ?FakeResponse
+    {
+        $today = $this->today();
+        $issued = (string) ($invoice['issue_date'] ?? '');
+
+        if ($today >= '2027-01-01') {
+            return $issued === $today ? null : FakeResponse::flat(422, 'INVOICE_ISSUE_DATE_NOT_SEND_DATE',
+                'Dátum vyhotovenia faktúry (BT-2) sa nezhoduje s dnešným dňom v Europe/Bratislava (od 1.1.2027). Vystavte doklad znova s dnešným dátumom.');
+        }
+
+        $oldest = (new \DateTimeImmutable($today))->modify('-10 days')->format('Y-m-d');
+
+        return $environment === 'live' && $issued < $oldest
+            ? FakeResponse::flat(422, 'INVOICE_ISSUE_DATE_TOO_OLD', 'Faktúra je staršia ako 10 dní (interný bezpečnostný limit, nie zákonná lehota).')
+            : null;
+    }
+
+    /** @internal */
+    public function nextSequence(): int
+    {
+        return ++$this->state->sequence;
+    }
+
+    // ---- Seed -----------------------------------------------------------------------------------------------
+
+    public static function fixturePath(string $relative): string
+    {
+        return __DIR__ . '/fixtures/' . ltrim($relative, '/');
+    }
+
+    public static function seededState(): FakeState
+    {
+        $seed = json_decode((string) file_get_contents(self::fixturePath('seed.json')), true, 512, JSON_THROW_ON_ERROR);
+        $state = new FakeState();
+        $state->switches = self::SWITCHES;
+        $state->registry = $seed['registry'];
+
+        foreach ($seed['keys'] as $key => $row) {
+            $state->keys[$key] = $row + ['scopes' => FakeApi::ALL_SCOPES];
+        }
+
+        foreach ($seed['organizations'] as $id => $row) {
+            $state->organizations[$id] = [
+                'organization' => ['id' => $id] + $row['organization'],
+                'environment' => $row['environment'],
+                'peppol_status' => $row['peppol_status'],
+                'number_prefix' => $row['number_prefix'],
+                'numbers' => [],
+                'invoices' => [],
+                'monthly_limit' => null,
+                'calls_month' => null,
+                'calls' => 0,
+            ];
+        }
+
+        return $state;
+    }
+
+    // ---- Parsing --------------------------------------------------------------------------------------------
+
+    /** @return array<string, string> */
+    private static function normalizeHeaders(array $headers): array
+    {
+        $normalized = [];
+
+        foreach ($headers as $name => $value) {
+            $normalized[strtolower((string) $name)] = is_array($value) ? implode(', ', $value) : (string) $value;
+        }
+
+        return $normalized;
+    }
+
+    /** JSON; anything else stays the raw string. */
+    private static function parseBody(string $body): array|string
+    {
+        if ($body === '') {
+            return [];
+        }
+
+        $data = json_decode($body, true);
+
+        return is_array($data) ? $data : $body;
+    }
+}

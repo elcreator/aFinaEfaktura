@@ -1,0 +1,426 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Testing;
+
+/**
+ * The endpoints of FakeEfaktura that EF01 and EF02 need (spec §28.1): organisations (list, one), Peppol enrolment
+ * with the sandbox test tokens, invoices (create with `dry_run` and `Idempotency-Key`, one, list) and their PDF and
+ * XML. Business rules: no drafts (a created invoice is `issued` and numbered from the organisation's series at
+ * once), `made_up_details` for invented buyer ids in the sandbox, the per-organisation limits.
+ *
+ * Shapes follow Appendix A; field names the documentation does not publish (organisation fields, invoice totals)
+ * are the fake's assumption, listed in docs/efaktura-api-notes.md. Later cards add Peppol send and status, the
+ * recipient lookup, webhooks, credit notes and status changes the same way.
+ */
+final class FakeApi
+{
+    public const ALL_SCOPES = ['invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download', 'settings:read', 'settings:update'];
+
+    public function __construct(private readonly FakeEfaktura $fake)
+    {
+    }
+
+    public function register(): void
+    {
+        $this->fake
+            ->route('GET', '/organizations', $this->organizations(...), false)
+            ->route('GET', '/organizations/{id}', $this->organization(...), false)
+            ->route('POST', '/peppol/enroll', $this->enroll(...))
+            ->route('POST', '/invoices', $this->createInvoice(...), true, 'invoice:create')
+            ->route('GET', '/invoices', $this->listInvoices(...), true, 'invoice:read')
+            ->route('GET', '/invoices/{id}', fn (FakeRequest $r) => $this->wrapped(200, $this->present($this->find($r))), true, 'invoice:read')
+            ->route('GET', '/invoices/{id}/pdf', $this->pdf(...), true, 'invoice:download')
+            ->route('GET', '/invoices/{id}/xml', $this->xml(...), true, 'invoice:download');
+    }
+
+    // ---- Organisations and Peppol ---------------------------------------------------------------------------
+
+    /** The organisations the caller may use, always in the `data` envelope (sandbox, 2026-12-08). */
+    private function organizations(FakeRequest $request): FakeResponse
+    {
+        $rows = [];
+
+        foreach ($request->principal['organizations'] as $id) {
+            if (isset($this->fake->state()->organizations[$id])) {
+                $rows[] = $this->fake->state()->organizations[$id]['organization'];
+            }
+        }
+
+        return FakeResponse::json(200, ['data' => $rows]);
+    }
+
+    /** One organisation with its `peppol_status`, as a plain object without an envelope (owner-supplied docs). */
+    private function organization(FakeRequest $request): FakeResponse
+    {
+        $id = $request->params['id'];
+
+        if (!in_array($id, $request->principal['organizations'], true)) {
+            return FakeResponse::error(403, 'FORBIDDEN', 'The API key has no access to this organization.');
+        }
+
+        $org = $this->fake->organization($id);
+
+        return FakeResponse::json(200, $org['organization'] + ['peppol_status' => $org['peppol_status']]);
+    }
+
+    /**
+     * `POST /v1/agent/peppol/enroll {verificationTokenHex, migrationCode?}` (owner-supplied docs, 2026-12-08). With a
+     * sandbox key: `000000000000dead` is refused, `000000000000beef` gives a send-only participant whose reception is
+     * held by another provider (unless a migration code moves it), any other hex enrols. Live: any hex enrols (it
+     * stands for the client's code from the Financial Administration portal). The `participant.failed` webhooks come
+     * with EF06.
+     */
+    private function enroll(FakeRequest $request): FakeResponse
+    {
+        $input = $request->input();
+        $token = $input['verificationTokenHex'] ?? null;
+
+        if (!is_string($token) || preg_match('~^[0-9a-fA-F]{2,128}$~', $token) !== 1) {
+            return FakeResponse::error(400, 'VALIDATION_ERROR', 'Verifikačný token nie je platný.', [['field' => 'verificationTokenHex', 'message' => 'Must be hex.']]);
+        }
+
+        $org = (string) $request->organization;
+        $state = &$this->fake->state()->organizations[$org];
+        $scheme = $request->environment() === 'live' ? '0245' : '9915';
+        $participant = $scheme . ':' . ($state['organization']['dic'] ?? '');
+        $token = strtolower($token);
+        $migration = is_string($input['migrationCode'] ?? null) && $input['migrationCode'] !== '';
+
+        if ($request->environment() === 'test' && $token === FakeEfaktura::ENROLL_INVALID) {
+            return FakeResponse::error(400, 'VALIDATION_ERROR', 'Verifikačný token nie je platný.');
+        }
+
+        if ($request->environment() === 'test' && $token === FakeEfaktura::ENROLL_HELD_ELSEWHERE && !$migration) {
+            $heldBy = ['ap_host' => 'ap.other-provider.example.test', 'cert_org' => 'Other Provider Example s.r.o.'];
+            $state['peppol_status'] = ['status' => 'send_only', 'participant_id' => $participant, 'held_by' => ['provider' => 'other'] + $heldBy];
+
+            return FakeResponse::json(201, ['status' => 'send_only', 'participant_id' => $participant, 'reception' => ['held_by' => $heldBy]]);
+        }
+
+        $state['peppol_status'] = ['status' => 'enrolled', 'participant_id' => $participant];
+
+        return FakeResponse::json(201, ['status' => 'enrolled', 'participant_id' => $participant]);
+    }
+
+    // ---- Invoices -------------------------------------------------------------------------------------------
+
+    /**
+     * `POST /v1/agent/invoices` (A.6–A.9): validated, numbered and stored as `issued` (`paid` with `already_paid`).
+     * `?dry_run=true` validates and answers the preview without a number or a record. `Idempotency-Key`: the same
+     * key and body answer the stored answer again, another body 409 `CONFLICT`, for `idempotency_ttl_hours`.
+     */
+    private function createInvoice(FakeRequest $request): FakeResponse
+    {
+        $org = (string) $request->organization;
+
+        if (!$this->fake->countWindow('org:' . $org . ':invoices', FakeEfaktura::INVOICE_CREATES_PER_MINUTE)) {
+            return $this->fake->windowExceeded('org:' . $org . ':invoices', 'vytvorení faktúr');
+        }
+
+        $input = $request->input();
+        $dryRun = in_array(strtolower((string) ($request->query['dry_run'] ?? '')), ['1', 'true'], true);
+        $key = $request->headers['idempotency-key'] ?? null;
+        $hash = hash('sha256', (string) json_encode(self::canonical($input)));
+
+        if (!$dryRun && $key !== null && ($replay = $this->replay($org, $key, $hash)) !== null) {
+            return $replay;
+        }
+
+        $refusal = $this->validate($input, $request->environment(), $org);
+
+        if ($refusal !== null) {
+            return $refusal;
+        }
+
+        if ($dryRun) {
+            return $this->wrapped(200, ['dry_run' => true] + $this->present($this->build($org, $input, null)));
+        }
+
+        $response = $this->wrapped(201, $this->present($this->store($org, $input)));
+
+        if ($key !== null) {
+            $this->fake->state()->idempotency[$org][$key] = ['hash' => $hash, 'status' => $response->status, 'body' => $response->body, 'at' => $this->fake->now()->getTimestamp()];
+        }
+
+        return $response;
+    }
+
+    private function replay(string $org, string $key, string $hash): ?FakeResponse
+    {
+        $entry = $this->fake->state()->idempotency[$org][$key] ?? null;
+        $ttl = $this->fake->switchValue('idempotency_ttl_hours');
+
+        if ($entry === null || ($ttl !== null && (int) $entry['at'] + (int) $ttl * 3600 <= $this->fake->now()->getTimestamp())) {
+            return null;
+        }
+
+        if ($entry['hash'] !== $hash) {
+            return FakeResponse::error(409, 'CONFLICT', 'Idempotency-Key bol použitý s iným telom požiadavky.');
+        }
+
+        return new FakeResponse((int) $entry['status'], (string) $entry['body'], ['Content-Type' => 'application/json; charset=utf-8']);
+    }
+
+    private function validate(array $input, string $environment, string $org): ?FakeResponse
+    {
+        $details = [];
+        $customer = $input['customer'] ?? null;
+
+        if (!in_array($input['type'] ?? 'invoice', FakeEfaktura::DOCUMENT_TYPES, true)) {
+            $details[] = ['field' => 'type', 'message' => 'Neplatný typ dokladu.'];
+        }
+
+        if (!isset($input['customer_id']) && (!is_array($customer) || trim((string) ($customer['name'] ?? '')) === '')) {
+            $details[] = ['field' => 'customer.name', 'message' => 'Povinné pole.'];
+        }
+
+        $items = $input['items'] ?? null;
+
+        if (!is_array($items) || $items === []) {
+            $details[] = ['field' => 'items', 'message' => 'Aspoň jedna položka je povinná.'];
+        }
+
+        foreach (is_array($items) ? array_values($items) : [] as $i => $item) {
+            if (!is_array($item) || trim((string) ($item['description'] ?? '')) === '') {
+                $details[] = ['field' => "items[{$i}].description", 'message' => 'Povinné pole.'];
+            }
+
+            if (!is_array($item) || !is_numeric($item['quantity'] ?? null) || (float) $item['quantity'] <= 0) {
+                $details[] = ['field' => "items[{$i}].quantity", 'message' => 'Musí byť kladné číslo.'];
+            }
+
+            if (!is_array($item) || !in_array((string) ($item['vat_rate'] ?? ''), FakeEfaktura::VAT_RATES, true)) {
+                $details[] = ['field' => "items[{$i}].vat_rate", 'message' => 'Povolené sadzby: 0, 5, 19, 23.'];
+            }
+
+            if (!is_array($item) || (!is_numeric($item['unit_price'] ?? null) && !is_numeric($item['unit_price_gross'] ?? null))) {
+                $details[] = ['field' => "items[{$i}].unit_price", 'message' => 'Povinné pole.'];
+            }
+        }
+
+        if (isset($input['due_days'], $input['due_date'])) {
+            $details[] = ['field' => 'due_date', 'message' => 'Zadajte due_days alebo due_date, nie oboje.'];
+        }
+
+        if (isset($input['order_number']) && mb_strlen((string) $input['order_number']) > 100) {
+            $details[] = ['field' => 'order_number', 'message' => 'Najviac 100 znakov.'];
+        }
+
+        if (isset($input['issue_date']) && preg_match('~^\d{4}-\d{2}-\d{2}$~', (string) $input['issue_date']) !== 1) {
+            $details[] = ['field' => 'issue_date', 'message' => 'Formát YYYY-MM-DD.'];
+        }
+
+        if ($details !== []) {
+            return FakeResponse::error(400, 'VALIDATION_ERROR', 'Neplatné údaje.', $details);
+        }
+
+        $number = $input['invoice_number'] ?? null;
+
+        if ($number !== null && $this->numberTaken($org, (string) $number)) {
+            return FakeResponse::error(409, 'CONFLICT', 'Číslo dokladu už existuje.');
+        }
+
+        // A.21: invented company ids need made_up_details in the sandbox, else they are checked against the register.
+        $ids = array_filter([is_array($customer) ? ($customer['ico'] ?? null) : null, is_array($customer) ? ($customer['dic'] ?? null) : null]);
+        $madeUp = ($input['made_up_details'] ?? false) === true || (is_array($customer) && ($customer['made_up_details'] ?? false) === true);
+
+        if ($environment === 'test' && !$madeUp && array_diff(array_map('strval', $ids), $this->fake->state()->registry) !== []) {
+            return FakeResponse::error(409, 'IDENTITY_MISMATCH', 'Údaje odberateľa sa nezhodujú s registrom. Pre vymyslené údaje použite made_up_details: true.',
+                [['field' => 'customer.ico', 'message' => 'Nenájdené v registri.']]);
+        }
+
+        return null;
+    }
+
+    /**
+     * Numbers, stores and answers an invoice record.
+     *
+     * @internal also used by FakeEfaktura::seedInvoices()
+     */
+    public function store(string $org, array $input): array
+    {
+        $state = &$this->fake->state()->organizations[$org];
+        $year = substr((string) ($input['issue_date'] ?? $this->fake->today()), 0, 4);
+        $number = $input['invoice_number'] ?? null;
+
+        if ($number === null) {
+            $state['numbers'][$year] = ($state['numbers'][$year] ?? 0) + 1;
+            $number = $year . str_pad((string) $state['numbers'][$year], 4, '0', STR_PAD_LEFT);
+        }
+
+        $invoice = $this->build($org, $input, (string) $number);
+        $state['invoices'][$invoice['id']] = $invoice;
+
+        return $invoice;
+    }
+
+    private function build(string $org, array $input, ?string $number): array
+    {
+        $grossMode = ($input['prices_include_vat'] ?? false) === true;
+        $base = 0.0;
+        $vat = 0.0;
+
+        foreach (is_array($input['items'] ?? null) ? $input['items'] : [] as $item) {
+            $quantity = (float) ($item['quantity'] ?? 0);
+            $rate = (float) ($item['vat_rate'] ?? 0) / 100;
+            $price = (float) ($grossMode ? ($item['unit_price_gross'] ?? $item['unit_price'] ?? 0) : ($item['unit_price'] ?? 0));
+            $lineBase = $grossMode ? round($price * $quantity / (1 + $rate), 2) : round($price * $quantity, 2);
+            $lineVat = $grossMode ? round($price * $quantity - $lineBase, 2) : round($lineBase * $rate, 2);
+            $base += $lineBase;
+            $vat += $lineVat;
+        }
+
+        $id = $number === null ? null : sprintf('5e1c0d2a-0000-4000-b000-%012d', $this->fake->nextSequence());
+        $issueDate = (string) ($input['issue_date'] ?? $this->fake->today());
+
+        return [
+            'id' => $id,
+            'organization_id' => $org,
+            'type' => (string) ($input['type'] ?? 'invoice'),
+            'status' => $number === null ? 'preview' : (($input['already_paid'] ?? false) === true ? 'paid' : 'issued'),
+            'number' => $number,
+            'number_prefix' => $this->fake->state()->organizations[$org]['number_prefix'],
+            'variable_symbol' => $number === null ? null : substr((string) preg_replace('~\D~', '', $number), -10),
+            'issue_date' => $issueDate,
+            'delivery_date' => (string) ($input['delivery_date'] ?? $issueDate),
+            'due_date' => (string) ($input['due_date'] ?? (new \DateTimeImmutable($issueDate))->modify('+' . (int) ($input['due_days'] ?? 14) . ' days')->format('Y-m-d')),
+            'currency' => (string) ($input['currency'] ?? 'EUR'),
+            'order_number' => isset($input['order_number']) ? (string) $input['order_number'] : null,
+            'original_invoice_id' => $input['original_invoice_id'] ?? null,
+            'prices_include_vat' => $grossMode,
+            'total_without_vat' => round($base, 2),
+            'vat_total' => round($vat, 2),
+            'total' => round($base + $vat, 2),
+            'customer' => is_array($input['customer'] ?? null) ? $input['customer'] : ['id' => $input['customer_id'] ?? null],
+            'items' => array_values(is_array($input['items'] ?? null) ? $input['items'] : []),
+            'peppol_status' => 'not_sent',
+            'created_at' => $this->fake->now()->format('Y-m-d\TH:i:s\Z'),
+        ];
+    }
+
+    /** `GET /v1/agent/invoices` with `limit` (≤ 1000, default 100) and `offset`; `order_number` per its switch. */
+    private function listInvoices(FakeRequest $request): FakeResponse
+    {
+        $rows = $this->fake->invoices((string) $request->organization);
+        $q = $request->query;
+
+        if (isset($q['type'])) {
+            $rows = array_values(array_filter($rows, static fn (array $r) => $r['type'] === $q['type']));
+        }
+
+        if (isset($q['order_number']) && $this->fake->switchValue('list_filter_order_number')) {
+            $rows = array_values(array_filter($rows, static fn (array $r) => $r['order_number'] === (string) $q['order_number']));
+        }
+
+        $limit = max(1, min(1000, (int) ($q['limit'] ?? 100)));
+        $offset = max(0, (int) ($q['offset'] ?? 0));
+        $page = array_map(fn (array $r) => $this->present($r), array_slice($rows, $offset, $limit));
+
+        return $this->fake->switchValue('data_envelope')
+            ? FakeResponse::json(200, ['data' => $page, 'total' => count($rows), 'limit' => $limit, 'offset' => $offset])
+            : FakeResponse::json(200, $page);
+    }
+
+    /** `GET …/pdf`: 10 a minute per organisation (A.24). */
+    private function pdf(FakeRequest $request): FakeResponse
+    {
+        $invoice = $this->find($request);
+        $window = 'org:' . $request->organization . ':pdf';
+
+        if (!$this->fake->countWindow($window, FakeEfaktura::PDFS_PER_MINUTE)) {
+            return $this->fake->windowExceeded($window, 'PDF');
+        }
+
+        $name = $invoice['number_prefix'] . $invoice['number'];
+
+        return new FakeResponse(200, "%PDF-1.4\n% FakeEfaktura invoice {$name}\n%%EOF\n", [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="' . $name . '.pdf"',
+        ]);
+    }
+
+    /** `GET …/xml`: the UBL, `preview` until the Peppol send and `archive` after (A.12). */
+    private function xml(FakeRequest $request): FakeResponse
+    {
+        $invoice = $this->find($request);
+        $name = $invoice['number_prefix'] . $invoice['number'];
+        $xml = strtr((string) file_get_contents(FakeEfaktura::fixturePath('ubl-invoice.xml')), [
+            '{{ID}}' => htmlspecialchars($name, ENT_XML1),
+            '{{ISSUE_DATE}}' => $invoice['issue_date'],
+            '{{DUE_DATE}}' => $invoice['due_date'],
+            '{{CURRENCY}}' => $invoice['currency'],
+            '{{TAX_EXCLUSIVE}}' => number_format($invoice['total_without_vat'], 2, '.', ''),
+            '{{TAX}}' => number_format($invoice['vat_total'], 2, '.', ''),
+            '{{PAYABLE}}' => number_format($invoice['total'], 2, '.', ''),
+        ]);
+
+        return new FakeResponse(200, $xml, [
+            'Content-Type' => 'application/xml',
+            'Content-Disposition' => 'attachment; filename="' . $name . '.xml"',
+            'X-Efaktura-Ubl-Source' => $invoice['peppol_status'] === 'SENT' ? 'archive' : 'preview',
+        ]);
+    }
+
+    // ---- Helpers --------------------------------------------------------------------------------------------
+
+    /** A minimal valid invoice body with invented, sandbox-flagged buyer details. */
+    public static function sampleInvoice(): array
+    {
+        return [
+            'type' => 'invoice',
+            'customer' => ['name' => 'Example Buyer s.r.o.', 'ico' => '99000001', 'dic' => '2099000001', 'ic_dph' => 'SK2099000001',
+                'address' => ['street' => 'Testová 1', 'city' => 'Bratislava', 'postalCode' => '81101', 'country' => 'SK'], 'email' => 'buyer@example.test'],
+            'made_up_details' => true,
+            'items' => [['description' => 'Water filter', 'quantity' => 1, 'unit' => 'ks', 'unit_price' => 100, 'vat_rate' => 23]],
+            'currency' => 'EUR',
+            'order_number' => 'R-813',
+        ];
+    }
+
+    private function find(FakeRequest $request): array
+    {
+        return $this->fake->invoice($request->params['id'], (string) $request->organization)
+            ?? throw new FakeRejection(FakeResponse::error(404, 'NOT_FOUND', 'Faktúra neexistuje.'));
+    }
+
+    /** The record as the API shows it (without the fake's own fields). */
+    private function present(array $invoice): array
+    {
+        unset($invoice['organization_id']);
+
+        return $invoice;
+    }
+
+    /** An invoice answer, inside `{"data": ...}` while the `data_envelope` switch is on. */
+    private function wrapped(int $status, array $body): FakeResponse
+    {
+        return FakeResponse::json($status, $this->fake->switchValue('data_envelope') ? ['data' => $body] : $body);
+    }
+
+    private function numberTaken(string $org, string $number): bool
+    {
+        foreach ($this->fake->invoices($org) as $invoice) {
+            if ($invoice['number'] === $number) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Key order does not matter when two bodies are compared. */
+    private static function canonical(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+
+        if (!array_is_list($value)) {
+            ksort($value);
+        }
+
+        return array_map(self::canonical(...), $value);
+    }
+}

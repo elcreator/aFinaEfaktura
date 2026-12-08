@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         bootstrap="tests/bootstrap.php"
+         colors="true"
+         cacheDirectory=".phpunit.cache"
+         defaultTestSuite="aFinaEfaktura"
+>
+    <php>
+        <ini name="memory_limit" value="512M"/>
+    </php>
+    <testsuites>
+        <testsuite name="aFinaEfaktura">
+            <directory suffix="Test.php">./tests/Unit</directory>
+        </testsuite>
+        <!-- Opt-in, never in the default run: needs EFAKTURA_SANDBOX_KEY (docs/efaktura-api-notes.md). -->
+        <testsuite name="live">
+            <directory suffix="Test.php">./tests/Live</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>src</directory>
+        </include>
+    </source>
+</phpunit>
