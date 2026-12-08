@@ -205,7 +205,6 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(SendWindow::class),
             $app->make(InvoiceBuilder::class),
             $app->make(InvoiceIssuer::class),
-            $app->make(CreateIntents::class),
             $app->make(DocumentRecorder::class),
             $app->make(HoldDeadlines::class),
             $app->make(PeppolSender::class),

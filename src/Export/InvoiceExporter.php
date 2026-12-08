@@ -19,7 +19,6 @@ use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
 use Elcreator\aFinaEfaktura\Http\EfakturaClient;
-use Elcreator\aFinaEfaktura\Invoice\CreateIntents;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceContext;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
@@ -71,7 +70,6 @@ final class InvoiceExporter
         private readonly SendWindow $window,
         private readonly InvoiceBuilder $builder,
         private readonly InvoiceIssuer $issuer,
-        private readonly CreateIntents $intents,
         private readonly DocumentRecorder $documents,
         private readonly HoldDeadlines $holds,
         private readonly PeppolSender $sender,
@@ -187,15 +185,12 @@ final class InvoiceExporter
             }
 
             $check = $result->toRecipientCheck();
-
-            // A create recorded before the cut-off goes on: it may have landed already.
-            if ($this->issuerIntentMissing($connection, $order)) {
-                $this->window->beforeCreate($connection);
-            }
         }
 
         // Pinned before the create: a route that changed meanwhile cannot let two connections issue.
         $this->ensurePinned($connection, $order, $route);
+        // The send cut-off holds back every new create attempt; one that may have landed is still recovered.
+        $beforeNewAttempt = $decision->expected() ? fn () => $this->window->beforeCreate($connection) : null;
 
         [$invoice, $draft] = $this->issuer->issue($connection, $order, fn (\DateTimeImmutable $now) => $this->builder->build($connection, $order, new InvoiceContext(
             now: $now,
@@ -204,7 +199,7 @@ final class InvoiceExporter
             trigger: $trigger,
             paymentMethodCode: $capture?->methodCode,
             documentType: self::DOCUMENT_TYPE,
-        )), $client, self::DOCUMENT_TYPE);
+        )), $client, self::DOCUMENT_TYPE, $beforeNewAttempt);
 
         $this->references->attach($connection, $order, $invoice, ['peppol' => $decision->toArray()]);
         $drift = $draft !== null && $invoice->totalMinor !== null ? $invoice->totalMinor - $draft->total->amount_minor : null;
@@ -247,11 +242,6 @@ final class InvoiceExporter
 
         return new ReviewRequired(ReviewRequired::PEPPOL_NO_RECIPIENT, "The buyer of order {$order->localId} is not registered in Peppol ({$participant}); the invoice is held and nothing was issued.",
             BuyerPayload::subjectKey($order), ['peppol_id' => (string) $participant, 'order_id' => $order->localId], true, $wakeOn);
-    }
-
-    private function issuerIntentMissing(Connection $connection, OrderSnapshot $order): bool
-    {
-        return $this->intents->find($connection, InvoiceIssuer::key($connection, $order)) === null;
     }
 
     /** The recipient as K44 names it: the order's buyer, with the participant when Peppol is expected. */

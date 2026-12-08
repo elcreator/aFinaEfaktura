@@ -68,15 +68,18 @@ final class InvoiceIssuer
 
     /**
      * @param \Closure(\DateTimeImmutable): InvoiceDraft $build the draft issued at the given moment
+     * @param (\Closure(): void)|null $beforeNewAttempt runs before a create that cannot have landed (no intent, or a
+     *        proven unsent one), never before recovering one that may have; it throws to hold the attempt back
      * @return array{0: IssuedInvoice, 1: ?InvoiceDraft} the invoice and, when this call created it, the draft sent
      * @throws EfakturaException ReviewRequired, InDoubt, Transient or efaktura.sk's refusal
      */
-    public function issue(Connection $connection, OrderSnapshot $order, \Closure $build, EfakturaClient $client, string $documentType = 'invoice'): array
+    public function issue(Connection $connection, OrderSnapshot $order, \Closure $build, EfakturaClient $client, string $documentType = 'invoice', ?\Closure $beforeNewAttempt = null): array
     {
         $key = self::key($connection, $order);
         $intent = $this->intents->find($connection, $key);
 
         if ($intent === null) {
+            $beforeNewAttempt?->__invoke();
             $draft = $build($this->clock->now());
             $intent = $this->intents->open($connection, $key, $order, $documentType, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now());
         }
@@ -99,10 +102,18 @@ final class InvoiceIssuer
         $orderNumber = (string) ($build($this->dated($connection, $intent->issueDate))->payload['order_number'] ?? '');
         $result = $this->runner->run(
             $request,
-            function () use ($connection, $order, $build, $client, $intent, &$refused, &$sent): array {
+            function () use ($connection, $order, $build, $client, $intent, $beforeNewAttempt, &$refused, &$sent): array {
                 $intent = $this->intents->reload($intent);
 
                 if ($intent->status === CreateIntents::FAILED) {
+                    try {
+                        $beforeNewAttempt?->__invoke();
+                    } catch (EfakturaException $e) {
+                        $refused = $e;
+
+                        throw new OperationNotSentException($e->getMessage());
+                    }
+
                     $draft = $build($this->clock->now());
                     $intent = $this->intents->redate($intent, $order, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now());
                 } else {

@@ -224,6 +224,48 @@ it('waits until after midnight when the order comes after the send cut-off, with
         ->and(($this->invoices)())->toBe([]);
 });
 
+it('holds a new attempt after a proven unsent create back until 00:05 when the cut-off has passed', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::rateLimited(), 'POST', 'invoices');
+    ($this->deliver)();
+    $failed = DB::table('efaktura_create_intents')->first();
+
+    efakturaTravel($this->fake, 12 * 3600 + 40 * 60); // 23:40 in Bratislava
+    $outcome = ($this->deliver)();
+    $held = DB::table('efaktura_create_intents')->first();
+    $posts = count($this->fake->calls('POST', 'invoices'));
+    efakturaTravel($this->fake, 25 * 60);
+    $issued = ($this->deliver)();
+
+    expect([$failed->status, $failed->attempt])->toBe(['failed', 1])
+        ->and($outcome->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($outcome->waits)->toBeTrue()
+        ->and($outcome->retryAfterSeconds)->toBe(25 * 60)
+        ->and([$held->status, $held->attempt])->toBe(['failed', 1])
+        ->and($posts)->toBe(1)
+        ->and($issued->code)->toBe('AWAITING_SENT')
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and((int) DB::table('efaktura_create_intents')->value('attempt'))->toBe(2);
+});
+
+it('holds the new key back after the cut-off when recovery proves the old attempt unsent in the same run', function () {
+    ($this->setUp)(['operations' => ['idempotency_trust_hours' => 1]]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(), 'POST', 'invoices');
+    ($this->deliver)();
+
+    efakturaTravel($this->fake, 12 * 3600 + 40 * 60); // 23:40 in Bratislava
+    $outcome = ($this->deliver)();
+    $held = DB::table('efaktura_create_intents')->first();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($outcome->waits)->toBeTrue()
+        ->and($outcome->retryAfterSeconds)->toBe(25 * 60)
+        ->and([$held->status, $held->attempt])->toBe(['failed', 1])
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1)
+        ->and(($this->invoices)())->toBe([]);
+});
+
 it('raises PEPPOL_PREFLIGHT_FAILED with the repair codes and sends nothing while the preflight fails', function () {
     ($this->order)();
     $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeout(), 'POST', 'peppol/send/*');

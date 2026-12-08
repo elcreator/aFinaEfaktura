@@ -651,7 +651,7 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     $holder = new \ArrayObject(['finance' => []]);
     $s['financeHolder'] = $holder;
     $s['exporter'] = new \Elcreator\aFinaEfaktura\Export\InvoiceExporter($s['router'], $s['orderRefs'], $s['buyers'], $s['eligibility'], $s['lookup'], $s['firstTries'],
-        $s['window'], $s['builder'], $s['issuer'], $s['createIntents'], $s['recorder'], $s['holds'], $s['sender'], $s['poster'], $s['settings'], $s['clock'],
+        $s['window'], $s['builder'], $s['issuer'], $s['recorder'], $s['holds'], $s['sender'], $s['poster'], $s['settings'], $s['clock'],
         static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance']);
     $s['delivery'] = new \Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaEfaktura\Http\OutcomeMapper(), $s['reviews'], $s['settings']);

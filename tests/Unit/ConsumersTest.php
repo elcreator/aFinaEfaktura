@@ -171,3 +171,42 @@ it('parks a payment of two orders on the one held for Peppol, and resumes it whe
         ->and($resumed->park_code)->toBe('AWAITING_SENT')
         ->and(json_decode($resumed->wake_on, true))->not->toContain($wake);
 });
+
+it('wakes a parked deposit when the final payment records the invoice, and posts both once the send is confirmed', function () {
+    $this->s['orders']->put(efakturaOrder());
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new \Elcreator\aFina\Delivery\DeliveryWorker($this->s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+        new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+    [$depositId, $finalId] = ['0192a4f0-7c1e-7d3a-9b1e-00000000d001', '0192a4f0-7c1e-7d3a-9b1e-00000000d002'];
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(5000, $depositId), efakturaFinancePayment(7300, $finalId)];
+    $captured = fn (string $id, int $amount, string $kind, string $fact) => \Elcreator\aFina\Events\Payments\PaymentEvents::captured('afina', $id, '2026-12-08T09:30:00.000Z',
+        new \Elcreator\aFina\Events\Money($amount, 'EUR'), $kind, 'card', 'ch-' . $fact, 'test', [new \Elcreator\aFina\Events\Payments\PaymentAllocation(EFAKTURA_TEST_SOURCE, '1001', $amount)],
+        [], 'card', $fact, [], false, ['captured_at' => '2026-12-08T09:30:00.000Z', 'payment_id' => $id]);
+    $deposit = $captured($depositId, 5000, 'deposit', 'fact-deposit');
+    $row = fn (string $eventId) => DB::table('afina_deliveries')->where('event_id', $eventId)->first();
+
+    $this->s['publisher']->publish($deposit);
+    $worker();
+    $waiting = $row($deposit->event_id);
+    $worker();
+    $idle = $row($deposit->event_id)->sends;
+    $final = $captured($finalId, 7300, 'final', 'fact-final');
+    $this->s['publisher']->publish($final);
+    $worker();
+    $woken = $row($deposit->event_id);
+    $job = efakturaRunOriginalJob($this->s);
+    $worker();
+    $invoice = array_values($this->fake->invoices())[0];
+
+    expect([$waiting->status, $waiting->park_code])->toBe(['parked', 'AWAITING_FULL_PAYMENT'])
+        ->and(json_decode($waiting->wake_on, true))->toContain(['source' => EFAKTURA_TEST_SOURCE, 'entity_type' => 'order', 'entity_id' => '1001'])
+        ->and($idle)->toBe($waiting->sends)
+        // Recording the invoice in K44 woke it (the kernel wakes the document's linked orders); now it waits for SENT.
+        ->and($woken->sends)->toBe($waiting->sends + 1)
+        ->and([$woken->status, $woken->park_code])->toBe(['parked', 'AWAITING_SENT'])
+        ->and($job->kind)->toBe('succeeded')
+        ->and([$row($deposit->event_id)->status, $row($final->event_id)->status])->toBe(['succeeded', 'succeeded'])
+        ->and(array_column($invoice['payments'], 'amount_minor'))->toEqualCanonicalizing([5000, 7300])
+        ->and($invoice['status'])->toBe('paid');
+});
