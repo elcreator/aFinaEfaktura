@@ -29,6 +29,7 @@ final class FakeApi
             ->route('GET', '/organizations/{id}', $this->organization(...), false)
             ->route('GET', '/webhooks', $this->webhooks(...))
             ->route('POST', '/peppol/enroll', $this->enroll(...))
+            ->route('GET', '/peppol/recipient', $this->recipient(...))
             ->route('POST', '/invoices', $this->createInvoice(...), true, 'invoice:create')
             ->route('GET', '/invoices', $this->listInvoices(...), true, 'invoice:read')
             ->route('GET', '/invoices/{id}', fn (FakeRequest $r) => $this->wrapped(200, $this->present($this->find($r))), true, 'invoice:read')
@@ -128,6 +129,55 @@ final class FakeApi
         return FakeResponse::json(201, ['status' => 'enrolled', 'participant_id' => $participant]);
     }
 
+    /**
+     * `GET /v1/agent/peppol/recipient?peppolId=` (A.18): `{data: {peppol_id, found, sml_state?, pd_state?,
+     * lookup_unavailable?, held_by?}}`, 200 also when not found. Found: the organisations' own participants and the
+     * registered list. A participant whose reception another provider holds (enrolment with `beef`) answers
+     * `held_by.provider: "other"` (A.65). In the sandbox `0245:` stands for `9915:` (A.66).
+     */
+    private function recipient(FakeRequest $request): FakeResponse
+    {
+        $scope = $this->fake->switchValue('recipient_scope');
+
+        if (is_string($scope) && !in_array($scope, $request->principal['scopes'] ?? [], true)) {
+            return FakeResponse::error(403, 'FORBIDDEN', 'API key does not have scope: ' . $scope);
+        }
+
+        $id = is_string($request->query['peppolId'] ?? null) ? trim($request->query['peppolId']) : '';
+
+        if (preg_match('~^(\d{4}):([A-Za-z0-9]{1,40})$~', $id, $m) !== 1) {
+            return FakeResponse::error(400, 'VALIDATION_ERROR', 'Neplatný Peppol identifikátor.', [['field' => 'peppolId', 'message' => 'Formát <schéma>:<hodnota>.']]);
+        }
+
+        if ($this->fake->state()->recipientUnavailable) {
+            return FakeResponse::json(200, ['data' => ['peppol_id' => $id, 'found' => false, 'lookup_unavailable' => true]]);
+        }
+
+        $test = $request->environment() === 'test';
+        $normalize = static fn (string $p): string => $test && str_starts_with($p, '0245:') ? '9915:' . substr($p, 5) : $p;
+        $lookup = $normalize($id);
+        $heldBy = null;
+        $found = in_array($lookup, array_map($normalize, $this->fake->state()->participants), true);
+
+        foreach ($this->fake->state()->organizations as $org) {
+            $peppol = is_array($org['peppol_status'] ?? null) ? $org['peppol_status'] : [];
+
+            if ($normalize((string) ($peppol['participant_id'] ?? '')) === $lookup && in_array($peppol['status'] ?? null, ['enrolled', 'send_only'], true)) {
+                $found = true;
+                $heldBy = is_array($peppol['held_by'] ?? null) ? ['provider' => (string) ($peppol['held_by']['provider'] ?? 'other'),
+                    'ap_host' => $peppol['held_by']['ap_host'] ?? null, 'cert_org' => $peppol['held_by']['cert_org'] ?? null] : null;
+            }
+        }
+
+        return FakeResponse::json(200, ['data' => array_filter([
+            'peppol_id' => $id,
+            'found' => $found,
+            'sml_state' => $found ? 'registered' : 'not_registered',
+            'pd_state' => $found ? 'listed' : null,
+            'held_by' => $heldBy,
+        ], static fn ($v) => $v !== null)]);
+    }
+
     // ---- Invoices -------------------------------------------------------------------------------------------
 
     /**
@@ -223,8 +273,19 @@ final class FakeApi
                 $details[] = ['field' => "items[{$i}].vat_rate", 'message' => 'Povolené sadzby: 0, 5, 19, 23.'];
             }
 
-            if (!is_array($item) || (!is_numeric($item['unit_price'] ?? null) && !is_numeric($item['unit_price_gross'] ?? null))) {
-                $details[] = ['field' => "items[{$i}].unit_price", 'message' => 'Povinné pole.'];
+            // One price per item, in the key of the document's price mode.
+            $priceKey = ($input['prices_include_vat'] ?? false) === true ? 'unit_price_gross' : 'unit_price';
+            $otherKey = $priceKey === 'unit_price' ? 'unit_price_gross' : 'unit_price';
+
+            if (!is_array($item) || !is_numeric($item[$priceKey] ?? null) || array_key_exists($otherKey, $item)) {
+                $details[] = ['field' => "items[{$i}].{$priceKey}", 'message' => 'Povinné pole podľa prices_include_vat.'];
+            } elseif (!$this->fake->switchValue('negative_lines') && (float) $item[$priceKey] < 0) {
+                $details[] = ['field' => "items[{$i}].{$priceKey}", 'message' => 'Cena nesmie byť záporná.'];
+            }
+
+            if (is_array($item) && $this->fake->switchValue('exemption_reason_required') && (string) ($item['vat_rate'] ?? '') === '0'
+                && isset($item['tax_treatment']) && trim((string) ($input['exemption_reason'] ?? '')) === '') {
+                $details[] = ['field' => 'exemption_reason', 'message' => 'Povinné pole pre oslobodenie a prenesenie daňovej povinnosti.'];
             }
 
             $max = $this->fake->switchValue('item_description_max');
@@ -257,7 +318,11 @@ final class FakeApi
         }
 
         if ($details !== []) {
-            return FakeResponse::error(400, 'VALIDATION_ERROR', 'Neplatné údaje.', $details);
+            return FakeResponse::error(400, 'VALIDATION_ERROR', 'Neplatné údaje.', array_values(array_unique($details, SORT_REGULAR)));
+        }
+
+        if (($input['prices_include_vat'] ?? false) === true && !$this->fake->switchValue('prices_include_vat_supported')) {
+            return FakeResponse::error(400, 'PRICES_INCLUDE_VAT_UNSUPPORTED', 'Ceny s DPH nie sú pre túto organizáciu podporované.');
         }
 
         $number = $input['invoice_number'] ?? null;
@@ -351,18 +416,7 @@ final class FakeApi
     private function build(string $org, array $input, ?string $number): array
     {
         $grossMode = ($input['prices_include_vat'] ?? false) === true;
-        $base = 0.0;
-        $vat = 0.0;
-
-        foreach (is_array($input['items'] ?? null) ? $input['items'] : [] as $item) {
-            $quantity = (float) ($item['quantity'] ?? 0);
-            $rate = (float) ($item['vat_rate'] ?? 0) / 100;
-            $price = (float) ($grossMode ? ($item['unit_price_gross'] ?? $item['unit_price'] ?? 0) : ($item['unit_price'] ?? 0));
-            $lineBase = $grossMode ? round($price * $quantity / (1 + $rate), 2) : round($price * $quantity, 2);
-            $lineVat = $grossMode ? round($price * $quantity - $lineBase, 2) : round($lineBase * $rate, 2);
-            $base += $lineBase;
-            $vat += $lineVat;
-        }
+        [$base, $vat] = $this->totals(is_array($input['items'] ?? null) ? $input['items'] : [], $grossMode);
 
         $id = $number === null ? null : sprintf('5e1c0d2a-0000-4000-b000-%012d', $this->fake->nextSequence());
         $issueDate = (string) ($input['issue_date'] ?? $this->fake->today());
@@ -382,14 +436,102 @@ final class FakeApi
             'order_number' => isset($input['order_number']) ? (string) $input['order_number'] : null,
             'original_invoice_id' => $input['original_invoice_id'] ?? null,
             'prices_include_vat' => $grossMode,
-            'total_without_vat' => round($base, 2),
-            'vat_total' => round($vat, 2),
-            'total' => round($base + $vat, 2),
+            'exchange_rate' => isset($input['exchange_rate']) ? (string) $input['exchange_rate'] : null,
+            'exemption_reason' => isset($input['exemption_reason']) ? (string) $input['exemption_reason'] : null,
+            'language' => $input['language'] ?? null,
+            'payment_method' => $input['payment_method'] ?? null,
+            'note' => $input['note'] ?? null,
+            'total_without_vat' => round($base / 100, 2),
+            'vat_total' => round($vat / 100, 2),
+            'total' => round(($base + $vat) / 100, 2),
             'customer' => is_array($input['customer'] ?? null) ? $input['customer'] : ['id' => $input['customer_id'] ?? null],
             'items' => array_values(is_array($input['items'] ?? null) ? $input['items'] : []),
             'peppol_status' => 'not_sent',
             'created_at' => $this->fake->now()->format('Y-m-d\TH:i:s\Z'),
         ];
+    }
+
+    /**
+     * The tax base and VAT of the items in cents, exactly (integers only, half away from zero): with prices without
+     * VAT the base is round(quantity × price) and the VAT round(base × rate) per item (`vat_rounding = line`) or per
+     * rate (`document`); with prices with VAT the gross is round(quantity × price) and the base is taken out of it.
+     * How efaktura.sk really rounds is not published (docs/efaktura-api-notes.md).
+     *
+     * @param array<array-key, mixed> $items
+     * @return array{0: int, 1: int}
+     */
+    private function totals(array $items, bool $grossMode): array
+    {
+        $perRate = [];
+        $base = 0;
+        $vat = 0;
+        $byLine = $this->fake->switchValue('vat_rounding') !== 'document';
+
+        foreach ($items as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+
+            $rate = self::scaled((string) ($item['vat_rate'] ?? '0'), 4);
+            $amount = self::round(self::scaled((string) ($item[$grossMode ? 'unit_price_gross' : 'unit_price'] ?? '0'), 2) * self::scaled((string) ($item['quantity'] ?? '0'), 6), 1000000);
+
+            if ($byLine) {
+                [$lineBase, $lineVat] = self::split($amount, $rate, $grossMode);
+                $base += $lineBase;
+                $vat += $lineVat;
+            } else {
+                $perRate[$rate] = ($perRate[$rate] ?? 0) + $amount;
+            }
+        }
+
+        foreach ($perRate as $rate => $amount) {
+            [$rateBase, $rateVat] = self::split($amount, (int) $rate, $grossMode);
+            $base += $rateBase;
+            $vat += $rateVat;
+        }
+
+        return [$base, $vat];
+    }
+
+    /**
+     * @param int $rate percent × 10000
+     * @return array{0: int, 1: int} base and VAT of an amount
+     */
+    private static function split(int $amount, int $rate, bool $gross): array
+    {
+        if ($gross) {
+            $base = self::round($amount * 1000000, 1000000 + $rate);
+
+            return [$base, $amount - $base];
+        }
+
+        return [$amount, self::round($amount * $rate, 1000000)];
+    }
+
+    /** A decimal string (or number) × 10^$places as an integer, rounded half away from zero. */
+    private static function scaled(string $decimal, int $places): int
+    {
+        if (preg_match('~^(-?)(\d+)(?:\.(\d+))?$~', trim($decimal), $m) !== 1) {
+            return 0;
+        }
+
+        $fraction = str_pad($m[3] ?? '', $places + 1, '0');
+        $value = (int) ($m[2] . substr($fraction, 0, $places));
+        $value += (int) $fraction[$places] >= 5 ? 1 : 0;
+
+        return $m[1] === '-' ? -$value : $value;
+    }
+
+    /** $numerator / $denominator (> 0), half away from zero. */
+    private static function round(int $numerator, int $denominator): int
+    {
+        $quotient = intdiv($numerator, $denominator);
+
+        if (2 * abs($numerator % $denominator) >= $denominator) {
+            $quotient += $numerator < 0 ? -1 : 1;
+        }
+
+        return $quotient;
     }
 
     /** `GET /v1/agent/invoices` with `limit` (≤ 1000, default 100) and `offset`; `order_number` per its switch. */

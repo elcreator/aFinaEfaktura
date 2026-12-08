@@ -13,7 +13,8 @@ namespace Elcreator\aFinaEfaktura\Testing;
  * the state lives in a JSON file and each request holds an exclusive lock while it reads, handles and writes it.
  * Any host is served.
  *
- * `/__fake/...` drives the fake (journal, faults, clock, limits, switches, reset, records) and is not journaled.
+ * `/__fake/...` drives the fake (journal, faults, clock, limits, switches, Peppol
+ * participants, reset, records) and is not journaled.
  * Local and demo use only: it has no authentication, so never expose it. Over HTTP both timeout faults look like a
  * lost answer (the stub sleeps past the client's timeout), since a refused connection cannot be simulated from
  * inside the server.
@@ -127,6 +128,16 @@ final class FakeHttpServer
                     $fake->markSent((string) ($input['invoice'] ?? ''), (string) ($input['organization'] ?? FakeEfaktura::ORG));
 
                     return FakeResponse::json(200, ['ok' => true]);
+                case $method === 'POST' && $action === 'participants':
+                    // {"register": ["9915:2099000002"], "unregister": [...], "unavailable": true}
+                    $fake->registerParticipant(...array_map('strval', (array) ($input['register'] ?? [])));
+                    $fake->unregisterParticipant(...array_map('strval', (array) ($input['unregister'] ?? [])));
+
+                    if (array_key_exists('unavailable', $input)) {
+                        $fake->recipientLookupUnavailable((bool) $input['unavailable']);
+                    }
+
+                    return FakeResponse::json(200, ['ok' => true, 'participants' => $fake->state()->participants]);
                 case $method === 'GET' && $action === 'records':
                     return FakeResponse::json(200, ['records' => $fake->invoices((string) ($query['organization'] ?? FakeEfaktura::ORG))]);
             }

@@ -13,6 +13,9 @@ final class ReviewRequired extends EfakturaException
 {
     public const BUYER_IDS_MISMATCH = 'BUYER_IDS_MISMATCH';
     public const BUYER_ICO_INVALID = 'BUYER_ICO_INVALID';
+    public const TOTAL_MISMATCH = 'TOTAL_MISMATCH';
+    public const PEPPOL_ELIGIBILITY_UNKNOWN = 'PEPPOL_ELIGIBILITY_UNKNOWN';
+    public const PEPPOL_LOOKUP_UNAVAILABLE = 'PEPPOL_LOOKUP_UNAVAILABLE';
 
     /**
      * @param array<string, mixed> $details

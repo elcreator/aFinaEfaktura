@@ -220,7 +220,8 @@ it('builds the routing, buyer, line and mapping services on first use and lists 
 
     foreach ([\Elcreator\aFinaEfaktura\Routing\Router::class, \Elcreator\aFinaEfaktura\Buyers\BuyerPayload::class, \Elcreator\aFinaEfaktura\Items\LineItems::class,
         \Elcreator\aFinaEfaktura\Mappings\EfakturaMappings::class, \Elcreator\aFinaEfaktura\Mappings\EfakturaMappingValidator::class,
-        \Elcreator\aFinaEfaktura\Mappings\MappingTransfer::class] as $class) {
+        \Elcreator\aFinaEfaktura\Mappings\MappingTransfer::class, \Elcreator\aFinaEfaktura\Tax\TaxResolver::class, \Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder::class,
+        \Elcreator\aFinaEfaktura\Peppol\Eligibility::class, \Elcreator\aFinaEfaktura\Peppol\RecipientLookup::class] as $class) {
         expect($app->make($class))->toBeInstanceOf($class)->toBe($app->make($class));
     }
 

@@ -15,10 +15,12 @@ use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
 use Elcreator\aFinaEfaktura\Exceptions\NotConnected;
 use Elcreator\aFinaEfaktura\Exceptions\NotFound;
+use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\PaginationLimit;
 use Elcreator\aFinaEfaktura\Exceptions\PolicyRefused;
 use Elcreator\aFinaEfaktura\Exceptions\QuotaExhausted;
 use Elcreator\aFinaEfaktura\Exceptions\RateLimited;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\SendDateRefused;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
 use Elcreator\aFinaEfaktura\Exceptions\ValidationFailed;
@@ -74,6 +76,8 @@ it('maps every row of the card table to its error class and kernel outcome', fun
     '403 organisation (any other text)' => [403, efakturaErrorBody('FORBIDDEN', 'X-Organization-Id header is required for this endpoint'), PolicyRefused::class, 'FORBIDDEN', DeliveryOutcome::PERMANENT, null],
     '403 token of another organisation' => [403, efakturaErrorBody('FORBIDDEN', 'Token je viazaný na inú organizáciu.'), PolicyRefused::class, 'FORBIDDEN', DeliveryOutcome::PERMANENT, null],
     '403 plan feature' => [403, efakturaErrorBody('PLAN_FEATURE_UNAVAILABLE'), PolicyRefused::class, 'PLAN_FEATURE_UNAVAILABLE', DeliveryOutcome::PERMANENT, null],
+    '400 prices with VAT refused' => [400, efakturaErrorBody('PRICES_INCLUDE_VAT_UNSUPPORTED'), PolicyRefused::class, 'PRICES_INCLUDE_VAT_UNSUPPORTED', DeliveryOutcome::PERMANENT, null],
+    '422 prices with VAT refused' => [422, efakturaErrorBody('PRICES_INCLUDE_VAT_UNSUPPORTED'), PolicyRefused::class, 'PRICES_INCLUDE_VAT_UNSUPPORTED', DeliveryOutcome::PERMANENT, null],
     '403 plan limit' => [403, efakturaErrorBody('PLAN_LIMIT_REACHED'), PolicyRefused::class, 'PLAN_LIMIT_REACHED', DeliveryOutcome::PERMANENT, null],
     '403 module' => [403, efakturaErrorBody('MODULE_ACCESS_DENIED'), PolicyRefused::class, 'MODULE_ACCESS_DENIED', DeliveryOutcome::PERMANENT, null],
     '403 read-only' => [403, efakturaErrorBody('ORG_READ_ONLY'), AccountBlocked::class, 'ORG_READ_ONLY', DeliveryOutcome::RETRY, DeliveryOutcome::INACTIVE],
@@ -197,10 +201,14 @@ it('has an English message for every error code the client raises, and only Engl
         'HTTP_413', ...ErrorMap::PLAN_CODES,
         ConfigurationError::CREDENTIALS, ConfigurationError::ORGANIZATION, ConfigurationError::KEY_ENVIRONMENT_MISMATCH,
         ConfigurationError::BASE_URL, ConfigurationError::APP_NAME, ConfigurationError::AUTH_MODE, ConfigurationError::ENVIRONMENT,
-        ConfigurationError::REFRESH_IN_TRANSACTION, ConnectionInactive::CODE, NotConnected::CODE];
+        ConfigurationError::REFRESH_IN_TRANSACTION, ConnectionInactive::CODE, NotConnected::CODE, ErrorMap::PRICES_INCLUDE_VAT_UNSUPPORTED,
+        ...array_values((new ReflectionClass(OrderRefused::class))->getConstants()), ...array_values((new ReflectionClass(ReviewRequired::class))->getConstants())];
+    $orderCodes = [...array_values((new ReflectionClass(OrderRefused::class))->getConstants()), ...array_values((new ReflectionClass(ReviewRequired::class))->getConstants()), ErrorMap::PRICES_INCLUDE_VAT_UNSUPPORTED];
+    $remedies = array_values(array_filter($orderCodes, static fn (string $c) => !Lang::has('remedy_' . strtolower($c))));
     $missing = array_values(array_filter($codes, static fn (string $c) => !Lang::has('error_' . strtolower($c))));
 
     expect($missing)->toBe([])
+        ->and($remedies)->toBe([])
         ->and(Lang::has('error_validation'))->toBeTrue()
         ->and(array_map('basename', glob(efakturaPath('lang') . '/*', GLOB_ONLYDIR)))->toBe(['en'])
         ->and(Lang::get('no_such_key'))->toBe('aFinaEfaktura::global.no_such_key')

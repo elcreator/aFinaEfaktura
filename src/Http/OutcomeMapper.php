@@ -13,6 +13,7 @@ use Elcreator\aFinaEfaktura\Exceptions\ConnectionInactive;
 use Elcreator\aFinaEfaktura\Exceptions\CreditExhausted;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
+use Elcreator\aFinaEfaktura\Exceptions\LookupDeferred;
 use Elcreator\aFinaEfaktura\Exceptions\NotConnected;
 use Elcreator\aFinaEfaktura\Exceptions\QuotaExhausted;
 use Elcreator\aFinaEfaktura\Exceptions\RateLimited;
@@ -24,6 +25,7 @@ use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
  *
  * - RateLimited: a deferred wait until the window resets (no attempt spent);
  * - QuotaExhausted: a deferred wait until the 1st of the next month, 00:05 in Bratislava;
+ * - LookupDeferred: a deferred wait of five minutes before the Peppol recipient is looked up again;
  * - AuthFailed, AccountBlocked, CreditExhausted, ConnectionInactive, NotConnected: an inactive wait (no attempt
  *   spent; the consumer pauses until the connection or the account is fixed);
  * - Transient: a plain retry. Only when it looks like an outage and the probe (a cheap `GET /v1/agent/organizations`)
@@ -55,6 +57,7 @@ final class OutcomeMapper
         return match (true) {
             $error instanceof RateLimited => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, max(1, $error->retryAfterSeconds)),
             $error instanceof QuotaExhausted => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, max(1, $error->retryAfterSeconds)),
+            $error instanceof LookupDeferred => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, max(1, $error->retryAfterSeconds)),
             $error instanceof AuthFailed, $error instanceof AccountBlocked, $error instanceof CreditExhausted,
             $error instanceof ConnectionInactive, $error instanceof NotConnected => DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, $reason),
             $error instanceof Transient => $error->suggestsOutage() && $probe !== null && !self::answers($probe)

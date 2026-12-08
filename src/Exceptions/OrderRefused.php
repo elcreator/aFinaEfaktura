@@ -5,7 +5,7 @@
 namespace Elcreator\aFinaEfaktura\Exceptions;
 
 /**
- * The order cannot be handed to efaktura.sk as it is (routing, buyer, lines or a mapping), and sending it again will
+ * The order cannot be handed to efaktura.sk as it is (routing, buyer, lines, tax or a mapping), and sending it again will
  * not help until the operator changes something: a permanent failure with the remedy of its code. Nothing was sent.
  * Messages name fields and mapping keys, never the buyer's data.
  */
@@ -17,6 +17,22 @@ final class OrderRefused extends EfakturaException
     public const LINE_NAME_MISSING = 'LINE_NAME_MISSING';
     public const LINE_QUANTITY_INVALID = 'LINE_QUANTITY_INVALID';
     public const MAPPING_INVALID = 'MAPPING_INVALID';
+
+    // Tax and the invoice (EF04, spec §9, §10.2).
+    public const VAT_STATUS_UNKNOWN = 'VAT_STATUS_UNKNOWN';
+    public const INVALID_VAT_RATE = 'INVALID_VAT_RATE';
+    public const PRICE_MODE_UNKNOWN = 'PRICE_MODE_UNKNOWN';
+    public const PRICE_MODE_MIXED = 'PRICE_MODE_MIXED';
+    public const PRICE_MISSING = 'PRICE_MISSING';
+    public const DISCOUNT_MIXED_RATES = 'DISCOUNT_MIXED_RATES';
+    public const EXCHANGE_RATE_REQUIRED = 'EXCHANGE_RATE_REQUIRED';
+    public const REVERSE_CHARGE_NO_VAT_ID = 'REVERSE_CHARGE_NO_VAT_ID';
+    public const EXEMPTION_REASON_MISSING = 'EXEMPTION_REASON_MISSING';
+    public const TAX_SCENARIO_UNSUPPORTED = 'TAX_SCENARIO_UNSUPPORTED';
+    public const TAX_TREATMENT_UNKNOWN = 'TAX_TREATMENT_UNKNOWN';
+    public const DELIVERY_DATE_UNKNOWN = 'DELIVERY_DATE_UNKNOWN';
+    public const LINE_AMOUNT_INVALID = 'LINE_AMOUNT_INVALID';
+    public const PAYLOAD_HOOK_INVALID = 'PAYLOAD_HOOK_INVALID';
 
     public function retryable(): bool
     {

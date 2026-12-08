@@ -69,6 +69,11 @@ final class FakeEfaktura
      *   (plus IČO and DIČ) or `full` (plus IČ DPH, country and plan).
      * - `peppol_status_field` (A.64): whether `organizations/{id}` carries `peppol_status`.
      * - `webhooks_list` (A.22): whether `GET /v1/agent/webhooks` is served (off answers 404).
+     * - `vat_rounding` (A.6): `line` rounds VAT per item, `document` per rate summary.
+     * - `negative_lines` (A.6): whether an item may have a negative price (discounts); off answers 400.
+     * - `prices_include_vat_supported` (A.6): off answers `PRICES_INCLUDE_VAT_UNSUPPORTED` to gross prices.
+     * - `exemption_reason_required` (A.6): whether a 0 % item with `tax_treatment` needs `exemption_reason`.
+     * - `recipient_scope` (A.18): the scope `GET /peppol/recipient` needs; null asks none.
      */
     public const SWITCHES = [
         'idempotency_ttl_hours' => 24,
@@ -84,6 +89,14 @@ final class FakeEfaktura
         'payment_method_values' => null,
         'language_values' => null,
         'tax_treatment_values' => null,
+        // EF04: how efaktura.sk totals an invoice and what it takes in `items` (A.6 names the fields only).
+        // `line`: VAT rounded per item; `document`: per rate summary.
+        'vat_rounding' => 'line',
+        'negative_lines' => true,
+        'prices_include_vat_supported' => true,
+        'exemption_reason_required' => true,
+        // The scope `GET /peppol/recipient` needs (not published); null asks none.
+        'recipient_scope' => null,
     ];
 
     /** Keys of `customer` and of its address the fake accepts while `customer_address_strict` is on. */
@@ -640,6 +653,32 @@ final class FakeEfaktura
         return $this;
     }
 
+    /**
+     * Registers Peppol participants (`9915:<DIČ>`, `0245:<DIČ>`) the recipient lookup then finds. The organisations'
+     * own participants (their `peppol_status`) are found without this.
+     */
+    public function registerParticipant(string ...$ids): self
+    {
+        $this->state->participants = array_values(array_unique([...$this->state->participants, ...$ids]));
+
+        return $this;
+    }
+
+    public function unregisterParticipant(string ...$ids): self
+    {
+        $this->state->participants = array_values(array_diff($this->state->participants, $ids));
+
+        return $this;
+    }
+
+    /** While on, the recipient lookup answers `lookup_unavailable: true` (the directory cannot be asked). */
+    public function recipientLookupUnavailable(bool $unavailable = true): self
+    {
+        $this->state->recipientUnavailable = $unavailable;
+
+        return $this;
+    }
+
     /** Sets the organisation's Peppol state (the record `organizations/{id}` answers). */
     public function peppolStatus(string $org, array|string|null $status): self
     {
@@ -838,6 +877,7 @@ final class FakeEfaktura
         $state = new FakeState();
         $state->switches = self::SWITCHES;
         $state->registry = $seed['registry'];
+        $state->participants = $seed['participants'] ?? [];
 
         foreach ($seed['keys'] as $key => $row) {
             $state->keys[$key] = $row + ['scopes' => FakeApi::ALL_SCOPES];
