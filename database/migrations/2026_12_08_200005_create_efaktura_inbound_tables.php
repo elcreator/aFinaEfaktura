@@ -64,6 +64,7 @@ return new class () extends Migration {
                 // message id, or with `webhooks.event_identity` the provider's event id.
                 $table->char('identity', 64);
                 $table->timestamp('applied_at')->nullable();
+                $table->string('outcome', 16)->nullable(); // applied|stale (older than the state held)
                 $table->timestamp('created_at')->nullable();
                 $table->unique(['connection_id', 'identity'], 'efaktura_inbound_facts_unique');
                 $table->index(['connection_id', 'invoice_id', 'applied_at']);

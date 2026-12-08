@@ -52,7 +52,8 @@ use Illuminate\Support\Facades\DB;
  *   efaktura.sk still serves a preview then, that job is queued again);
  * - applies the recorded facts in the order of the provider's times: `delivered` (the buyer's access point received
  *   it; the only source is the webhook) with the Peppol message and transaction ids, a failed delivery, and the
- *   tax authority's report state (`REPORT_REJECTED` on a rejection);
+ *   tax authority's report state (`REPORT_REJECTED` on a rejection). A fact older than the state its dimension holds
+ *   changes nothing (no identifiers, no recipient check, no review) and is marked applied as `stale`;
  * - keeps the delivery evidence (A.16) after `SENT` and after the delivery ended. A stage counts as done only once
  *   its file is stored; a 404, an empty answer or a failure sets `evidence_next_at` with backoff
  *   (EVIDENCE_FIRST_SECONDS doubling up to EVIDENCE_MAX_SECONDS), where the poller queues the read again (payload
@@ -193,7 +194,19 @@ final class InboundJob implements JobHandlerInterface, MergesPendingPayload
 
             $applied = [];
 
+            $stale = [];
+
             foreach ($this->facts->pending($connection->id(), $invoiceId) as $fact) {
+                $current = $this->queries->find($document->id);
+
+                // Older news than the state held: applied as stale, without effect (the kernel would keep it late).
+                if ($current !== null && self::dimension($fact) !== null && DocumentRecorder::stale($current, (string) self::dimension($fact), (string) $fact->occurred_at)) {
+                    $stale[] = (int) $fact->id;
+                    $receipt['facts'][] = $fact->kind . ':' . $fact->status . ':stale';
+
+                    continue;
+                }
+
                 [$review, $done] = $this->apply($connection, $document->id, $invoice, $subjectKey, $fact);
 
                 if (!$done) {
@@ -209,6 +222,7 @@ final class InboundJob implements JobHandlerInterface, MergesPendingPayload
             }
 
             $this->facts->applied($applied);
+            $this->facts->applied($stale, InboundFacts::OUTCOME_STALE);
 
             if ($want !== null && $evidence !== null) {
                 $this->keepEvidence($document->id, $invoice, $evidence);
@@ -370,7 +384,7 @@ final class InboundJob implements JobHandlerInterface, MergesPendingPayload
         }
 
         if ($fact->status === 'not_registered') {
-            return [$this->recorder->notRegistered($connection, $documentId, $invoice, $subjectKey), true];
+            return [$this->recorder->notRegistered($connection, $documentId, $invoice, $subjectKey, [], new \DateTimeImmutable((string) $fact->occurred_at)), true];
         }
 
         $code = $fact->code !== null && preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', (string) $fact->code) === 1 ? (string) $fact->code : null;
@@ -380,6 +394,16 @@ final class InboundJob implements JobHandlerInterface, MergesPendingPayload
 
         return [new ReviewRequired(ReviewRequired::PEPPOL_DELIVERY_FAILED, "efaktura.sk reports that the Peppol delivery of invoice {$invoice->label()} failed; nothing was sent again.",
             $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $documentId] + array_filter(['code' => $code])), true];
+    }
+
+    /** The K44 dimension a fact reports on. */
+    private static function dimension(object $fact): ?string
+    {
+        return match ($fact->kind) {
+            InboundFacts::DELIVERED, InboundFacts::DELIVERY_FAILED => DocumentStatus::DELIVERY,
+            InboundFacts::REPORTING => DocumentStatus::REPORTING,
+            default => null,
+        };
     }
 
     private function applyFact(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, object $fact): ?ReviewRequired

@@ -590,3 +590,52 @@ it('replaces an endpoint subscribed to an older event list on install, and takes
         ->and(efakturaFresh($this->s, $this->connection)->config()['webhook']['events'])->toBe(WebhookEvents::SUBSCRIBED)
         ->and(($this->document)($documentId)->status(DocumentStatus::REPORTING))->toBe('failed');
 });
+
+it('keeps a newer delivery when an older failure arrives after it: the fact is stale, the buyer stays registered', function (string $code, string $review) {
+    efakturaInstallWebhook($this->s);
+    $this->fake->switch('peppol_deliver_seconds', null);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    $connection = efakturaFresh($this->s, $this->connection);
+    $delivered = ($this->body)(['invoiceId' => $invoiceId, 'messageId' => FakeWebhooks::messageId($invoiceId)], 'peppol.document.delivered');
+    $delivered['timestamp'] = '2026-12-08T10:20:00.000Z';
+    $failed = ($this->body)(['invoiceId' => $invoiceId, 'error' => ['code' => $code, 'message' => 'Doručenie zlyhalo.']], 'peppol.document.failed');
+    $failed['timestamp'] = '2026-12-08T10:10:00.000Z';
+
+    $this->s['intake']->handle($connection->publicId(), ($this->sign)($delivered, null, null, 'whd-t2'));
+    efakturaWork($this->s);
+    $this->s['intake']->handle($connection->publicId(), ($this->sign)($failed, null, null, 'whd-t1'));
+    efakturaWork($this->s);
+    $document = ($this->document)($documentId);
+    $fact = DB::table(InboundFacts::TABLE)->where('kind', InboundFacts::DELIVERY_FAILED)->first();
+
+    expect($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED)
+        ->and($document->statusTimes[DocumentStatus::DELIVERY])->toStartWith('2026-12-08T10:20:00')
+        ->and(array_filter($document->checks, static fn ($c) => $c->outcome === 'not_registered'))->toBe([])
+        ->and($fact->applied_at)->not->toBeNull()
+        ->and($fact->outcome)->toBe(InboundFacts::OUTCOME_STALE)
+        ->and(DB::table('efaktura_reviews')->where('code', $review)->count())->toBe(0);
+})->with([
+    'buyer not registered' => ['RECEIVER_NOT_REGISTERED', ReviewRequired::PEPPOL_NO_RECIPIENT],
+    'delivery failed' => ['DELIVERY_ERROR', ReviewRequired::PEPPOL_DELIVERY_FAILED],
+]);
+
+it('records a failed delivery and the recipient check at the provider time, not at the time it is applied', function () {
+    efakturaInstallWebhook($this->s);
+    $this->fake->switch('peppol_deliver_seconds', null);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    $failed = ($this->body)(['invoiceId' => $invoiceId, 'error' => ['code' => 'RECEIVER_NOT_REGISTERED', 'message' => 'Príjemca nie je registrovaný v sieti Peppol.']], 'peppol.document.failed');
+    $failed['timestamp'] = '2026-12-08T10:00:30.000Z';
+    efakturaTravel($this->fake, 7200);
+
+    $this->s['intake']->handle(efakturaFresh($this->s, $this->connection)->publicId(), ($this->sign)($failed, null, null, 'whd-nr-late'));
+    efakturaWork($this->s);
+    $document = ($this->document)($documentId);
+    $checks = array_values(array_filter($document->checks, static fn ($c) => $c->outcome === 'not_registered'));
+
+    expect($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::FAILED)
+        ->and($document->statusTimes[DocumentStatus::DELIVERY])->toStartWith('2026-12-08T10:00:30')
+        ->and($checks)->toHaveCount(1)
+        ->and($checks[0]->at)->toStartWith('2026-12-08T10:00:30');
+});

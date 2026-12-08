@@ -26,6 +26,10 @@ final class InboundFacts
     public const REPORTING = 'reporting';
     public const PARTICIPANT = 'participant';
 
+    public const OUTCOME_APPLIED = 'applied';
+    // Older than the state K44 held: recorded, without effect.
+    public const OUTCOME_STALE = 'stale';
+
     public const SOURCE_WEBHOOK = 'webhook';
     public const SOURCE_EVENTS = 'events';
 
@@ -93,10 +97,10 @@ final class InboundFacts
     }
 
     /** @param list<int> $ids */
-    public function applied(array $ids): void
+    public function applied(array $ids, string $outcome = self::OUTCOME_APPLIED): void
     {
         if ($ids !== []) {
-            $this->table()->whereIn('id', $ids)->whereNull('applied_at')->update(['applied_at' => gmdate(SentDocuments::FORMAT)]);
+            $this->table()->whereIn('id', $ids)->whereNull('applied_at')->update(['applied_at' => gmdate(SentDocuments::FORMAT), 'outcome' => $outcome]);
         }
     }
 

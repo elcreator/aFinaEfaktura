@@ -103,22 +103,42 @@ final class Poller
                 continue;
             }
 
-            // Moved first: a run that overlaps this one does not queue the same read again.
-            if ($this->sent->update($row, ['next_poll_at' => SentDocuments::utc($next), 'polls' => (int) $row->polls + 1])) {
-                $this->queue->document($connection, (string) $row->invoice_id);
+            // Moved first, so a run that overlaps this one does not queue the same read again; moved and queued in one
+            // transaction (the kernel's queue writes to the same database), so a failed enqueue leaves the row due.
+            if ($this->scheduled($row, ['next_poll_at' => SentDocuments::utc($next), 'polls' => (int) $row->polls + 1], fn () => $this->queue->document($connection, (string) $row->invoice_id))) {
                 $receipt['queued'][] = (string) $row->invoice_id;
             }
         }
 
         foreach ($this->sent->evidenceDue($connection->id(), $now, self::BATCH) as $row) {
             // A lease: if the read is lost on the way, it is queued again after it; the job sets the real next time.
-            if ($this->sent->update($row, ['evidence_next_at' => SentDocuments::utc($now->modify('+' . self::EVIDENCE_LEASE_MINUTES . ' minutes'))])) {
-                $this->queue->document($connection, (string) $row->invoice_id, true);
+            if ($this->scheduled($row, ['evidence_next_at' => SentDocuments::utc($now->modify('+' . self::EVIDENCE_LEASE_MINUTES . ' minutes'))],
+                fn () => $this->queue->document($connection, (string) $row->invoice_id, true))) {
                 $receipt['evidence'][] = (string) $row->invoice_id;
             }
         }
 
         return $receipt + $this->events($connection, $now, $force);
+    }
+
+    /**
+     * Moves a watch row's schedule and queues its read in one transaction: a failed enqueue throws and rolls the move
+     * back, so the row stays due for the next poll (the poll job is retried by the kernel).
+     *
+     * @param array<string, mixed> $values
+     * @param \Closure(): mixed $enqueue
+     */
+    private function scheduled(object $row, array $values, \Closure $enqueue): bool
+    {
+        return DB::connection()->transaction(function () use ($row, $values, $enqueue): bool {
+            if (!$this->sent->update($row, $values)) {
+                return false;
+            }
+
+            $enqueue();
+
+            return true;
+        });
     }
 
     private function scope(Connection $connection, string $stream = 'events'): CheckpointScope

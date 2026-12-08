@@ -387,7 +387,9 @@ efaktura.sk's own times, so late, repeated or reordered events change nothing tw
   then recorded as given up.
 
 The facts applied, the K44 changes and the reviews they open commit together: a review that cannot be stored leaves
-the facts to the job's retry.
+the facts to the job's retry. A fact older than the state K44 holds in its dimension (a failure reported before a
+delivery already recorded) changes nothing, opens no review and adds no recipient check; it is kept as `stale`. A
+failed delivery and the recipient check carry efaktura.sk's time, not the time they were applied.
 
 A participant event (activation failed, reception held by another provider, deactivated) sets the connection's
 health (`participant_failed`, `peppol_send_only`, `peppol_inactive`) and runs the connection check again.

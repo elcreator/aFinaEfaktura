@@ -27,6 +27,9 @@ All notable changes to this package are recorded here. The format follows
 - Webhook endpoints are subscribed to every event the processor handles, the reports in both spellings. Install
   replaces an endpoint subscribed to an older list, and so does rotation; run `efaktura:webhooks:install` after the
   upgrade.
+- A fact older than the delivery or report state K44 holds is applied as `stale`, without effect: no review, no
+  recipient check, no identifiers. Failed deliveries and recipient checks are recorded at the provider's time. A
+  watch row's schedule moves only together with the queued read.
 - An inbound fact is one by its invoice, kind, state, provider time and message id (the setting
   `webhooks.event_identity`: by the provider's event id). Two deliveries of one time under different message ids are
   both kept, and their conflict is reviewed.

@@ -38,8 +38,8 @@ use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\Download;
-use Elcreator\aFinaEfaktura\Inbound\ProviderTime;
 use Elcreator\aFinaEfaktura\Inbound\InboundQueue;
+use Elcreator\aFinaEfaktura\Inbound\ProviderTime;
 use Elcreator\aFinaEfaktura\Inbound\SentDocuments;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Orders\OrderReader;
@@ -279,7 +279,8 @@ final class DocumentRecorder
         }
 
         if ($status->notRegistered()) {
-            return ['state' => self::SEND_NOT_REGISTERED, 'review' => $this->notRegistered($connection, $documentId, $invoice, $subjectKey), 'changed' => true];
+            return ['state' => self::SEND_NOT_REGISTERED, 'review' => $this->notRegistered($connection, $documentId, $invoice, $subjectKey, [], $this->statusTime($status, $document)),
+                'changed' => true];
         }
 
         if ($status->failed()) {
@@ -330,6 +331,18 @@ final class DocumentRecorder
      * a skewed provider clock must not make the confirmation a late report). A state without a time is reported now
      * (a status time, never a legal date).
      */
+    /**
+     * Whether the document holds a state of `$dimension` reported at a later provider time than `$at`: a report of
+     * `$at` would be older news, and changes nothing.
+     */
+    public static function stale(LegalDocument $document, string $dimension, \DateTimeInterface|string $at): bool
+    {
+        $held = $document->status($dimension) === null ? null : Timestamp::parse((string) ($document->statusTimes[$dimension] ?? ''));
+        $at = is_string($at) ? (ProviderTime::parse($at) ?? Timestamp::parse($at)) : \DateTimeImmutable::createFromInterface($at);
+
+        return $held !== null && $at !== null && $held > $at;
+    }
+
     public function statusTime(PeppolStatus $status, ?LegalDocument $document = null): \DateTimeImmutable
     {
         $at = $status->at === null ? null : ProviderTime::parse($status->at);
@@ -341,23 +354,31 @@ final class DocumentRecorder
 
     /**
      * The buyer is not on Peppol after all (A.19): the same document stays, `delivery: failed`, the discovery check
-     * `not_registered`; no second invoice, no second send. Answers the review to raise.
+     * `not_registered`; no second invoice, no second send. Both are recorded at `$at`, the provider's time (now only
+     * for efaktura.sk's own answer to the send), and neither when the document holds a newer delivery state (stale()).
+     * Answers the review to raise.
+     *
+     * @param list<array<string, string>> $wakeOn more subjects the parked delivery wakes on
      */
-    /** @param list<array<string, string>> $wakeOn more subjects the parked delivery wakes on */
-    public function notRegistered(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, array $wakeOn = []): ReviewRequired
+    public function notRegistered(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, array $wakeOn = [], ?\DateTimeImmutable $at = null): ReviewRequired
     {
         $recipient = $this->queries->find($documentId)?->recipient;
         $participant = $recipient?->peppolScheme !== null && $recipient->peppolId !== null ? $recipient->peppolScheme . ':' . $recipient->peppolId : null;
+        $at ??= $this->clock->now();
 
-        DB::connection()->transaction(function () use ($documentId, $participant): void {
+        DB::connection()->transaction(function () use ($documentId, $participant, $at): void {
             $document = $this->queries->find($documentId);
 
-            if ($document !== null && $document->status(DocumentStatus::DELIVERY) !== DocumentStatus::FAILED) {
-                $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $this->clock->now(), 'recipient_not_registered', aFinaEfakturaServiceProvider::PROVIDER));
+            if ($document === null || self::stale($document, DocumentStatus::DELIVERY, $at)) {
+                return;
+            }
+
+            if ($document->status(DocumentStatus::DELIVERY) !== DocumentStatus::FAILED) {
+                $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $at, 'recipient_not_registered', aFinaEfakturaServiceProvider::PROVIDER));
             }
 
             if ($participant !== null) {
-                $this->registry->amend($documentId, checks: [RecipientCheck::discovery('not_registered', aFinaEfakturaServiceProvider::PROVIDER, $this->clock->now(), $participant)]);
+                $this->registry->amend($documentId, checks: [RecipientCheck::discovery('not_registered', aFinaEfakturaServiceProvider::PROVIDER, $at, $participant)]);
             }
         });
         self::wakeOriginal($connection->id(), $invoice->id);

@@ -133,6 +133,55 @@ it('discovers a send made before the watch existed, from the create intents, and
         ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::PEPPOL_STATUS_UNKNOWN)->count())->toBe(1);
 });
 
+it('leaves a watch row due when its read cannot be queued, and queues it on the retry', function () {
+    [$invoiceId] = ($this->send)();
+    DB::table('afina_jobs')->delete();
+    $inner = $this->s['queue'];
+    $failing = new class ($inner) implements \Elcreator\aFina\Jobs\TaskQueue {
+        public int $failures = 1;
+
+        public function __construct(private readonly \Elcreator\aFina\Jobs\TaskQueue $inner)
+        {
+        }
+
+        public function enqueue(\Elcreator\aFina\Jobs\JobRequest $request): \Elcreator\aFina\Jobs\JobId
+        {
+            if ($this->failures-- > 0) {
+                throw new \Elcreator\aFina\Jobs\JobException('The queue is down.');
+            }
+
+            return $this->inner->enqueue($request);
+        }
+
+        public function requestCancel(\Elcreator\aFina\Jobs\JobId $id): void
+        {
+            $this->inner->requestCancel($id);
+        }
+
+        public function status(\Elcreator\aFina\Jobs\JobId $id): \Elcreator\aFina\Jobs\JobStatus
+        {
+            return $this->inner->status($id);
+        }
+    };
+    $poller = new \Elcreator\aFinaEfaktura\Inbound\Poller($this->s['clients'], $this->s['checkpoints'], $this->s['queries'], $this->s['sent'], $this->s['facts'],
+        new \Elcreator\aFinaEfaktura\Inbound\InboundQueue($failing), $this->s['reviews'], $this->s['settings'], $this->s['clock']);
+    efakturaTravel($this->fake, 300);
+    $before = $this->s['sent']->find($this->connection->id(), $invoiceId);
+
+    $error = efakturaCatch(fn () => $poller->run($this->connection));
+    $kept = $this->s['sent']->find($this->connection->id(), $invoiceId);
+    $retry = $poller->run($this->connection);
+    $after = $this->s['sent']->find($this->connection->id(), $invoiceId);
+
+    expect($error)->toBeInstanceOf(\Elcreator\aFina\Jobs\JobException::class)
+        ->and($kept->next_poll_at)->toBe($before->next_poll_at)
+        ->and((int) $kept->polls)->toBe((int) $before->polls)
+        ->and($kept->revision)->toBe($before->revision)
+        ->and($retry['queued'])->toBe([$invoiceId])
+        ->and($after->next_poll_at)->not->toBe($before->next_poll_at)
+        ->and(DB::table('afina_jobs')->where('job_type', InboundJob::TYPE)->count())->toBe(1);
+});
+
 it('folds a poll and a webhook of the same invoice into one queued read', function () {
     [$invoiceId] = ($this->send)();
     efakturaTravel($this->fake, 300);
