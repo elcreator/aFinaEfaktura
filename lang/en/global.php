@@ -152,7 +152,7 @@ return [
     'error_buyer_name_missing' => 'The order names neither a company nor a person as the buyer.',
     'error_country_unknown' => 'The billing country of the order is not an ISO code that the package knows.',
     'error_buyer_ico_invalid' => "The buyer's IČO is not 8 digits, so it was left out of the invoice.",
-    'error_buyer_ids_mismatch' => "The buyer's DIČ differs from the digits of the IČ DPH.",
+    'error_buyer_ids_mismatch' => "The buyer's DIČ field does not match the IČ DPH (other digits, or another IČ DPH).",
     'error_line_name_missing' => 'An order line has neither a name nor a SKU.',
     'error_line_quantity_invalid' => 'An order line has no positive decimal quantity.',
     'error_mapping_invalid' => 'An efaktura.sk mapping value is not valid.',

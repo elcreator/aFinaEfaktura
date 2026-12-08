@@ -100,14 +100,17 @@ it('does not derive the DIČ from the IČ DPH by default, and does only when der
         ->and($foreign->customer)->not->toHaveKey('dic');
 });
 
-it('reads an IČ DPH typed into the DIČ field as the IČ DPH, never as the DIČ', function () {
+it('reads an IČ DPH typed into the DIČ field as the IČ DPH, never as the DIČ, and stops when it is another one', function () {
     $alone = ($this->build)(efakturaOrder(['customer' => efakturaCustomer(['taxId' => EFAKTURA_BUYER_VAT, 'vatId' => null])]));
-    $both = ($this->build)(efakturaOrder(['customer' => efakturaCustomer(['taxId' => 'SK2099000999'])]));
+    $same = ($this->build)(efakturaOrder(['customer' => efakturaCustomer(['taxId' => EFAKTURA_BUYER_VAT])]));
+    $other = efakturaCatch(fn () => ($this->build)(efakturaOrder(['customer' => efakturaCustomer(['taxId' => 'SK2099000999'])])));
 
     expect($alone->customer)->not->toHaveKey('dic')
         ->and($alone->customer['ic_dph'])->toBe(EFAKTURA_BUYER_VAT)
-        ->and($both->customer)->not->toHaveKey('dic')
-        ->and($both->customer['ic_dph'])->toBe(EFAKTURA_BUYER_VAT);
+        ->and($same->customer)->not->toHaveKey('dic')
+        ->and($same->customer['ic_dph'])->toBe(EFAKTURA_BUYER_VAT)
+        ->and($other)->toBeInstanceOf(ReviewRequired::class)
+        ->and($other->errorCode)->toBe(ReviewRequired::BUYER_IDS_MISMATCH);
 });
 
 it('stops for review when the DIČ differs from the digits of a Slovak IČ DPH, naming fields without values', function () {
@@ -211,5 +214,7 @@ it('compares only a Slovak IČ DPH with the DIČ', function () {
     expect((new BuyerIds(null, '2099000001', 'SK2099000001'))->mismatched())->toBeFalse()
         ->and((new BuyerIds(null, '2099000001', 'SK2099000002'))->mismatched())->toBeTrue()
         ->and((new BuyerIds(null, '2099000001', 'CZ2099000002'))->mismatched())->toBeFalse()
-        ->and((new BuyerIds(null, null, 'SK2099000002'))->mismatched())->toBeFalse();
+        ->and((new BuyerIds(null, null, 'SK2099000002'))->mismatched())->toBeFalse()
+        ->and((new BuyerIds(null, null, 'SK2099000002', taxIdAsVatId: 'SK2099000003'))->mismatched())->toBeTrue()
+        ->and((new BuyerIds(null, null, 'SK2099000002', taxIdAsVatId: 'CZ2099000003'))->mismatched())->toBeFalse();
 });

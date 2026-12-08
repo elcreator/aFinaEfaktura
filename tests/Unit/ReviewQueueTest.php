@@ -34,8 +34,8 @@ it('opens an item, counts a repeat on it with fresh details, and keeps one row',
         ->and(DB::table(ReviewQueue::TABLE)->count())->toBe(1);
 });
 
-it('counts on the row another process opened in between', function () {
-    // The other process's row, as if it won the insert.
+it('counts on an open row written by another process', function () {
+    // Another process's row, written straight to the table.
     DB::table(ReviewQueue::TABLE)->insert(['connection_id' => $this->connection->id(), 'environment' => 'test', 'code' => 'BUYER_IDS_MISMATCH',
         'subject_key' => 'order:demo-shop:1001', 'count' => 1, 'status' => 'open', 'open_marker' => true, 'created_at' => '2026-12-08 10:00:00', 'updated_at' => '2026-12-08 10:00:00']);
 

@@ -72,6 +72,8 @@ it('refuses wrong keys and values with a translated message', function (string $
     'unknown domain' => ['efaktura.number_format', 'invoice', ['id' => 1], 'mapping_domain_unknown'],
     'rate key' => [MappingDomains::VAT_RATE, 'rate:abc', ['vat_rate' => '23'], 'mapping_key_invalid'],
     'country rate key' => [MappingDomains::VAT_RATE, 'country:CZ:rate:21', ['vat_rate' => '23'], 'mapping_key_invalid'],
+    'non-canonical rate key' => [MappingDomains::VAT_RATE, 'rate:20.0', ['vat_rate' => '23'], 'mapping_key_invalid'],
+    'rate key over 100' => [MappingDomains::VAT_RATE, 'rate:120', ['vat_rate' => '23'], 'mapping_key_invalid'],
     'list value' => [MappingDomains::VAT_RATE, '*', ['23'], 'mapping_value_object'],
     'scalar value' => [MappingDomains::VAT_RATE, '*', '23', 'mapping_value_object'],
     'extra field' => [MappingDomains::VAT_RATE, '*', ['vat_rate' => '23', 'note' => 'x'], 'mapping_value_keys'],
@@ -212,7 +214,12 @@ it('writes nothing on a dry run, or when one row is invalid or repeated', functi
     [$twice] = ($this->run)(new MappingsImportCommand(), ['connection' => $this->other->id(), 'file' => $file([$good, $good])]);
     [$foreign, $foreignOut] = ($this->run)(new MappingsImportCommand(), ['connection' => $this->other->id(), 'file' => ($this->file)(['format' => 'afinafakturoid.mappings', 'version' => 1, 'mappings' => []])]);
 
+    efakturaMapping($this->connection, MappingDomains::UNIT, '*', ['unit' => 'ks'], managedBy: 'config');
+    [$dryConflict, $dryConflictOut] = ($this->run)(new MappingsImportCommand(), ['connection' => $this->connection->id(),
+        'file' => $file([['domain' => MappingDomains::UNIT, 'key' => '*', 'value' => ['unit' => 'bal']]]), '--dry-run' => true]);
+
     expect($dry)->toBe(0)->and($dryOut)->toContain('create')->toContain('Dry run')
+        ->and($dryConflict)->toBe(1)->and($dryConflictOut)->toContain('conflict')
         ->and($bad)->toBe(1)->and($badOut)->toContain('Nothing was written')
         ->and($twice)->toBe(1)
         ->and($foreign)->toBe(1)->and($foreignOut)->toContain('not an aFinaEfaktura mapping export')

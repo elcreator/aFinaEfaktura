@@ -50,7 +50,7 @@ final class BuyerPayload
         $ids = BuyerIds::of($order->customer, (bool) $this->settings->get($connection, 'buyers.derive_dic_from_vat', false));
 
         if ($ids->mismatched()) {
-            throw new ReviewRequired(ReviewRequired::BUYER_IDS_MISMATCH, "The buyer's DIČ differs from the digits of the IČ DPH; the order waits for review.",
+            throw new ReviewRequired(ReviewRequired::BUYER_IDS_MISMATCH, "The buyer's DIČ field does not match the IČ DPH; the order waits for review.",
                 self::subjectKey($order), ['fields' => ['dic', 'ic_dph']]);
         }
 

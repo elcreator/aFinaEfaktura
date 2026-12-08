@@ -65,7 +65,9 @@ final class MappingDomains
             return self::invalid('mapping_domain_unknown', ['domain' => $domain]);
         }
 
-        if (preg_match(self::KEYS[$domain], $key) !== 1 || ($domain === self::PAYMENT_METHOD && str_starts_with($key, 'kind:') && !in_array(substr($key, 5), PaymentMethod::KINDS, true))) {
+        if (preg_match(self::KEYS[$domain], $key) !== 1 || ($domain === self::PAYMENT_METHOD && str_starts_with($key, 'kind:') && !in_array(substr($key, 5), PaymentMethod::KINDS, true))
+            // Lookups use the canonical rate (`rate:20`), so `rate:20.0` would never apply.
+            || ($domain === self::VAT_RATE && str_starts_with($key, 'rate:') && self::rate(substr($key, 5)) !== substr($key, 5))) {
             return self::invalid('mapping_key_invalid', ['domain' => $domain, 'key' => $key]);
         }
 

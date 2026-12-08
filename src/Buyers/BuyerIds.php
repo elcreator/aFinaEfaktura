@@ -12,7 +12,8 @@ use Elcreator\aFina\Commerce\OrderCustomer;
  *
  * - `ico` is the IČO (`companyId`), sent only as 8 digits;
  * - `dic` is the DIČ (`taxId`) without a letter prefix. A tax id with a two-letter prefix is a VAT id typed into the
- *   DIČ field: it is no DIČ, and it goes as `ic_dph` when the order has no VAT id;
+ *   DIČ field: it is no DIČ, and it goes as `ic_dph` when the order has no VAT id; two different Slovak VAT ids
+ *   on one buyer are a mismatch;
  * - `ic_dph` is the VAT id (`vatId`).
  *
  * The IČO never stands in for the DIČ (Peppol routes by DIČ, A.20). The DIČ is taken from an `SK<10 digits>` IČ DPH
@@ -31,6 +32,7 @@ final readonly class BuyerIds
         public ?string $icDph = null,
         public bool $dicDerived = false,
         public bool $icoInvalid = false,
+        public ?string $taxIdAsVatId = null,
     ) {
     }
 
@@ -55,16 +57,21 @@ final readonly class BuyerIds
             $derived = true;
         }
 
-        return new self($ico, $dic, $icDph, $derived, $companyId !== null && $ico === null);
+        return new self($ico, $dic, $icDph, $derived, $companyId !== null && $ico === null, $prefixed ? OrderCustomer::vatIdentifier($taxId) : null);
     }
 
     /**
-     * Whether the DIČ differs from the digits of a Slovak IČ DPH. Only a Slovak IČ DPH carries the DIČ; others are
-     * not compared.
+     * Whether the ids disagree: the DIČ differs from the digits of a Slovak IČ DPH, or the tax id field holds another
+     * Slovak IČ DPH than the VAT id. Only Slovak VAT ids carry the DIČ; others are not compared.
      */
     public function mismatched(): bool
     {
-        return $this->dic !== null && $this->icDph !== null && preg_match(self::SK_VAT_ID, $this->icDph, $m) === 1 && $m[1] !== $this->dic;
+        if ($this->icDph === null || preg_match(self::SK_VAT_ID, $this->icDph, $m) !== 1) {
+            return false;
+        }
+
+        return ($this->dic !== null && $m[1] !== $this->dic)
+            || ($this->taxIdAsVatId !== null && preg_match(self::SK_VAT_ID, $this->taxIdAsVatId) === 1 && $this->taxIdAsVatId !== $this->icDph);
     }
 
     /** @return array<string, string> the fields to send */
