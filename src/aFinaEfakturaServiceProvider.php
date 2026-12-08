@@ -5,7 +5,6 @@
 namespace Elcreator\aFinaEfaktura;
 
 use Elcreator\aFina\Commerce\OrderProviderInterface;
-use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Delivery\Parking;
@@ -213,8 +212,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             // Finance pages by limit and offset; without Finance the query answers no records.
-            (new OrderPayments(static fn (OrderSnapshot $order, int $limit, int $offset): array => $app->make(PaymentQueries::class)
-                ->forOrder($order->localId, $order->environment, $order->source, null, $limit, $offset)))(...),
+            OrderPayments::fromQueries(static fn (): PaymentQueries => $app->make(PaymentQueries::class))(...),
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ConnectionRepository::class),

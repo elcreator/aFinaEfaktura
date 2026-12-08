@@ -576,9 +576,9 @@ final class InvoiceExporter
             return null;
         }
 
-        // A Finance record names exactly one order (aFina 0.1.7): only this order's records count, each in full.
+        // A Finance record names exactly one order (aFina 0.1.7): only this order's records count (source, type and id), each in full.
         $records = array_values(array_filter($all, static fn (PaymentRecord $p) => $p->provider !== 'efaktura' && $p->currency === $order->currency
-            && $p->commerceSource === $order->source && $p->orderLocalId === $order->localId));
+            && $p->commerceSource === $order->source && $p->orderLocalType === OrderReader::TYPE && $p->orderLocalId === $order->localId));
         $net = static fn (PaymentRecord $p): int => max(0, $p->capturedMinor - $p->refundedMinor);
         $sum = array_sum(array_map($net, $records));
 

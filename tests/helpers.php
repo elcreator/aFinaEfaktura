@@ -702,9 +702,10 @@ function efakturaCaptured(array $o = []): \Elcreator\aFina\Events\IntegrationEve
 }
 
 /** A Finance payment record of the suite's order. */
-function efakturaFinancePayment(int $captured, string $id, string $provider = 'card', string $currency = 'EUR', string $orderId = '1001', int $refunded = 0): \Elcreator\aFina\Finance\Payments\PaymentRecord
+function efakturaFinancePayment(int $captured, string $id, string $provider = 'card', string $currency = 'EUR', string $orderId = '1001', int $refunded = 0,
+    string $type = 'order'): \Elcreator\aFina\Finance\Payments\PaymentRecord
 {
-    return new \Elcreator\aFina\Finance\Payments\PaymentRecord($id, '', $provider, 'test', EFAKTURA_TEST_SOURCE, 'order', $orderId, $captured, $currency,
+    return new \Elcreator\aFina\Finance\Payments\PaymentRecord($id, '', $provider, 'test', EFAKTURA_TEST_SOURCE, $type, $orderId, $captured, $currency,
         $refunded > 0 ? 'partially_refunded' : 'captured', $captured, $refunded, null);
 }
 

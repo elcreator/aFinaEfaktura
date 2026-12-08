@@ -39,6 +39,7 @@ use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\Download;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
+use Elcreator\aFinaEfaktura\Orders\OrderReader;
 use Elcreator\aFinaEfaktura\Peppol\Transport;
 use Elcreator\aFinaEfaktura\Support\Clock;
 use Elcreator\aFinaEfaktura\Support\Settings;
@@ -347,7 +348,7 @@ final class DocumentRecorder
             dates: new DocumentDates($zone->getName(), $issue, $supply, null, $paidAt?->setTimezone($zone)->format('Y-m-d')),
             totals: $this->totals($invoice, $issue),
             recipient: $recipient,
-            links: [DocumentLink::order($order->source, $order->localId)],
+            links: [DocumentLink::order($order->source, $order->localId, OrderReader::TYPE)],
             identifiers: $invoice->variableSymbol !== null ? ['payment_reference' => mb_substr($invoice->variableSymbol, 0, 191)] : [],
             deadlines: $deadlines,
             checks: $check === null ? [] : [$check],

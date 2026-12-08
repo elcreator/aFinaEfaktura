@@ -39,3 +39,17 @@ it('counts a payment repeated across pages once', function () {
 
     expect($shifted(efakturaOrder()))->toHaveCount(12);
 });
+
+it('reads Finance records of the order port\'s type only, never another type with the same local id', function () {
+    efakturaBoot();
+    $row = fn (string $uuid, string $type) => [
+        'uuid' => $uuid, 'connection_id' => '0192a4f0-0000-7000-8000-00000000aaaa', 'provider' => 'card', 'environment' => 'test',
+        'commerce_source' => EFAKTURA_TEST_SOURCE, 'order_local_type' => $type, 'order_local_id' => '1001', 'context' => '{}', 'amount_minor' => 12300,
+        'currency' => 'EUR', 'ledger_kind' => 'final', 'status' => 'captured', 'captured_minor' => 12300, 'create_operation_key' => 'op-' . $uuid,
+    ];
+    \Illuminate\Support\Facades\DB::table('afina_payments')->insert([$row('0192a4f0-7c1e-7d3a-9b1e-0000000000a1', 'order'), $row('0192a4f0-7c1e-7d3a-9b1e-0000000000a2', 'subscription')]);
+
+    $records = OrderPayments::fromQueries(fn () => new \Elcreator\aFina\Finance\Payments\PaymentQueries())(efakturaOrder());
+
+    expect(array_map(fn ($p) => [$p->id, $p->orderLocalType], $records))->toBe([['0192a4f0-7c1e-7d3a-9b1e-0000000000a1', 'order']]);
+});

@@ -636,6 +636,16 @@ it('counts an external capture in full when Finance holds no record of the order
         ->and(($this->invoices)())->toHaveCount(1);
 });
 
+it('counts no Finance record of another order type with the same local id: parks, nothing issued', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(12300, '0192a4f0-7c1e-7d3a-9b1e-00000000f101', type: 'subscription')];
+
+    $outcome = ($this->deliver)(['amount' => 6150, 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-00000000f102']);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
 it('ignores a Finance record of another order', function () {
     ($this->order)();
     $this->s['financeHolder']['finance'] = [efakturaFinancePayment(12300, '0192a4f0-7c1e-7d3a-9b1e-00000000c003', orderId: '1002')];

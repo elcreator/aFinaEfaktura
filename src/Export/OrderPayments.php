@@ -5,7 +5,9 @@
 namespace Elcreator\aFinaEfaktura\Export;
 
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\Payments\PaymentRecord;
+use Elcreator\aFinaEfaktura\Orders\OrderReader;
 
 /**
  * All Finance payment records of an order, read page by page (`PaymentQueries::forOrder` pages by limit and
@@ -19,6 +21,18 @@ final readonly class OrderPayments
     /** @param \Closure(OrderSnapshot, int, int): list<PaymentRecord> $page one page: the order, the limit and the offset */
     public function __construct(private \Closure $page, private int $pageSize = self::PAGE, private int $maxPages = self::MAX_PAGES)
     {
+    }
+
+    /**
+     * Pages of Finance's payment records of the order: its source, its type (the order port's) and its id, never any
+     * type with the same id.
+     *
+     * @param \Closure(): PaymentQueries $queries
+     */
+    public static function fromQueries(\Closure $queries): self
+    {
+        return new self(static fn (OrderSnapshot $order, int $limit, int $offset): array => $queries()
+            ->forOrder($order->localId, $order->environment, $order->source, OrderReader::TYPE, $limit, $offset));
     }
 
     /** @return list<PaymentRecord>|null */

@@ -18,6 +18,12 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  */
 final class OrderReader
 {
+    /**
+     * The order type within its shop of every order the K45 order port gives (the kernel's own: `DocumentLink::order`,
+     * Finance's checkout payments): Finance records and K44 links of other types with the same local id are not this order.
+     */
+    public const TYPE = 'order';
+
     /** @param \Closure(): ?OrderProviderInterface $port the bound order port, null without an order source */
     public function __construct(private readonly \Closure $port, private readonly Settings $settings)
     {
