@@ -12,7 +12,6 @@ use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
-use Elcreator\aFinaEfaktura\Invoice\CreateIntent;
 use Elcreator\aFinaEfaktura\Export\Capture;
 use Elcreator\aFinaEfaktura\Export\InvoiceExporter;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
@@ -164,10 +163,8 @@ final class InvoiceDelivery
             try {
                 $triggerAt = Timestamp::parse($event->occurred_at);
                 $triggerAt = $triggerAt === null ? null : \DateTimeImmutable::createFromInterface($triggerAt);
-                $earlier = $this->exporter->recovering($connection, $event->source, $event->source_entity_id);
-
-                if ($earlier !== null) {
-                    return DeliveryOutcome::succeeded($this->recover($connection, $earlier, InvoiceExporter::ON_STATUS, null, $triggerAt));
+                if ($this->exporter->invoiced($connection, $event->source, $event->source_entity_id)) {
+                    return DeliveryOutcome::succeeded($this->invoicedOrder($connection, $event->source, $event->source_entity_id, InvoiceExporter::ON_STATUS, null, $triggerAt));
                 }
 
                 $order = $this->orders->read($connection, $event->source_entity_id);
@@ -201,10 +198,8 @@ final class InvoiceDelivery
             return ['skipped' => 'other_source', 'order_local_id' => $capture->orderLocalId];
         }
 
-        $earlier = $this->exporter->recovering($connection, $capture->commerceSource, $capture->orderLocalId);
-
-        if ($earlier !== null) {
-            return $this->recover($connection, $earlier, InvoiceExporter::ON_PAYMENT, $capture, null);
+        if ($this->exporter->invoiced($connection, $capture->commerceSource, $capture->orderLocalId)) {
+            return $this->invoicedOrder($connection, $capture->commerceSource, $capture->orderLocalId, InvoiceExporter::ON_PAYMENT, $capture, null);
         }
 
         $order = $this->orders->read($connection, $capture->orderLocalId);
@@ -218,29 +213,35 @@ final class InvoiceDelivery
     }
 
     /**
-     * A create that may have landed is recovered before the order's filters: a cancelled or deleted order's invoice is
-     * recorded and held (InvoiceExporter's `$orderState`), an unreadable order's is recovered from its intent alone.
+     * An order that has an invoice, or a create that may have landed, goes around the order's filters: read whatever
+     * its state, and the exporter's hold gate holds a cancelled or deleted order before any send or payment. An order
+     * that cannot be read is recovered from its create intent alone.
      *
      * @return array<string, mixed>
-     * @throws OrderRefused the order's own refusal, when its attempt is proven absent
+     * @throws OrderRefused the order's own refusal, when there is no invoice to keep
      */
-    private function recover(Connection $connection, CreateIntent $earlier, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt): array
+    private function invoicedOrder(Connection $connection, string $source, string $localId, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt): array
     {
         $client = $this->clients->forConnection($connection);
+        $earlier = $this->exporter->earlierCreate($connection, $source, $localId);
 
         // Any refusal of the order (unknown, no source, another environment) is recovered from the intent alone.
         try {
-            $order = $this->orders->readAny($connection, $earlier->orderLocalId);
+            $order = $this->orders->readAny($connection, $localId);
         } catch (OrderRefused $e) {
-            $this->exporter->recoverFromIntent($connection, $earlier, $client, 'unreadable', $e->errorCode); // returns only when proven absent
+            if ($earlier !== null) {
+                $this->exporter->recoverFromIntent($connection, $earlier, $client, 'unreadable', $e->errorCode); // returns only when proven absent
+            }
 
             throw $e;
         }
 
-        if ($order->source !== $earlier->commerceSource) {
-            $this->exporter->recoverFromIntent($connection, $earlier, $client, 'unreadable', OrderRefused::ORDER_NOT_FOUND);
+        if ($order->source !== $source) {
+            if ($earlier !== null) {
+                $this->exporter->recoverFromIntent($connection, $earlier, $client, 'unreadable', OrderRefused::ORDER_NOT_FOUND);
+            }
 
-            return ['skipped' => 'other_source', 'order_local_id' => $earlier->orderLocalId];
+            return ['skipped' => 'other_source', 'order_local_id' => $localId];
         }
 
         return $this->exporter->export($connection, $order, $client, $trigger, $capture, $triggerAt, $this->orders->state($connection, $order));

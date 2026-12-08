@@ -1000,6 +1000,75 @@ it('accepts a difference with its closed review, and holds a later other change 
         ->and(($this->invoices)())->toHaveCount(1);
 });
 
+it('holds the payment of an invoiced order cancelled since, instead of refusing the order', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->order)();
+    ($this->deliver)();
+    efakturaRunOriginalJob($this->s);
+    ($this->order)(['status' => 5]);
+
+    $held = ($this->deliver)();
+    $invoice = $this->fake->invoice(($this->invoices)()[0]['id']);
+    $details = json_decode((string) DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->value('details'), true);
+
+    expect([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and($details['fields'])->toBe(['cancelled'])
+        ->and($invoice['peppol_status'])->toBe('SENT')
+        ->and($invoice['payments'])->toBe([]);
+});
+
+it('holds the pending send of an invoiced order cancelled since on the order-event path, instead of skipping it', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
+    $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
+        '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'test']);
+    ($this->order)(['status' => 4]);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::rateLimited(), 'POST', 'peppol/send/*');
+    $first = $this->s['delivery']->order($this->s['connection']->id(), $event(4));
+    ($this->order)(['status' => 5]);
+
+    $held = $this->s['delivery']->order($this->s['connection']->id(), $event(5));
+    $invoice = ($this->invoices)()[0];
+
+    expect($first->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent')
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
+});
+
+it('holds an order event of an invoiced, sent order cancelled since, instead of skipping it', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
+    $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
+        '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'test']);
+    ($this->order)(['status' => 4]);
+    $first = $this->s['delivery']->order($this->s['connection']->id(), $event(4));
+    ($this->order)(['status' => 5]);
+
+    $held = $this->s['delivery']->order($this->s['connection']->id(), $event(5));
+    $details = json_decode((string) DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->value('details'), true);
+
+    expect($first->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($this->fake->invoice(($this->invoices)()[0]['id'])['peppol_status'])->toBe('QUEUED')
+        ->and([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and($details['fields'])->toBe(['cancelled']);
+});
+
+it('fails closed when the K44 document of the invoice is gone: a review, no payment', function () {
+    ($this->order)();
+    ($this->deliver)();
+    efakturaRunOriginalJob($this->s);
+    $documentId = $this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder());
+    DB::table('afina_documents')->where('uuid', $documentId)->delete();
+
+    $held = ($this->deliver)();
+    $invoice = $this->fake->invoice(($this->invoices)()[0]['id']);
+    $review = DB::table('efaktura_reviews')->where('code', 'LEGAL_DOCUMENT_MISSING')->first();
+
+    expect([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'LEGAL_DOCUMENT_MISSING'])
+        ->and($review)->not->toBeNull()
+        ->and(json_decode($review->details, true))->toMatchArray(['document_id' => $documentId, 'invoice_id' => $invoice['id']])
+        ->and($invoice['payments'])->toBe([]);
+});
+
 it('leaves an order pinned to another connection to that connection, issuing nothing', function () {
     $order = ($this->order)();
     $this->s['router']->pin($order, new \Elcreator\aFinaEfaktura\Routing\RouteDecision('0192a4f0-7c1e-7d3a-9b1e-0000000000ee', 'rule'));

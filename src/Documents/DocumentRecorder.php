@@ -192,6 +192,27 @@ final class DocumentRecorder
     }
 
     /**
+     * The invoice's K44 document must exist before its send or a payment: a stored reference to a document that is
+     * gone fails closed with the parking review LEGAL_DOCUMENT_MISSING, woken by the order or the original.
+     *
+     * @throws ReviewRequired LEGAL_DOCUMENT_MISSING
+     */
+    public function requireDocument(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): void
+    {
+        if ($this->queries->find($documentId) === null) {
+            throw self::missing($connection, $order, $invoice, $documentId);
+        }
+    }
+
+    private static function missing(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): ReviewRequired
+    {
+        return new ReviewRequired(ReviewRequired::LEGAL_DOCUMENT_MISSING, "aFina no longer finds the legal document {$documentId} of efaktura.sk invoice {$invoice->label()};"
+            . ' nothing is sent and no payment is posted until it is back.', BuyerPayload::subjectKey($order),
+            ['order_id' => $order->localId, 'invoice_id' => $invoice->id, 'document_id' => $documentId], true,
+            [['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId], self::originalSubject($connection->id(), $invoice->id)]);
+    }
+
+    /**
      * Payments wait until the invoice is final (spec §12.1, decision 8): for a Peppol invoice the send confirmed
      * (`submission: accepted`), then the legal original kept or given up; for an invoice without Peppol its original
      * kept or given up. A Peppol send that failed, or one the job gave up on unconfirmed, never lets a payment through.
@@ -207,7 +228,7 @@ final class DocumentRecorder
         $subjectKey = BuyerPayload::subjectKey($order);
 
         if ($document === null) {
-            return;
+            throw self::missing($connection, $order, $invoice, $documentId); // never a pass
         }
 
         if ($peppol && $document->status(DocumentStatus::SUBMISSION) !== DocumentStatus::ACCEPTED) {

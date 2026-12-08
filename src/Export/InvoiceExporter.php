@@ -136,10 +136,17 @@ final class InvoiceExporter
             $this->recipient($connection, $order, $peppol), $check, $trigger === self::ON_PAYMENT ? $capture?->paidAt : null);
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->label(), 'document_id' => $documentId, 'peppol' => $peppol ? 'expected' : 'not_expected']
             + $receipt + array_filter(['adopted' => $invoice->adopted ?: null]);
-        // Recorded in K44 as issued; the send and the payments pass the hold gate first, whatever path issued it.
+        $sending = $peppol && ($meta['sent'] ?? false) !== true;
+
+        // Recorded in K44 as issued; a send or a payment needs its K44 document. Every delivery of the invoiced
+        // order passes the hold gate, whatever path issued the invoice.
+        if ($sending || $capture !== null) {
+            $this->documents->requireDocument($connection, $order, $invoice, $documentId);
+        }
+
         $this->gate($connection, $order, $invoice, $orderState);
 
-        if ($peppol && ($meta['sent'] ?? false) !== true) {
+        if ($sending) {
             $receipt['sent'] = $this->sender->send($connection, $order, $invoice, $documentId)['status'];
         }
 
@@ -260,15 +267,19 @@ final class InvoiceExporter
     }
 
     /**
-     * A create of the order that may have landed (pending) or was answered (created) without the order's invoice
-     * reference yet, or held by the gate: it goes before every filter of the order
-     * (cancelled, deleted, status), as the invoice exists or may exist and its hold is kept by the exporter.
+     * Whether the order has an invoice in the connection, or a create that may have landed: its reference, or a create
+     * intent pending or created. Such an order goes around every filter of the order (cancelled, deleted, status) to
+     * export(), whose hold gate holds what may no longer be sent or paid; only an order without one keeps the filters.
      */
-    public function recovering(Connection $connection, string $source, string $localId): ?CreateIntent
+    public function invoiced(Connection $connection, string $source, string $localId): bool
     {
-        $intent = $this->issuer->unsettledFor($connection, $source, $localId);
+        return $this->earlierCreate($connection, $source, $localId) !== null || $this->references->existsFor($connection, $source, $localId);
+    }
 
-        return $intent !== null && ($intent->held() || !$this->references->existsFor($connection, $source, $localId)) ? $intent : null;
+    /** The order's create intent, pending (may have landed) or created; null when there is none or it failed. */
+    public function earlierCreate(Connection $connection, string $source, string $localId): ?CreateIntent
+    {
+        return $this->issuer->unsettledFor($connection, $source, $localId);
     }
 
     /**
