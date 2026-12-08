@@ -30,8 +30,8 @@ use Psr\Log\NullLogger;
  * - only a client built for the check (`$checking`) passes its GET health reads (organisations, one organisation,
  *   webhooks) in any other status, past the quota and the throttle, so the check works while the connection waits;
  * - every other request, the same paths from any other client included, needs an active or degraded connection. A
- *   used-up monthly quota under `quota.on_exhausted=defer` throttles the connection until the next month and answers
- *   QuotaExhausted; under `continue` it is logged once a day. A throttled
+ *   used-up monthly quota under `quota.on_exhausted=defer` throttles the connection until the next month, opens the
+ *   review QUOTA_EXHAUSTED once and answers QuotaExhausted; under `continue` it is logged once a day. A throttled
  *   connection answers RateLimited until its window ends.
  *
  * After an answer: one call counted (a failure to count is logged, never thrown, so an accepted write is never
@@ -96,7 +96,12 @@ final class ConnectionGuard implements RequestGuard
 
         if ($this->quota->exhausted($current)) {
             if ($this->quota->onExhausted($current) === 'defer') {
-                $this->connections->throttle($current->id(), $resume);
+                if ($current->throttledUntil()?->getTimestamp() !== $resume->getTimestamp()) {
+                    // The first call held back this month: later ones neither count up nor reopen a resolved item.
+                    $this->connections->throttle($current->id(), $resume);
+                    $this->reviews?->open($current->id(), $current->environment(), ReviewQueue::QUOTA_EXHAUSTED, 'month:' . $this->quota->month($current),
+                        ['resume_at' => $resume->format('Y-m-d\TH:i:s\Z')]);
+                }
 
                 throw new QuotaExhausted(max(1, $resume->getTimestamp() - $now->getTimestamp()),
                     'The monthly efaktura.sk calls of the connection are used up; requests wait until ' . $resume->format('Y-m-d H:i') . ' UTC.');

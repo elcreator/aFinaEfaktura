@@ -194,7 +194,8 @@ it('throttles to next month and opens one review item on API_LIMIT_EXCEEDED', fu
 
     expect($again)->toBeInstanceOf(QuotaExhausted::class)
         ->and($this->s['quota']->exhausted($this->connection))->toBeTrue()
-        ->and($this->fake->calls('GET', '/v1/agent/invoices'))->toHaveCount(1);
+        ->and($this->fake->calls('GET', '/v1/agent/invoices'))->toHaveCount(1)
+        ->and((int) $this->s['reviews']->openItems($this->connection->id())[0]['count'])->toBe(1);
 
     expect($this->s['manager']->test($this->connection->id())->check->checks['codes'])->toContain('quota_exhausted');
 
@@ -280,4 +281,20 @@ it('holds the organisation and webhook reads of a business client back too; only
     $this->s['clients']->forConnection(efakturaFresh($this->s, $this->connection), checking: true)->get('/v1/agent/organizations');
 
     expect($this->fake->calls('GET', '/v1/agent/organizations'))->toHaveCount(1);
+});
+
+it('opens one review item when the local count uses the month up, however many calls wait', function () {
+    ($this->calls)(1000);
+
+    foreach (range(1, 3) as $ignored) {
+        expect(efakturaCatch(fn () => ($this->client)()->get('/v1/agent/invoices')))->toBeInstanceOf(QuotaExhausted::class);
+    }
+
+    $items = $this->s['reviews']->openItems($this->connection->id());
+
+    expect($items)->toHaveCount(1)
+        ->and($items[0]['code'])->toBe(ReviewQueue::QUOTA_EXHAUSTED)
+        ->and($items[0]['subject_key'])->toBe('month:2026-12')
+        ->and((int) $items[0]['count'])->toBe(1)
+        ->and($this->fake->calls())->toBe([]);
 });
