@@ -253,7 +253,7 @@ final class DocumentRecorder
                 'subject_key' => BuyerPayload::subjectKey($order), 'commerce_source' => $order->source, 'order_id' => $order->localId,
                 'queued_at' => Timestamp::format($this->clock->now())],
             new ExecutionContext(aFinaEfakturaServiceProvider::SOURCE, $connection->id(), $connection->environment()),
-            'original:' . $connection->id() . ':' . $invoice->id,
+            'original:' . $connection->id() . ':' . rawurlencode($invoice->id),
             Carbon::instance($this->clock->now())->addSeconds(self::JOB_DELAY_SECONDS)->toIso8601String(),
             new RetryPolicy(self::JOB_ATTEMPTS, self::JOB_DELAY_SECONDS, 1800),
         ));

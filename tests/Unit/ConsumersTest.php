@@ -125,3 +125,44 @@ it('parks a capture on AWAITING_SENT through the outbox and the worker, and post
         ->and($invoice['payments'])->toHaveCount(1)
         ->and($invoice['status'])->toBe('paid');
 });
+
+it('parks a payment of two orders on the one held for Peppol, and resumes it when that review is resolved', function () {
+    $held = efakturaCustomer(['taxId' => '2099000002', 'vatId' => 'SK2099000002', 'companyId' => '99000002', 'company' => 'Held Buyer s.r.o.']);
+    $this->s['orders']->put(efakturaOrder(['localId' => '1001', 'customer' => $held, 'reference' => 'DEMO-1001']));
+    $this->s['orders']->put(efakturaOrder(['localId' => '1002', 'reference' => 'DEMO-1002']));
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new \Elcreator\aFina\Delivery\DeliveryWorker($this->s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+        new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+    $allocation = fn (string $id) => new \Elcreator\aFina\Events\Payments\PaymentAllocation(EFAKTURA_TEST_SOURCE, $id, 12300);
+
+    // A direct delivery shows the subjects the event parks on.
+    $direct = $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured(['amount' => 24600, 'factId' => 'fact-direct',
+        'allocations' => [[EFAKTURA_TEST_SOURCE, '1001', 12300], [EFAKTURA_TEST_SOURCE, '1002', 12300]]]));
+    $review = DB::table('efaktura_reviews')->where('code', 'PEPPOL_NO_RECIPIENT')->first();
+    $subjects = array_map(fn ($w) => $w->toArray(), $direct->wakeOn);
+
+    $this->s['publisher']->publish(\Elcreator\aFina\Events\Payments\PaymentEvents::captured('afina', '0192a4f0-7c1e-7d3a-9b1e-00000000dddd', '2026-12-08T09:30:00.000Z',
+        new \Elcreator\aFina\Events\Money(24600, 'EUR'), 'final', 'card', 'ch_2', 'test', [$allocation('1001'), $allocation('1002')], [], 'card', 'fact-two', [], false,
+        ['captured_at' => '2026-12-08T09:30:00.000Z']));
+    $worker();
+    $parked = DB::table('afina_deliveries')->first();
+    $before = count($this->fake->invoices());
+    $this->fake->registerParticipant('9915:2099000002');
+    $this->s['reviews']->resolve((int) $review->id, 'operator-1', 'The buyer registered for Peppol.');
+    $worker();
+    $resumed = DB::table('afina_deliveries')->first();
+    $wake = \Elcreator\aFinaEfaktura\Review\ReviewQueue::wakeSubject((int) $review->id)->toArray();
+
+    expect($direct->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($subjects)->toContain(['source' => EFAKTURA_TEST_SOURCE, 'entity_type' => 'order', 'entity_id' => '1001'])
+        ->and($subjects)->toContain($wake)
+        ->and($parked->status)->toBe('parked')
+        ->and(json_decode($parked->wake_on, true))->toContain($wake)
+        ->and($before)->toBe(1)
+        ->and(array_column($this->fake->invoices(), 'order_number'))->toEqualCanonicalizing(['DEMO-1002', 'DEMO-1001'])
+        // Resumed: now it waits only for the Peppol sends to be confirmed, before posting the payments.
+        ->and($resumed->sends)->toBe($parked->sends + 1)
+        ->and($resumed->park_code)->toBe('AWAITING_SENT')
+        ->and(json_decode($resumed->wake_on, true))->not->toContain($wake);
+});

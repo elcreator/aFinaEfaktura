@@ -11,9 +11,21 @@ it('bounds a long key by a hash of the whole instead of cutting the order away, 
 
     expect($a->factRef)->not->toBe($b->factRef)
         ->and(strlen($a->factRef))->toBe(Capture::REF_MAX)
-        ->and($a->factRef)->toBe(substr($long . ':1001', 0, 156) . '/h-' . substr(hash('sha256', $long . ':1001'), 0, 32))
+        ->and($a->factRef)->toBe(substr($long . ':demo-shop:1001', 0, 156) . '/h-' . substr(hash('sha256', $long . ':demo-shop:1001'), 0, 32))
         ->and(Capture::ref($a->factRef))->toBe($a->factRef)
-        ->and([$short[0]->factRef, $short[1]->factRef])->toBe(['fact-1:1001', 'fact-1:1002']);
+        ->and([$short[0]->factRef, $short[1]->factRef])->toBe(['fact-1:demo-shop:1001', 'fact-1:demo-shop:1002']);
+});
+
+it('encodes the parts of a ref, so no fact id, source or order id can make two allocations share one', function () {
+    $refs = fn (string $fact, array $allocations) => array_map(fn ($c) => $c->factRef,
+        Capture::fromEvent(efakturaCaptured(['factId' => $fact, 'amount' => 200, 'allocations' => $allocations])));
+
+    $sources = $refs('f', [['shop-a', '1', 100], ['shop-b', '1', 100]]);
+    $colons = [...$refs('f:shop', [['x', '1', 100], ['y', '1', 100]]), ...$refs('f', [['shop:x', '1', 100], ['shop:y', '1', 100]])];
+
+    expect($sources)->toBe(['f:shop-a:1', 'f:shop-b:1'])
+        ->and(count(array_unique($colons)))->toBe(4)
+        ->and(Capture::fromEvent(efakturaCaptured(['factId' => 'f:shop-a:1']))[0]->factRef)->toBe('f%3Ashop-a%3A1');
 });
 
 it('refuses a view that dropped an incomplete allocation instead of taking it for no order or a part of the orders', function () {

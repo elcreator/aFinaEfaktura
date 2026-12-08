@@ -78,9 +78,10 @@ final class InvoiceDelivery
     /**
      * A payment of several orders: each order on its own, so one that waits or fails holds back none of the others.
      * An order that fails permanently gets a review on its own subject with the failure's code (durable and visible),
-     * and the event still parks on the subjects of the waiting orders; it fails permanently only when none is left
-     * waiting. A failure that may pass retries the whole event. When it runs again, the orders already done are found
-     * by their references and payments, without a write to efaktura.sk.
+     * and the event still parks on the subjects of the waiting orders, including those parked on a review (held for
+     * Peppol), so resolving that review resumes them; it fails permanently only when none is left waiting. A failure
+     * that may pass retries the whole event. When it runs again, the orders already done are found by their references
+     * and payments, without a write to efaktura.sk.
      *
      * @param list<Capture> $captures
      */
@@ -98,7 +99,18 @@ final class InvoiceDelivery
                 $waits[] = $e;
                 $receipts[] = ['order_local_id' => $capture->orderLocalId, 'waiting' => $e->errorCode];
             } catch (ReviewRequired $e) {
-                $receipts[] = ['order_local_id' => $capture->orderLocalId] + (array) $this->reviews->settle($e, $connection)->receipt;
+                $settled = $this->reviews->settle($e, $connection);
+
+                if ($settled->kind === DeliveryOutcome::PARKED) {
+                    $order = ['source' => $capture->commerceSource, 'entity_type' => 'order', 'entity_id' => $capture->orderLocalId];
+                    $waits[] = new WaitingFor($e->errorCode, $settled->error,
+                        [$order, ...array_map(static fn ($w) => is_array($w) ? $w : $w->toArray(), $settled->wakeOn)]);
+                    $receipts[] = ['order_local_id' => $capture->orderLocalId, 'waiting' => $e->errorCode];
+
+                    continue;
+                }
+
+                $receipts[] = ['order_local_id' => $capture->orderLocalId] + (array) $settled->receipt;
             } catch (\Throwable $e) {
                 $outcome = $this->fail($connection, $e);
 

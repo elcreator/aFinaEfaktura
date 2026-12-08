@@ -94,8 +94,9 @@ final readonly class Capture
                 $fact->provider,
                 $fact->methodCode,
                 \DateTimeImmutable::createFromInterface($paidAt),
-                // Several orders of one payment get one efaktura.sk payment each.
-                self::ref($count === 1 ? $factRef : $factRef . ':' . $allocation->orderLocalId),
+                // Several orders of one payment get one efaktura.sk payment each; encoded parts keep the ref unambiguous.
+                self::ref($count === 1 ? rawurlencode($factRef)
+                    : rawurlencode($factRef) . ':' . rawurlencode($allocation->commerceSource) . ':' . rawurlencode($allocation->orderLocalId)),
                 $paymentId,
                 $event->event_id,
                 $finance,

@@ -91,7 +91,7 @@ final class PaymentPoster
         }
 
         $paidOn = $capture->paidAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
-        $key = Keys::bounded('afinaefaktura/' . $connection->id() . '/invoice.payment/' . $invoice->id . '/fact-' . $capture->factRef);
+        $key = Keys::bounded('afinaefaktura/' . $connection->id() . '/invoice.payment/' . rawurlencode($invoice->id) . '/fact-' . $capture->factRef);
         $intent = $this->intents->claim($connection, $invoice->id, $capture->money->amount_minor, $remaining, $capture->financePaymentId, $currency, $paidOn, $capture->factRef, $key);
 
         if ($intent === null || $intent->status === PaymentIntents::VOID) {

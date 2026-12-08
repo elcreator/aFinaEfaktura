@@ -62,7 +62,8 @@ final class InvoiceIssuer
 
     public static function key(Connection $connection, OrderSnapshot $order): string
     {
-        return Keys::bounded('afinaefaktura/' . $connection->id() . '/invoice.create/order-' . $order->source . '-' . $order->localId);
+        // Each free part is URL-encoded, so `/` separates them unambiguously (`shop-a`/`1` vs `shop`/`a-1`).
+        return Keys::bounded('afinaefaktura/' . $connection->id() . '/invoice.create/order/' . rawurlencode($order->source) . '/' . rawurlencode($order->localId));
     }
 
     /**
@@ -88,7 +89,7 @@ final class InvoiceIssuer
             connectionId: $connection->id(),
             environment: $connection->environment(),
             accountKey: $connection->accountKey(),
-            target: 'order:' . substr(hash('sha256', $order->source . ':' . $order->localId), 0, 32),
+            target: 'order:' . substr(hash('sha256', rawurlencode($order->source) . ':' . rawurlencode($order->localId)), 0, 32),
             recovery: RecoveryStrategy::QUERY,
         );
 

@@ -113,6 +113,18 @@ it('reads efaktura.sk amounts as decimal strings or numbers exactly, and keeps n
         ->and(IssuedInvoice::fromArray($invoice->toArray()))->toEqual($invoice);
 });
 
+it('keys the create of an order by its URL-encoded source and id, so no two orders share a key', function () {
+    efakturaBoot();
+    $s = efakturaServices(FakeEfaktura::seeded());
+    $connection = efakturaKeyConnection($s);
+    $key = fn (string $source, string $id) => \Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer::key($connection, efakturaOrder(['source' => $source, 'localId' => $id]));
+
+    expect($key('shop-a', '123'))->not->toBe($key('shop', 'a-123'))
+        ->and($key('shop', 'a/123'))->not->toBe($key('shop/a', '123'))
+        ->and($key('shop', '123'))->toEndWith('/invoice.create/order/shop/123')
+        ->and(strlen($key('shop', str_repeat('9', 300))))->toBeLessThanOrEqual(191);
+});
+
 it('sends the first create attempt under the operation key and later ones under the key and the attempt', function () {
     $row = (object) ['id' => 1, 'operation_key' => 'afinaefaktura/c/invoice.create/order-shop-1', 'issue_date' => '2027-01-05', 'order_revision' => '1',
         'payload_hash' => str_repeat('a', 64), 'status' => 'pending', 'attempt' => 1, 'attempt_at' => '2027-01-05 10:00:00', 'invoice_id' => null];

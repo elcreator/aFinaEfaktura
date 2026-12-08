@@ -62,7 +62,7 @@ final class PeppolSender
 
     public static function key(Connection $connection, string $invoiceId): string
     {
-        return Keys::bounded('afinaefaktura/' . $connection->id() . '/peppol.send/' . $invoiceId);
+        return Keys::bounded('afinaefaktura/' . $connection->id() . '/peppol.send/' . rawurlencode($invoiceId));
     }
 
     /**
