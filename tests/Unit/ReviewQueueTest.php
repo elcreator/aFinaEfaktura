@@ -1,0 +1,151 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/*
+ * The review queue on `efaktura_reviews` (spec §20.3): one open item per connection, code and subject, closing
+ * frees the slot, details without personal data, and settle() ending or parking a delivery.
+ */
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Http\OutcomeMapper;
+use Elcreator\aFinaEfaktura\Review\ReviewItem;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
+use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    efakturaBoot();
+    $this->queue = new ReviewQueue();
+    $this->connection = efakturaBareConnection(FakeEfaktura::ORG);
+    $this->raise = fn (string $code = 'BUYER_IDS_MISMATCH', string $subject = 'order:demo-shop:1001', array $details = []) => $this->queue->raise($this->connection->id(), 'test', $code, $subject, $details);
+});
+
+it('opens an item, counts a repeat on it with fresh details, and keeps one row', function () {
+    $first = ($this->raise)(details: ['fields' => ['dic']]);
+    $again = ($this->raise)(details: ['fields' => ['dic', 'ic_dph']]);
+
+    expect($first->isOpen())->toBeTrue()
+        ->and($first->count)->toBe(1)
+        ->and($again->id)->toBe($first->id)
+        ->and($again->count)->toBe(2)
+        ->and($again->details)->toBe(['fields' => ['dic', 'ic_dph']])
+        ->and(DB::table(ReviewQueue::TABLE)->count())->toBe(1);
+});
+
+it('counts on the row another process opened in between', function () {
+    // The other process's row, as if it won the insert.
+    DB::table(ReviewQueue::TABLE)->insert(['connection_id' => $this->connection->id(), 'environment' => 'test', 'code' => 'BUYER_IDS_MISMATCH',
+        'subject_key' => 'order:demo-shop:1001', 'count' => 1, 'status' => 'open', 'open_marker' => true, 'created_at' => '2026-12-08 10:00:00', 'updated_at' => '2026-12-08 10:00:00']);
+
+    $item = ($this->raise)();
+
+    expect($item->count)->toBe(2)->and(DB::table(ReviewQueue::TABLE)->count())->toBe(1);
+});
+
+it('keeps items of other codes, subjects and connections apart', function () {
+    $a = ($this->raise)();
+    $b = ($this->raise)('BUYER_ICO_INVALID');
+    $c = ($this->raise)(subject: 'order:demo-shop:1002');
+    $d = $this->queue->raise(efakturaBareConnection('org-b')->id(), 'test', 'BUYER_IDS_MISMATCH', 'order:demo-shop:1001');
+
+    expect(array_unique([$a->id, $b->id, $c->id, $d->id]))->toHaveCount(4);
+});
+
+it('resolves with a resolution and dismisses, refuses closing twice, and opens a new item when the problem returns', function () {
+    $item = ($this->raise)();
+
+    $resolved = $this->queue->resolve($item->id, 'manager:7', 'Buyer confirmed the DIČ; order corrected.', ['action' => 'order_corrected', 'basis_note' => 'phone call']);
+    $twice = efakturaCatch(fn () => $this->queue->dismiss($item->id, 'manager:7', 'again'));
+    $new = ($this->raise)();
+    $dismissed = $this->queue->dismiss($new->id, 'manager:7', 'Duplicate order.');
+
+    expect($resolved->status)->toBe(ReviewItem::RESOLVED)
+        ->and($resolved->resolvedBy)->toBe('manager:7')
+        ->and($resolved->resolution)->toBe(['action' => 'order_corrected', 'basis_note' => 'phone call'])
+        ->and($twice)->toBeInstanceOf(\RuntimeException::class)
+        ->and($new->id)->not->toBe($item->id)
+        ->and($new->count)->toBe(1)
+        ->and($dismissed->status)->toBe(ReviewItem::DISMISSED)
+        ->and($dismissed->resolution)->toBeNull()
+        ->and($this->queue->findOpen($this->connection->id(), 'BUYER_IDS_MISMATCH', 'order:demo-shop:1001'))->toBeNull();
+});
+
+it('needs an operator and a reason to close, and masks email addresses in the reason', function () {
+    $item = ($this->raise)();
+
+    expect(efakturaCatch(fn () => $this->queue->resolve($item->id, '', 'x')))->toBeInstanceOf(\InvalidArgumentException::class)
+        ->and(efakturaCatch(fn () => $this->queue->resolve($item->id, 'manager:7', ' ')))->toBeInstanceOf(\InvalidArgumentException::class)
+        ->and($this->queue->resolve($item->id, 'manager:7', 'Asked buyer@example.test')->reason)->not->toContain('buyer@example.test');
+});
+
+it('refuses malformed codes and subject keys', function (string $code, string $subject) {
+    expect(efakturaCatch(fn () => ($this->raise)($code, $subject)))->toBeInstanceOf(\InvalidArgumentException::class);
+})->with([
+    ['buyer_ids', 'order:1'],
+    ['AB', 'order:1'],
+    ['BUYER_IDS_MISMATCH', ''],
+    ['BUYER_IDS_MISMATCH', str_repeat('x', 129)],
+]);
+
+it('lists open items by pages and filters, and those of one subject', function () {
+    $ids = [];
+
+    foreach (range(1, 5) as $n) {
+        $ids[] = ($this->raise)(subject: "order:demo-shop:{$n}")->id;
+    }
+
+    $ico = ($this->raise)('BUYER_ICO_INVALID', 'order:demo-shop:1');
+    $this->queue->dismiss($ids[4], 'manager:7', 'done');
+    $page1 = $this->queue->pending($this->connection->id(), null, 2);
+    $page2 = $this->queue->pending($this->connection->id(), null, 2, end($page1)->id);
+
+    expect(array_map(static fn (ReviewItem $i) => $i->id, $page1))->toBe([$ids[0], $ids[1]])
+        ->and(array_map(static fn (ReviewItem $i) => $i->id, $page2))->toBe([$ids[2], $ids[3]])
+        ->and($this->queue->pending(null, 'BUYER_ICO_INVALID'))->toHaveCount(1)
+        ->and($this->queue->pending('other'))->toBe([])
+        ->and(array_map(static fn (ReviewItem $i) => $i->code, $this->queue->openFor($this->connection->id(), 'order:demo-shop:1')))->toBe(['BUYER_IDS_MISMATCH', 'BUYER_ICO_INVALID'])
+        ->and($this->queue->find($ico->id)?->code)->toBe('BUYER_ICO_INVALID')
+        ->and($this->queue->find(999))->toBeNull();
+});
+
+it('stores ids and field names only: personal keys, nested data and long strings are dropped or cut', function () {
+    $details = ['fields' => ['dic', 'ic_dph'], 'buyer_email' => 'buyer@example.test', 'name' => 'Jana', 'phone' => '+421900000001', 'street' => 'Testová 1',
+        'postalCode' => '81101', 'nested' => ['a' => 1], 'note' => 'Contact buyer@example.test', 'long' => str_repeat('a', 300), 'count' => 3, 'flag' => true];
+
+    foreach (range(1, 30) as $n) {
+        $details["k{$n}"] = $n;
+    }
+
+    $safe = ReviewQueue::safeDetails($details);
+
+    expect($safe)->not->toHaveKeys(['buyer_email', 'name', 'phone', 'street', 'postalCode', 'nested'])
+        ->and($safe['fields'])->toBe(['dic', 'ic_dph'])
+        ->and($safe['note'])->not->toContain('buyer@example.test')
+        ->and(strlen($safe['long']))->toBeLessThanOrEqual(200)
+        ->and($safe['count'])->toBe(3)
+        ->and($safe['flag'])->toBeTrue()
+        ->and($safe)->toHaveCount(ReviewQueue::MAX_DETAILS)
+        ->and(($this->raise)(details: $details)->details)->toBe($safe);
+});
+
+it('settles a review into a succeeded delivery with the item id, or a park when it waits for an event', function () {
+    $done = $this->queue->settle(new ReviewRequired('BUYER_IDS_MISMATCH', 'DIČ differs.', 'order:demo-shop:1001', ['fields' => ['dic', 'ic_dph']]), $this->connection);
+    $item = $this->queue->findOpen($this->connection->id(), 'BUYER_IDS_MISMATCH', 'order:demo-shop:1001');
+    $wake = ['source' => 'afinaefaktura', 'entity_type' => 'review', 'entity_id' => '1'];
+    $parked = $this->queue->settle(new ReviewRequired('PEPPOL_NO_RECIPIENT', 'Not on Peppol.', 'order:demo-shop:1002', [], true, [$wake]), $this->connection);
+
+    expect($done->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($done->receipt)->toBe(['review' => 'BUYER_IDS_MISMATCH', 'review_id' => $item->id])
+        ->and($parked->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($parked->code)->toBe('PEPPOL_NO_RECIPIENT')
+        ->and($parked->wakeOn)->toHaveCount(1)
+        ->and($this->queue->pending($this->connection->id()))->toHaveCount(2);
+});
+
+it('maps a review without a queue to a permanent failure with its remedy', function () {
+    $outcome = (new OutcomeMapper())->map(new ReviewRequired('BUYER_IDS_MISMATCH', 'DIČ differs.', 'order:demo-shop:1001'));
+
+    expect([$outcome->kind, $outcome->remedy])->toBe([DeliveryOutcome::PERMANENT, 'aFinaEfaktura::global.remedy_buyer_ids_mismatch']);
+});

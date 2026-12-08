@@ -187,3 +187,23 @@ it('serves the OAuth endpoints over HTTP: registration, and an authorize that re
         ->and($unknown->status)->toBe(400)
         ->and($unknown->headers)->not->toHaveKey('Location');
 });
+
+it('takes the EF03 switches over HTTP and keeps their defaults for a state file written before them', function () {
+    $server = ($this->server)();
+    $server->respond('POST', '/__fake/reset', [], '');
+    $state = json_decode((string) file_get_contents($this->stateFile), true);
+    $state['switches'] = array_diff_key($state['switches'], array_flip(['customer_address_strict', 'item_description_max', 'payment_method_values']));
+    file_put_contents($this->stateFile, json_encode($state));
+    $body = efakturaInvoiceBody(['payment_method' => 'cash']);
+    $body['items'][0]['description'] = str_repeat('a', 50);
+
+    $before = ($this->server)()->respond('POST', '/v1/agent/invoices', efakturaFakeHeaders(), (string) json_encode($body));
+    $server->respond('POST', '/__fake/switches', [], json_encode(['payment_method_values' => 'bank_transfer,card', 'item_description_max' => 40, 'customer_address_strict' => false]));
+    $after = ($this->server)()->respond('POST', '/v1/agent/invoices', efakturaFakeHeaders(), (string) json_encode($body));
+    $fields = array_column(json_decode($after->body, true)['error']['details'], 'field');
+
+    expect($before->status)->toBe(201)
+        ->and($after->status)->toBe(400)
+        ->and($fields)->toBe(['items[0].description', 'payment_method'])
+        ->and(json_decode((string) file_get_contents($this->stateFile), true)['switches']['item_description_max'])->toBe(40);
+});

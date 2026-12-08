@@ -77,7 +77,18 @@ final class FakeEfaktura
         'organization_fields' => 'full',
         'peppol_status_field' => true,
         'webhooks_list' => true,
+        // EF03: what efaktura.sk accepts in `customer` and `items` (A.6 names the fields, not their limits or values).
+        'customer_address_strict' => true,
+        'item_description_max' => 255,
+        // Comma-separated accepted values; null accepts any non-empty value.
+        'payment_method_values' => null,
+        'language_values' => null,
+        'tax_treatment_values' => null,
     ];
+
+    /** Keys of `customer` and of its address the fake accepts while `customer_address_strict` is on. */
+    public const CUSTOMER_KEYS = ['name', 'ico', 'dic', 'ic_dph', 'address', 'email', 'phone', 'made_up_details'];
+    public const ADDRESS_KEYS = ['street', 'city', 'postalCode', 'country'];
 
     /** Request keys the journal masks at any depth. */
     private const SECRET_KEYS = ['api_key', 'x-api-key', 'authorization', 'token', 'access_token', 'refresh_token', 'id_token', 'client_secret', 'webhook_secret', 'secret', 'signature', 'x-webhook-signature', 'password', 'code_verifier', 'verificationtokenhex', 'migrationcode'];

@@ -40,7 +40,9 @@ return [
         'scopes' => ['invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download'],
     ],
 
-    // First matching rule picks the connection of an order (currency, language, domain, payer country).
+    // First matching rule picks the connection of an order: ['match' => ['currency' => 'EUR', 'country' => ['SK']],
+    // 'connection' => '<connection id, organisation id, account key or config key>'] on currency, lang, domain and
+    // country (billing). A matching rule whose connection is not usable parks the order, it never falls through.
     'routing' => ['rules' => []],
 
     // Shop status codes; `commerce_source` pins the order source when several are bound.
@@ -55,7 +57,9 @@ return [
         'derive_dic_from_vat' => false,
     ],
 
-    'items' => ['unit' => 'ks', 'send_ean' => false, 'discount_line_name' => ['en' => 'Discount']],
+    // `unit` unless an efaktura.unit mapping says otherwise. `send_ean` has no effect yet: aFina's order lines carry
+    // no EAN. `description_max` cuts line names (efaktura.sk publishes no limit).
+    'items' => ['unit' => 'ks', 'send_ean' => false, 'discount_line_name' => ['en' => 'Discount'], 'description_max' => 255],
 
     // Rates efaktura.sk accepts; never 0 % by default. Null price mode refuses (PRICE_MODE_UNKNOWN).
     'tax' => ['allowed_rates' => ['0', '5', '19', '23'], 'prices_include_tax_default' => null],

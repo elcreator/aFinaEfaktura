@@ -181,13 +181,13 @@ it('throttles to next month and opens one review item on API_LIMIT_EXCEEDED', fu
 
     $e = efakturaCatch(fn () => ($this->client)()->get('/v1/agent/invoices'));
     $stored = efakturaFresh($this->s, $this->connection);
-    $items = $this->s['reviews']->openItems($this->connection->id());
+    $items = $this->s['reviews']->pending($this->connection->id());
 
     expect($e)->toBeInstanceOf(QuotaExhausted::class)
         ->and($stored->throttledUntil()?->format('Y-m-d\TH:i\Z'))->toBe('2026-12-31T23:05Z')
         ->and($items)->toHaveCount(1)
-        ->and($items[0]['code'])->toBe(ReviewQueue::QUOTA_EXHAUSTED)
-        ->and($items[0]['subject_key'])->toBe('month:2026-12');
+        ->and($items[0]->code)->toBe(ReviewQueue::QUOTA_EXHAUSTED)
+        ->and($items[0]->subjectKey)->toBe('month:2026-12');
 
     // efaktura.sk's word holds over the local count (1 of 1 000) until the month ends.
     $again = efakturaCatch(fn () => ($this->client)()->get('/v1/agent/invoices'));
@@ -195,7 +195,7 @@ it('throttles to next month and opens one review item on API_LIMIT_EXCEEDED', fu
     expect($again)->toBeInstanceOf(QuotaExhausted::class)
         ->and($this->s['quota']->exhausted($this->connection))->toBeTrue()
         ->and($this->fake->calls('GET', '/v1/agent/invoices'))->toHaveCount(1)
-        ->and((int) $this->s['reviews']->openItems($this->connection->id())[0]['count'])->toBe(1);
+        ->and($this->s['reviews']->pending($this->connection->id())[0]->count)->toBe(1);
 
     expect($this->s['manager']->test($this->connection->id())->check->checks['codes'])->toContain('quota_exhausted');
 
@@ -290,11 +290,11 @@ it('opens one review item when the local count uses the month up, however many c
         expect(efakturaCatch(fn () => ($this->client)()->get('/v1/agent/invoices')))->toBeInstanceOf(QuotaExhausted::class);
     }
 
-    $items = $this->s['reviews']->openItems($this->connection->id());
+    $items = $this->s['reviews']->pending($this->connection->id());
 
     expect($items)->toHaveCount(1)
-        ->and($items[0]['code'])->toBe(ReviewQueue::QUOTA_EXHAUSTED)
-        ->and($items[0]['subject_key'])->toBe('month:2026-12')
-        ->and((int) $items[0]['count'])->toBe(1)
+        ->and($items[0]->code)->toBe(ReviewQueue::QUOTA_EXHAUSTED)
+        ->and($items[0]->subjectKey)->toBe('month:2026-12')
+        ->and($items[0]->count)->toBe(1)
         ->and($this->fake->calls())->toBe([]);
 });
