@@ -264,6 +264,56 @@ it('records the alternative path on an issued invoice whose send was refused: de
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
 });
 
+it('fetches the alternative original once after an accepted send turned out unregistered, and the Peppol-mode job never overwrites it', function () {
+    $this->fake->switch('receiver_not_registered_on', 'status');
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeout(), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    $this->fake->unregisterParticipant(...EF07_PARTICIPANTS);
+    efakturaTravel($this->fake, 60);
+    ($this->deliver)();
+    efakturaTravel($this->fake, 60);
+    $peppolJob = DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->orderByDesc('id')->first();
+    $refused = efakturaRunOriginalJob($this->s);
+    $review = ($this->review)('PEPPOL_NO_RECIPIENT');
+
+    $this->actions->act((int) $review->id, 'alternative', 'manager:7', 'Buyer accepts the XML by e-mail.', $this->consent);
+    $before = count($this->fake->calls('GET', 'invoices/*/xml'));
+    $stored = efakturaRunOriginalJob($this->s);
+    $again = efakturaRunOriginalJob($this->s);
+    $old = $this->s['originalJob']->execute(new \Elcreator\aFina\Jobs\JobRequest(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB, 1, json_decode($peppolJob->payload, true),
+        new \Elcreator\aFina\Jobs\ExecutionContext('afinaefaktura', $this->s['connection']->id(), 'test'), '', '',
+        new \Elcreator\aFina\Jobs\RetryPolicy(3, 60, 1800)), efakturaRuntime(1));
+    $document = ($this->documentOf)();
+    $originals = array_filter($document->files, fn (DocumentFile $f) => $f->role === DocumentFile::ORIGINAL);
+
+    expect($refused->kind)->toBe('permanent')
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(2)
+        ->and(DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->where('deduplication_key', 'like', '%:alternative')->count())->toBe(1)
+        ->and($stored->result)->toBe(['original' => 'stored', 'path' => 'alternative'])
+        ->and($again->kind)->toBe('succeeded')
+        ->and($old->result)->toBe(['original' => 'superseded', 'path' => 'alternative'])
+        ->and($this->fake->calls('GET', 'invoices/*/xml'))->toHaveCount($before + 1)
+        ->and($originals)->toHaveCount(1)
+        ->and($this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder())['original_source'])->toBe('preview')
+        ->and(DB::table('efaktura_reviews')->where('code', 'DOCUMENT_CHANGED_AFTER_ISSUE')->count())->toBe(0);
+});
+
+it('takes implied consent, and lets the operator record the buyer\'s receipt after the alternative hand-over', function () {
+    $id = ($this->hold)();
+    $this->actions->act($id, 'alternative', 'manager:7', 'Buyer paid the e-mailed invoices before without objection.', ['channel' => 'email', 'basis' => 'implied', 'consent_on' => '2026-12-01']);
+    ($this->deliver)();
+    $document = ($this->documentOf)();
+    efakturaTravel($this->fake, 60);
+
+    $received = $this->manual->record($this->s['connection'], $document->id, 'delivery', 'delivered', 'manager:7', 'Buyer confirmed receipt by e-mail.');
+
+    expect($this->s['reviews']->find($id)->resolution['basis'])->toBe('implied')
+        ->and($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::SENT)
+        ->and($received['applied'])->toBeTrue()
+        ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED);
+});
+
 it('refuses the alternative path once the transitional regime has ended', function () {
     $id = ($this->hold)();
     efakturaFreeze($this->fake, '2030-07-01T08:00:00Z');
@@ -301,6 +351,26 @@ it('warns of a held invoice\'s issue deadline three days before and once after i
         ->and(DB::table('efaktura_deadlines')->where('kind', 'issue_by')->value('status'))->toBe('missed')
         ->and($this->s['reviews']->find($id)->isOpen())->toBeTrue()
         ->and(($this->invoices)())->toBe([]);
+});
+
+it('checks every open row in one run, page after page, also when the first page stays open', function () {
+    $rows = [];
+
+    foreach (range(1, DeadlineWatcher::BATCH + 1) as $i) {
+        // The first page only warns (the rows stay open), the last row is already missed.
+        $rows[] = ['connection_id' => $this->s['connection']->id(), 'environment' => 'test', 'commerce_source' => EFAKTURA_TEST_SOURCE, 'order_local_id' => (string) (5000 + $i),
+            'kind' => HoldDeadlines::ISSUE_BY, 'due_on' => $i > DeadlineWatcher::BATCH ? '2026-12-07' : '2026-12-10', 'status' => HoldDeadlines::OPEN];
+    }
+
+    foreach (array_chunk($rows, 100) as $chunk) {
+        DB::table(HoldDeadlines::TABLE)->insert($chunk);
+    }
+
+    $report = $this->watcher->run($this->s['connection']);
+
+    expect($report['ISSUE_DEADLINE_NEAR'])->toBe(DeadlineWatcher::BATCH)
+        ->and($report['ISSUE_DEADLINE_MISSED'])->toBe(1)
+        ->and(DB::table(HoldDeadlines::TABLE)->where('order_local_id', (string) (5001 + DeadlineWatcher::BATCH))->value('status'))->toBe(HoldDeadlines::MISSED);
 });
 
 it('closes the issue deadline of a held order once its invoice exists, raising nothing', function () {

@@ -21,6 +21,9 @@ read no more, the 30 days a report is awaited, the evidence retry window, `deadl
   https://static.slov-lex.sk/static/SK/ZZ/2025/385/vyhlasene_znenie.print.html
 - **FS-FAQ-EFAKT:** Finančná správa, eFaktúra FAQ (Informácia, 2026-11-20):
   https://www.financnasprava.sk/_img/pfsedit/Dokumenty_PFS/Zverejnovanie_dok/Aktualne/DPH/2026/2026.11.20_009_DPH_2026_IM_FAQ_eFakt.pdf
+- **FS-FAQ-9-2025:** Finančná správa, FAQ 9/DPH/2025/IM on e-invoicing, file dated 2026-11-04 (the example numbers
+  below are from it):
+  https://www.financnasprava.sk/_img/pfsedit/Dokumenty_PFS/Zverejnovanie_dok/Aktualne/DPH/2026/2026.11.04_009_DPH_IM_FaQ__eFakt.pdf
 - **NRSR-1454:** a government bill, parliamentary print 1454 (delivered 2026-08-27), NR SR:
   https://www.nrsr.sk/web/Page.aspx?CPT=1454&CisObdobia=9&ZakZborID=13&sid=zakony%2Fzakon
 - **EU-2025-516:** Council Directive (EU) 2025/516 (VAT in the digital age), EUR-Lex:
@@ -78,6 +81,7 @@ All entries were checked on 2026-12-08 against these sources. The research was d
     - for a domestic reverse charge, not the rate and the tax;
     - for an amending invoice, the original's number and what changed.
   - **Deemed fulfilled (ods. 11):** the duty counts as met when the e-invoice is handed to the delivery service.
+    This concerns the report only: § 85o deems no delivery to the buyer on that handover.
   - **Exceptions (ods. 14):** narrow ones, such as an obvious mistake corrected, or a proven technical failure of the
     provider followed by prompt reporting.
 - **Version relied on:** SK-222-2004 consolidated from 2027-01-01.
@@ -132,9 +136,28 @@ All entries were checked on 2026-12-08 against these sources. The research was d
     `Documents\HoldDeadlines`) and its review text;
   - `Deadlines\DeadlineWatcher`: the reviews `ISSUE_DEADLINE_NEAR` and `ISSUE_DEADLINE_MISSED`;
   - the basis `DocumentRecorder::BASIS_ISSUE` of the K44 `issue_by` deadline.
-- **unverified:** § 85o ods. 8, and the FAQ example on the issue deadline of an invoice held for a recipient outside
-  the delivery service, were not checked. The package counts the 15 days of ods. 6 from the delivery date in either
-  case.
+- **Buyer outside the delivery service:** no provision gives a fresh deadline for it. Ods. 6 písm. a) counts 15
+  days from the supply and písm. b) from receipt of an advance.
+  - § 85o ods. 8 is a different exception: the deadline of ods. 6 or 7 counts as met if the invoice is issued within
+    15 days after the buyer later notifies that it is a person to whom an invoice was due. It is no restart when an
+    identified buyer joins Peppol.
+  - Guidance (FS-FAQ-9-2025, example 74): creating the file is not enough; the invoice must be made available for
+    delivery within the period.
+  - The package therefore keeps the held invoice's `issue_by` at 15 days from the supply and never moves it.
+  - Checked on 2026-12-08 (owner's legal check).
+
+## LB-SK-EINV-SENDFAIL: a send refused for an unregistered buyer (guidance)
+
+- **Jurisdiction:** Slovakia.
+- **Source:** FS-FAQ-9-2025, example 42 and Part II technical example 9 (**guidance**).
+- **Summary:**
+  - When the supplier sends through the delivery service and delivery fails because the recipient is not
+    registered, the supplier's sending obligation is considered fulfilled despite the error.
+  - This is the authority's interpretation. It does not make the failed transmission a delivery to the buyer.
+- **Checked:** 2026-12-08.
+- **Used in:**
+  - `Peppol\NoRecipientActions::sendAnyway()` and the README's `send_anyway`: the refusal is kept as K44
+    `delivery: failed` with the discovery check, as evidence of the attempt, never as a delivery.
 
 ## LB-SK-EINV-CONSENT: another channel needs the recipient's consent (2027-01-01 to 2030-06-30)
 
@@ -143,15 +166,24 @@ All entries were checked on 2026-12-08 against these sources. The research was d
 - **Provision:**
   - § 85o ods. 2: issuing needs no consent, sending other than through a delivery service needs it;
   - § 85o ods. 1: the transitional regime from 2027-01-01 to 2030-06-30.
-- **Quote:** not given, **unverified**. The summary below is from the owner's legal check; the exact words of ods. 2
-  on the consent were not checked.
-- **Guidance:** FS-FAQ-EFAKT, examples 61–62: the structured invoice may go by another channel the parties agreed.
+- **Quote:** § 85o ods. 2, second and third sentences: „Vyhotovenie elektronickej faktúry nepodlieha súhlasu
+  príjemcu plnenia. Zaslanie elektronickej faktúry iným spôsobom než doručovacou službou podlieha súhlasu príjemcu
+  plnenia.“
+- **Guidance:**
+  - FS-FAQ-EFAKT, examples 61–62: the structured invoice may go by another channel the parties agreed.
+  - FS-FAQ-9-2025, example 75: consent may be written, in a contract, by electronic communication, or implied
+    (konkludentne). A second sending after an attempted Peppol delivery is treated as making the same invoice
+    available again, not as a new invoice; the FAQ gives no clear exemption from consent for it.
 - **Summary:**
   - The e-invoice is still issued in the structured format. Only the way it reaches the recipient changes.
-  - Sending it by e-mail, post or a portal needs the recipient's consent. The law names no form for it, so the
-    package records the channel, the kind of evidence, the date and who recorded it.
+  - Sending it by e-mail, post or a portal needs the recipient's consent. The law prescribes no form for it, so
+    the package records the channel, the kind of consent (`implied` included), the date and who recorded it.
+  - What is sent must still be the structured e-invoice (§ 85o ods. 4 písm. a), b)): a plain PDF or paper invoice
+    is no substitute, so the package keeps the format and the UBL.
+  - § 85o deems no delivery for another channel. The K44 `delivery: sent` of this path records the operator's
+    decision to hand the invoice over; a later manual `delivered` records its receipt.
   - Whether the same holds after 2030-06-30 is not known; the package refuses the path from 2030-07-01.
-- **Version relied on:** SK-222-2004 consolidated from 2027-01-01.
+- **Version relied on:** SK-222-2004 consolidated from 2027-01-01; checked on 2026-12-08.
 - **Used in:**
   - `peppol.alternative_until` (config, `2030-06-30`);
   - `Peppol\NoRecipientActions::alternative()` and `efaktura:hold … alternative`: the consent fields
@@ -206,9 +238,5 @@ All entries were checked on 2026-12-08 against these sources. The research was d
    penalties from 2027-01-01 (LB-SK-EINV-1454)?
 2. `deadlines.issue_days` follows § 85o ods. 6 (15 days) until 2030-06-30. Should the package already plan the
    ten days of § 73 from 2030-07-01 (LB-SK-EINV-ISSUE)?
-3. The exact words of § 85o ods. 2 on the recipient's consent, and whether a form is required for it
-   (LB-SK-EINV-CONSENT).
-4. Does § 85o ods. 8, or an FAQ example, set another issue deadline for an invoice held because the recipient is
-   outside the delivery service (LB-SK-EINV-ISSUE)?
-5. Does another channel stay open after 2030-06-30, or should `peppol.alternative_until` move
-   (LB-SK-EINV-CONSENT)?
+3. Does another channel stay open after 2030-06-30, or should `peppol.alternative_until` move
+   (LB-SK-EINV-CONSENT)? The package closes it then, pending confirmation.

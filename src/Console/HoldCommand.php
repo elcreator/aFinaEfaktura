@@ -22,7 +22,7 @@ class HoldCommand extends Command
         . ' {--reason= : Why (kept with the review)}'
         . ' {--actor=console:cli : Who decides (manager:<id>, mcp:<id> or console:<id>)}'
         . ' {--channel= : alternative: email, post, portal, in_person or other}'
-        . ' {--basis= : alternative: how the buyer consented: written, email, contract, terms or other}'
+        . ' {--basis= : alternative: how the buyer consented: written, email, contract, terms, implied or other}'
         . ' {--consent-on= : alternative: the day the buyer consented, YYYY-MM-DD}';
 
     protected $description = 'Decide on an efaktura.sk invoice held because the buyer is not registered in Peppol.';

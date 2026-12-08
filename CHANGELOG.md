@@ -15,7 +15,8 @@ All notable changes to this package are recorded here. The format follows
   `deadlines.report_days` is set, `PEPPOL_STATUS_UNKNOWN` after `peppol.status_alert_hours`);
   `efaktura:peppol:record` for a delivery state or the buyer's answer by hand; the setting
   `peppol.alternative_until`; the review `PAYMENT_WITHOUT_SENT`; the migration extending `efaktura_deadlines`; the
-  fake's switch `unsent_ubl_download`; LB-SK-EINV-CONSENT in `docs/legal-basis.md`.
+  fake's switch `unsent_ubl_download`; LB-SK-EINV-CONSENT (§ 85o ods. 2 quoted, consent of any form,
+  `implied` included) and LB-SK-EINV-SENDFAIL (guidance) in `docs/legal-basis.md`.
 
 - Webhooks and statuses (EF06): `efaktura:webhooks:install` and `efaktura:webhooks:rotate` (the signing secret stored
   from efaktura.sk's answer, rotation by a second endpoint), a verifier for the kernel's webhook route (HMAC over

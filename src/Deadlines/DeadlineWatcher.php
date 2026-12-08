@@ -57,18 +57,26 @@ final class DeadlineWatcher
         $now = $this->clock->now();
         $today = $now->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
 
-        foreach ($this->holds->openRows($connection, $limit) as $row) {
-            $moved = match ((string) $row->kind) {
-                HoldDeadlines::ISSUE_BY => $this->issueBy($connection, $row, $today),
-                HoldDeadlines::REPORT_BY => $this->reportBy($connection, $row, $today),
-                HoldDeadlines::STATUS_BY => $this->statusBy($connection, $row, $now),
-                default => null,
-            };
+        // Every open row in one run, a page at a time by id: rows that stay open must not hide the later ones.
+        $afterId = 0;
 
-            if ($moved !== null) {
-                $report[$moved]++;
+        do {
+            $rows = $this->holds->openRows($connection, $limit, $afterId);
+
+            foreach ($rows as $row) {
+                $afterId = (int) $row->id;
+                $moved = match ((string) $row->kind) {
+                    HoldDeadlines::ISSUE_BY => $this->issueBy($connection, $row, $today),
+                    HoldDeadlines::REPORT_BY => $this->reportBy($connection, $row, $today),
+                    HoldDeadlines::STATUS_BY => $this->statusBy($connection, $row, $now),
+                    default => null,
+                };
+
+                if ($moved !== null) {
+                    $report[$moved]++;
+                }
             }
-        }
+        } while (count($rows) >= max(1, $limit));
 
         return $report;
     }

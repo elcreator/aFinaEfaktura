@@ -217,7 +217,8 @@ final class DocumentRecorder
      */
     public function alternativeDelivery(Connection $connection, string $source, string $localId, IssuedInvoice $invoice, string $documentId, array $decision, string $subjectKey): void
     {
-        // The status is the hand-over on this path, so it is dated now; the decision keeps its own time.
+        // `sent` records the operator's decision to hand the invoice over (dated now; the decision keeps its own time),
+        // not a receipt: a later manual `delivered` records that. § 85o deems no delivery (LB-SK-EINV-CONSENT).
         $at = $this->clock->now();
         $decidedAt = Timestamp::parse((string) ($decision['at'] ?? '')) ?? (strtotime((string) ($decision['at'] ?? '')) !== false
             ? new \DateTimeImmutable((string) $decision['at'], new \DateTimeZone('UTC')) : $at);
@@ -567,7 +568,8 @@ final class DocumentRecorder
             1,
             $round === 0 ? $payload : ['round' => $round] + $payload,
             new ExecutionContext(aFinaEfakturaServiceProvider::SOURCE, $connection->id(), $connection->environment()),
-            'original:' . $connection->id() . ':' . rawurlencode($invoiceId) . ($round === 0 ? '' : ':r' . $round),
+            // The alternative mode has its own key: a queued or finished Peppol-mode job must not swallow it.
+            'original:' . $connection->id() . ':' . rawurlencode($invoiceId) . (($payload['alternative'] ?? false) === true ? ':alternative' : '') . ($round === 0 ? '' : ':r' . $round),
             Carbon::instance($this->clock->now())->addSeconds(max(1, $delaySeconds))->toIso8601String(),
             new RetryPolicy(self::JOB_ATTEMPTS, self::JOB_DELAY_SECONDS, self::JOB_MAX_DELAY_SECONDS),
         ));

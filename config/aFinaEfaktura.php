@@ -105,8 +105,8 @@ return [
         // Owner decision (Q3, 2026-12-08): a buyer not on Peppol is put on hold with a notification, a deadline
         // and a required operator action. Never a silent PDF, never a second invoice.
         'on_not_registered' => 'hold',
-        // The operator's alternative path for a held invoice (efaktura:hold … alternative: delivered outside Peppol with
-        // the buyer's consent, § 85o ods. 2) is offered until the transitional regime of § 85o ods. 1 ends
+        // The operator's alternative path for a held invoice (efaktura:hold … alternative: the same structured invoice sent
+        // outside Peppol with the buyer's consent, § 85o ods. 2) is offered until the transitional regime of § 85o ods. 1 ends
         // (LB-SK-EINV-CONSENT, docs/legal-basis.md).
         'alternative_until' => '2030-06-30',
         'preflight' => true,

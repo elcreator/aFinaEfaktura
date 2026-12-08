@@ -357,7 +357,7 @@ return [
     'console_hold_recheck_unknown' => 'efaktura.sk could not look the buyer up now; review :review stays open. Try again later.',
     'console_hold_send_anyway_decided' => 'Review :review is resolved: the held delivery issues the invoice and sends it through Peppol (or run efaktura:invoice). If efaktura.sk refuses it, the review opens again for the issued invoice.',
     'console_hold_alternative_decided' => 'Review :review is resolved: the held delivery issues the invoice without a Peppol send (or run efaktura:invoice). Deliver it to the buyer as agreed; its payment is not posted automatically.',
-    'console_hold_alternative_delivered' => 'Review :review is resolved: the issued invoice is recorded as delivered by you outside Peppol. Its payment is not posted automatically.',
+    'console_hold_alternative_delivered' => 'Review :review is resolved: the issued invoice is recorded as handed over by you outside Peppol (delivery: sent); record its receipt with efaktura:peppol:record. Its payment is not posted automatically.',
     'record_status_refused' => 'Only :allowed can be recorded by hand.',
     'record_time_future' => 'The time is in the future.',
     'record_time_invalid' => 'The time is not a date and time, such as 2026-12-08T10:00:00+01:00.',

@@ -80,6 +80,11 @@ final class OriginalFetchJob implements JobHandlerInterface
             return $this->alternative($connection, $document, $invoice, $p, $request, $runtime);
         }
 
+        // Superseded by the alternative path: its own job keeps the original, this one never replaces it.
+        if (($this->references->metadataFor($connection, (string) ($p['commerce_source'] ?? ''), (string) ($p['order_id'] ?? ''))['delivery_path'] ?? null) === HoldDeadlines::ALTERNATIVE) {
+            return JobOutcome::succeeded(['original' => 'superseded', 'path' => 'alternative']);
+        }
+
         try {
             if ($peppol && $document->status(DocumentStatus::SUBMISSION) !== DocumentStatus::ACCEPTED) {
                 return $this->confirm($connection, $document, $invoice, $p, $request, $runtime);

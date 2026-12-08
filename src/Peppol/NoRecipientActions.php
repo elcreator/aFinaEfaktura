@@ -53,8 +53,11 @@ final class NoRecipientActions
     /** How the invoice reaches the buyer on the alternative path. */
     public const CHANNELS = ['email', 'post', 'portal', 'in_person', 'other'];
 
-    /** How the buyer consented to it (the correspondence itself is never stored). */
-    public const BASES = ['written', 'email', 'contract', 'terms', 'other'];
+    /**
+     * How the buyer consented to it (the correspondence itself is never stored). The law prescribes no form; FS FAQ
+     * example 75 names written, contract, electronic and implied consent (LB-SK-EINV-CONSENT).
+     */
+    public const BASES = ['written', 'email', 'contract', 'terms', 'implied', 'other'];
 
     public function __construct(
         private readonly ReviewQueue $reviews,
@@ -105,7 +108,13 @@ final class NoRecipientActions
         return ['action' => self::RECHECK, 'outcome' => $result->outcome, 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
     }
 
-    /** @return array<string, string|int> */
+    /**
+     * Issue and try the Peppol send once. The tax authority's guidance (FS FAQ example 42, Part II technical example 9;
+     * LB-SK-EINV-SENDFAIL) counts a send refused for an unregistered buyer as the sending duty met; it is still no
+     * delivery to the buyer, so K44 records `delivery: failed`.
+     *
+     * @return array<string, string|int>
+     */
     public function sendAnyway(int $reviewId, string $actor, string $reason): array
     {
         [$item, $connection, $actor, $reason] = $this->open($reviewId, $actor, $reason);

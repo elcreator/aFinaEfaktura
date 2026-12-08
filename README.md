@@ -354,12 +354,14 @@ recorded with who took it (`manager:<id>`, `mcp:<id>` or `console:<id>`):
 - `recheck` asks efaktura.sk afresh, past the cached answer. A buyer found now resolves the review, and the parked
   delivery issues and sends the invoice. Otherwise the review stays open.
 - `send_anyway` issues the invoice and tries the Peppol send once. A refusal is recorded (`delivery: failed`) and
-  opens the issued-stage review; the send is never repeated.
-- `alternative --channel=email|post|portal|in_person|other --basis=written|email|contract|terms|other
+  opens the issued-stage review; the send is never repeated. The tax authority counts such a refused send as the
+  sending duty met (guidance, LB-SK-EINV-SENDFAIL), but it is no delivery to the buyer.
+- `alternative --channel=email|post|portal|in_person|other --basis=written|email|contract|terms|implied|other
   --consent-on=YYYY-MM-DD` records that the buyer agreed to receive the e-invoice another way
   ([legal basis](docs/legal-basis.md), LB-SK-EINV-CONSENT). The invoice is issued in the same structured format with
-  no Peppol send, K44 records `delivery: sent` by the operator, and the UBL efaktura.sk serves (a preview before
-  `SENT`) is kept as the original. The consent date may not lie in the future, and the path is refused from
+  no Peppol send (a plain PDF is no substitute), K44 records `delivery: sent` by the operator, and the UBL
+  efaktura.sk serves (a preview before `SENT`) is kept as the original. `sent` records the operator's decision to
+  hand the invoice over, not its receipt; `efaktura:peppol:record … delivery delivered` records that later. The consent date may not lie in the future, and the path is refused from
   2030-07-01 (`peppol.alternative_until`). The package sends no e-mail and makes no second invoice: handing the
   invoice over is the operator's. No payment is posted to efaktura.sk for such an invoice
   (`PAYMENT_WITHOUT_SENT`), as a payment there follows only a confirmed send.
