@@ -43,13 +43,13 @@ final readonly class BuyerIds
         }
 
         $companyId = OrderCustomer::identifier($customer->companyId);
-        $taxId = OrderCustomer::identifier($customer->taxId);
-        $vatId = OrderCustomer::vatIdentifier($customer->vatId);
+        $taxId = self::normalized($customer->taxId);
+        $vatId = self::normalized($customer->vatId);
 
         $ico = $companyId !== null && preg_match('~^\d{8}$~', $companyId) === 1 ? $companyId : null;
         $prefixed = $taxId !== null && preg_match('~^[A-Za-z]{2}~', $taxId) === 1;
         $dic = $prefixed ? null : $taxId;
-        $icDph = $vatId ?? ($prefixed ? OrderCustomer::vatIdentifier($taxId) : null);
+        $icDph = $vatId ?? ($prefixed ? $taxId : null);
         $derived = false;
 
         if ($deriveDic && $dic === null && $icDph !== null && preg_match(self::SK_VAT_ID, $icDph, $m) === 1) {
@@ -57,26 +57,35 @@ final readonly class BuyerIds
             $derived = true;
         }
 
-        return new self($ico, $dic, $icDph, $derived, $companyId !== null && $ico === null, $prefixed ? OrderCustomer::vatIdentifier($taxId) : null);
+        return new self($ico, $dic, $icDph, $derived, $companyId !== null && $ico === null, $prefixed ? $taxId : null);
     }
 
     /**
-     * Whether the ids disagree: the tax id field holds another VAT id than the VAT id field (any country, compared
-     * without spaces, dashes and dots and case-blind), or the DIČ differs from the digits of a Slovak IČ DPH. Only a
-     * Slovak IČ DPH carries the DIČ.
+     * A tax or VAT id as it is checked and sent: without spaces, dots and dashes, in upper case (`SK 2099.000-001` is
+     * `SK2099000001`); null when nothing is left.
+     */
+    public static function normalized(?string $id): ?string
+    {
+        $id = strtoupper((string) preg_replace('~[\s\p{Zs}.\-]+~u', '', (string) $id));
+
+        return $id === '' ? null : $id;
+    }
+
+    /**
+     * Whether the ids disagree: the tax id field holds another VAT id than the VAT id field (any country), or the DIČ
+     * differs from the digits of a Slovak IČ DPH. Only a Slovak IČ DPH carries the DIČ. Ids are compared normalized.
      */
     public function mismatched(): bool
     {
-        if ($this->taxIdAsVatId !== null && $this->icDph !== null && self::comparable($this->taxIdAsVatId) !== self::comparable($this->icDph)) {
+        $icDph = self::normalized($this->icDph);
+        $taxIdAsVatId = self::normalized($this->taxIdAsVatId);
+        $dic = self::normalized($this->dic);
+
+        if ($taxIdAsVatId !== null && $icDph !== null && $taxIdAsVatId !== $icDph) {
             return true;
         }
 
-        return $this->dic !== null && $this->icDph !== null && preg_match(self::SK_VAT_ID, $this->icDph, $m) === 1 && $m[1] !== $this->dic;
-    }
-
-    private static function comparable(string $vatId): string
-    {
-        return strtoupper((string) preg_replace('~[\s.\-]+~u', '', $vatId));
+        return $dic !== null && $icDph !== null && preg_match(self::SK_VAT_ID, $icDph, $m) === 1 && $m[1] !== $dic;
     }
 
     /** @return array<string, string> the fields to send */

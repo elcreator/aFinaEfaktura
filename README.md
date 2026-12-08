@@ -172,6 +172,8 @@ order stored them:
 | `email`, `phone` | only when `buyers.send_contact` allows it (on for companies, off for private persons), and only valid ones (phone in E.164) |
 
 - The three ids stay apart. The IČO never stands in for the DIČ: Peppol finds the buyer by the DIČ.
+- DIČ and IČ DPH are checked and sent without spaces, dots and dashes, in upper case (`sk 2099.000.001` goes as
+  `SK2099000001`).
 - A tax id typed with an `SK` prefix is an IČ DPH, not a DIČ. It is sent as `ic_dph` if the order has no VAT id.
 - If the DIČ differs from the digits of a Slovak IČ DPH, or the tax id field holds another VAT id than the VAT id field, the
   order stops and a review item `BUYER_IDS_MISMATCH` is opened.

@@ -73,10 +73,13 @@ final class BuyerPayload
         return new Buyer($customer, $isCompany, $country, $ids, $findings);
     }
 
-    /** The review subject of an order, bounded to the queue's limit. */
+    /**
+     * The review subject of an order, bounded to the queue's limit. Each part is URL-encoded, so a colon inside the
+     * source or the order id cannot make two orders share a subject.
+     */
     public static function subjectKey(OrderSnapshot $order): string
     {
-        return ReviewQueue::subject('order:' . $order->source . ':' . $order->localId);
+        return ReviewQueue::subject('order:' . rawurlencode($order->source) . ':' . rawurlencode($order->localId));
     }
 
     /** The company name the buyer goes under: the customer's, else the billing address's. */

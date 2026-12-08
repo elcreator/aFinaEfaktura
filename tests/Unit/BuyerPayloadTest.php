@@ -221,6 +221,27 @@ it('compares only a Slovak IČ DPH with the DIČ, and two supplied VAT ids of an
         ->and((new BuyerIds(null, null, 'CZ12345678', taxIdAsVatId: 'cz-1234.5678'))->mismatched())->toBeFalse();
 });
 
+it('checks and sends the IČ DPH without separators, so a dash or dot cannot hide a DIČ that differs', function () {
+    $dashed = efakturaCatch(fn () => ($this->build)(efakturaOrder(['customer' => efakturaCustomer(['taxId' => '2099000999', 'vatId' => 'SK2099-000001'])])));
+    $dotted = ($this->build)(efakturaOrder(['customer' => efakturaCustomer(['taxId' => '2099-000-001', 'vatId' => 'sk 2099.000.001'])]));
+
+    expect($dashed)->toBeInstanceOf(ReviewRequired::class)
+        ->and($dashed->errorCode)->toBe(ReviewRequired::BUYER_IDS_MISMATCH)
+        ->and($dotted->customer['ic_dph'])->toBe(EFAKTURA_BUYER_VAT)
+        ->and($dotted->customer['dic'])->toBe(EFAKTURA_BUYER_DIC)
+        ->and(BuyerIds::normalized(" sk\u{00A0}2099-000.001 "))->toBe(EFAKTURA_BUYER_VAT)
+        ->and(BuyerIds::normalized(' - '))->toBeNull();
+});
+
+it('gives orders whose source or id hold a colon different review subjects', function () {
+    $a = BuyerPayload::subjectKey(efakturaOrder(['source' => 'shop:a', 'localId' => '1']));
+    $b = BuyerPayload::subjectKey(efakturaOrder(['source' => 'shop', 'localId' => 'a:1']));
+
+    expect($a)->not->toBe($b)
+        ->and($a)->toBe('order:shop%3Aa:1')
+        ->and(BuyerPayload::subjectKey(efakturaOrder()))->toBe('order:' . EFAKTURA_TEST_SOURCE . ':1001');
+});
+
 it('stops an order whose tax id field holds another VAT id than the VAT id field, of any country, but not the same one written otherwise', function () {
     $other = efakturaCatch(fn () => ($this->build)(efakturaOrder(['customer' => efakturaCustomer(['taxId' => EFAKTURA_BUYER_VAT, 'vatId' => 'CZ12345678'])])));
     $same = ($this->build)(efakturaOrder(['customer' => efakturaCustomer(['taxId' => 'sk 2099 000 001', 'vatId' => 'SK2099000001'])]));
