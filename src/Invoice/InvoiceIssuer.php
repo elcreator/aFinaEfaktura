@@ -69,8 +69,13 @@ final class InvoiceIssuer
 
     public static function key(Connection $connection, OrderSnapshot $order): string
     {
+        return self::keyFor($connection, $order->source, $order->localId);
+    }
+
+    public static function keyFor(Connection $connection, string $source, string $localId): string
+    {
         // Each free part is URL-encoded, so `/` separates them unambiguously (`shop-a`/`1` vs `shop`/`a-1`).
-        return Keys::bounded('afinaefaktura/' . $connection->id() . '/invoice.create/order/' . rawurlencode($order->source) . '/' . rawurlencode($order->localId));
+        return Keys::bounded('afinaefaktura/' . $connection->id() . '/invoice.create/order/' . rawurlencode($source) . '/' . rawurlencode($localId));
     }
 
     /**
@@ -93,17 +98,7 @@ final class InvoiceIssuer
                 self::orderNumber($draft), $peppolExpected);
         }
 
-        $request = new OperationRequest(
-            idempotencyKey: $key,
-            class: OperationClass::NORMAL_WRITE,
-            body: ['order' => $order->source . ':' . $order->localId, 'type' => $documentType],
-            scope: self::SCOPE,
-            connectionId: $connection->id(),
-            environment: $connection->environment(),
-            accountKey: $connection->accountKey(),
-            target: 'order:' . substr(hash('sha256', rawurlencode($order->source) . ':' . rawurlencode($order->localId)), 0, 32),
-            recovery: RecoveryStrategy::QUERY,
-        );
+        $request = self::request($connection, $key, $order->source, $order->localId, $documentType);
 
         $refused = null;
         $sent = null;
@@ -204,9 +199,72 @@ final class InvoiceIssuer
     /** The order's create intent while an attempt may have landed (pending) or was answered (created); null otherwise. */
     public function unsettled(Connection $connection, OrderSnapshot $order): ?CreateIntent
     {
-        $intent = $this->intents->find($connection, self::key($connection, $order));
+        return $this->unsettledFor($connection, $order->source, $order->localId);
+    }
+
+    public function unsettledFor(Connection $connection, string $source, string $localId): ?CreateIntent
+    {
+        $intent = $this->intents->find($connection, self::keyFor($connection, $source, $localId));
 
         return $intent !== null && $intent->status !== CreateIntents::FAILED ? $intent : null;
+    }
+
+    /** @param list<string> $fields more reasons to hold an adopted invoice (`cancelled`, `deleted`); kept on its intent */
+    public function holdFor(Connection $connection, OrderSnapshot $order, array $fields): void
+    {
+        $intent = $this->intents->find($connection, self::key($connection, $order));
+
+        if ($intent !== null && $fields !== []) {
+            $this->intents->addChanged($intent, $fields);
+        }
+    }
+
+    /**
+     * The recovery of an attempt whose order cannot be read: from the intent alone, by its stored order number, never
+     * sending anything. Found, the invoice is adopted with `unreadable` among the changed fields (its hold); null when
+     * it is not known (yet) or proven absent (the intent is then failed).
+     *
+     * @throws ReviewRequired IN_DOUBT_AMBIGUOUS
+     */
+    public function recoverStored(Connection $connection, CreateIntent $intent, EfakturaClient $client): ?IssuedInvoice
+    {
+        if ($intent->orderNumber === null) {
+            return null; // nothing to look it up by
+        }
+
+        $doubt = null;
+        $result = $this->runner->run(
+            self::request($connection, $intent->operationKey, $intent->commerceSource, $intent->orderLocalId, $intent->documentType),
+            static fn (): array => throw new OperationNotSentException('The order cannot be read; nothing is sent.'),
+            function (OperationContext $context) use ($connection, $client, $intent, &$doubt): Recovery {
+                return $this->recover($connection, $client, $intent, (string) $intent->orderNumber, $intent->documentType, $context, ['unreadable'], $doubt);
+            },
+        );
+
+        if ($doubt !== null) {
+            $ids = array_map(static fn (array $i) => (string) $i['id'], array_slice($doubt, 0, 20));
+
+            throw new ReviewRequired(ReviewRequired::IN_DOUBT_AMBIGUOUS, count($doubt) . ' efaktura.sk invoices carry the order number of order ' . $intent->orderLocalId
+                . ' and none can be told apart as the one this delivery sent; none was adopted and none created.',
+                BuyerPayload::subjectKeyFor($intent->commerceSource, $intent->orderLocalId), ['order_id' => $intent->orderLocalId, 'invoice_ids' => $ids]);
+        }
+
+        return $result->succeeded() && (string) ($result->result['id'] ?? '') !== '' ? IssuedInvoice::fromArray((array) $result->result) : null;
+    }
+
+    private static function request(Connection $connection, string $key, string $source, string $localId, string $documentType): OperationRequest
+    {
+        return new OperationRequest(
+            idempotencyKey: $key,
+            class: OperationClass::NORMAL_WRITE,
+            body: ['order' => $source . ':' . $localId, 'type' => $documentType],
+            scope: self::SCOPE,
+            connectionId: $connection->id(),
+            environment: $connection->environment(),
+            accountKey: $connection->accountKey(),
+            target: 'order:' . substr(hash('sha256', rawurlencode($source) . ':' . rawurlencode($localId)), 0, 32),
+            recovery: RecoveryStrategy::QUERY,
+        );
     }
 
     private static function orderNumber(InvoiceDraft $draft): ?string

@@ -53,6 +53,12 @@ final class OrderReferences
         return $invoice->id === $reference->externalId ? $invoice : IssuedInvoice::fromArray(['id' => $reference->externalId, 'currency' => $order->currency] + $invoice->toArray());
     }
 
+    /** Whether the order has its invoice reference in the connection, by source and id (the order unread). */
+    public function existsFor(Connection $connection, string $commerceSource, string $orderLocalId): bool
+    {
+        return $this->references->find($this->queryFor($connection, $commerceSource, $orderLocalId)) !== null;
+    }
+
     /** @return array<string, mixed> the reference's metadata, empty before the invoice is issued */
     public function metadata(Connection $connection, OrderSnapshot $order): array
     {

@@ -21,6 +21,9 @@ final readonly class CreateIntent
         /** @var list<string> */
         public array $changedFields = [],
         public ?bool $peppolExpected = null,
+        public string $commerceSource = '',
+        public string $orderLocalId = '',
+        public string $documentType = 'invoice',
     ) {
     }
 
@@ -33,7 +36,8 @@ final readonly class CreateIntent
             $at === null ? null : new \DateTimeImmutable((string) $at, new \DateTimeZone('UTC')), $row->invoice_id === null ? null : (string) $row->invoice_id,
             ($row->order_number ?? null) === null ? null : (string) $row->order_number,
             array_values(array_filter(explode(',', (string) ($row->changed_fields ?? '')), static fn (string $f) => $f !== '')),
-            ($row->peppol_expected ?? null) === null ? null : (bool) $row->peppol_expected);
+            ($row->peppol_expected ?? null) === null ? null : (bool) $row->peppol_expected,
+            (string) ($row->commerce_source ?? ''), (string) ($row->order_local_id ?? ''), (string) ($row->document_type ?? 'invoice'));
     }
 
     /** The `Idempotency-Key` of the attempt: the operation key for the first, `/a<n>` after it (efaktura.sk takes 255). */

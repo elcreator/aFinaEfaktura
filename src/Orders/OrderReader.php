@@ -59,6 +59,29 @@ final class OrderReader
         return $order;
     }
 
+    /**
+     * The order for the recovery of a create that may have landed: deleted and cancelled orders too, as their invoice
+     * may exist (state() says why it is held); only an order of another environment is refused.
+     *
+     * @throws OrderRefused ORDER_SOURCE_MISSING, ORDER_NOT_FOUND, ORDER_ENVIRONMENT_MISMATCH
+     */
+    public function readAny(Connection $connection, string $localId): OrderSnapshot
+    {
+        $order = $this->snapshot($localId);
+
+        if ($order->environment !== $connection->environment()) {
+            throw new OrderRefused(OrderRefused::ORDER_ENVIRONMENT_MISMATCH, "Order {$localId} is a {$order->environment} order and the efaktura.sk connection is {$connection->environment()}.");
+        }
+
+        return $order;
+    }
+
+    /** @return list<string> `deleted` or `cancelled` when the order may no longer be invoiced, else none */
+    public function state(Connection $connection, OrderSnapshot $order): array
+    {
+        return $order->deleted ? ['deleted'] : ($this->cancelled($connection, $order) ? ['cancelled'] : []);
+    }
+
     /** Whether the order's status is one of the connection's `invoice.supply_statuses`, compared as text. */
     public function supplied(Connection $connection, OrderSnapshot $order): bool
     {

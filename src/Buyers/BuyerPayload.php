@@ -79,7 +79,12 @@ final class BuyerPayload
      */
     public static function subjectKey(OrderSnapshot $order): string
     {
-        return ReviewQueue::subject('order:' . rawurlencode($order->source) . ':' . rawurlencode($order->localId));
+        return self::subjectKeyFor($order->source, $order->localId);
+    }
+
+    public static function subjectKeyFor(string $source, string $localId): string
+    {
+        return ReviewQueue::subject('order:' . rawurlencode($source) . ':' . rawurlencode($localId));
     }
 
     /** The company name the buyer goes under: the customer's, else the billing address's. */

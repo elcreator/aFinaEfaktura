@@ -12,6 +12,7 @@ use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
+use Elcreator\aFinaEfaktura\Invoice\CreateIntent;
 use Elcreator\aFinaEfaktura\Export\Capture;
 use Elcreator\aFinaEfaktura\Export\InvoiceExporter;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
@@ -161,6 +162,14 @@ final class InvoiceDelivery
 
         try {
             try {
+                $triggerAt = Timestamp::parse($event->occurred_at);
+                $triggerAt = $triggerAt === null ? null : \DateTimeImmutable::createFromInterface($triggerAt);
+                $earlier = $this->exporter->recovering($connection, $event->source, $event->source_entity_id);
+
+                if ($earlier !== null) {
+                    return DeliveryOutcome::succeeded($this->recover($connection, $earlier, InvoiceExporter::ON_STATUS, null, $triggerAt));
+                }
+
                 $order = $this->orders->read($connection, $event->source_entity_id);
             } catch (OrderRefused $e) {
                 // Most updates of a cancelled, deleted or unknown order are no invoice trigger at all.
@@ -179,10 +188,7 @@ final class InvoiceDelivery
                 return DeliveryOutcome::succeeded(['skipped' => 'status']);
             }
 
-            $triggerAt = Timestamp::parse($event->occurred_at);
-
-            return DeliveryOutcome::succeeded($this->exporter->export($connection, $order, $this->clients->forConnection($connection), InvoiceExporter::ON_STATUS, null,
-                $triggerAt === null ? null : \DateTimeImmutable::createFromInterface($triggerAt)));
+            return DeliveryOutcome::succeeded($this->exporter->export($connection, $order, $this->clients->forConnection($connection), InvoiceExporter::ON_STATUS, null, $triggerAt));
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
@@ -195,6 +201,12 @@ final class InvoiceDelivery
             return ['skipped' => 'other_source', 'order_local_id' => $capture->orderLocalId];
         }
 
+        $earlier = $this->exporter->recovering($connection, $capture->commerceSource, $capture->orderLocalId);
+
+        if ($earlier !== null) {
+            return $this->recover($connection, $earlier, InvoiceExporter::ON_PAYMENT, $capture, null);
+        }
+
         $order = $this->orders->read($connection, $capture->orderLocalId);
 
         // The order port takes no source: an order of another shop with the same id is not this order.
@@ -203,6 +215,36 @@ final class InvoiceDelivery
         }
 
         return $this->exporter->export($connection, $order, $this->clients->forConnection($connection), InvoiceExporter::ON_PAYMENT, $capture);
+    }
+
+    /**
+     * A create that may have landed is recovered before the order's filters: a cancelled or deleted order's invoice is
+     * recorded and held (InvoiceExporter's `$orderState`), an unreadable order's is recovered from its intent alone.
+     *
+     * @return array<string, mixed>
+     * @throws OrderRefused the order's own refusal, when its attempt is proven absent
+     */
+    private function recover(Connection $connection, CreateIntent $earlier, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt): array
+    {
+        $client = $this->clients->forConnection($connection);
+
+        try {
+            $order = $this->orders->readAny($connection, $earlier->orderLocalId);
+        } catch (OrderRefused $e) {
+            if (in_array($e->errorCode, [OrderRefused::ORDER_NOT_FOUND, OrderRefused::ORDER_SOURCE_MISSING], true)) {
+                $this->exporter->recoverUnreadable($connection, $earlier, $client); // returns only when proven absent
+            }
+
+            throw $e;
+        }
+
+        if ($order->source !== $earlier->commerceSource) {
+            $this->exporter->recoverUnreadable($connection, $earlier, $client);
+
+            return ['skipped' => 'other_source', 'order_local_id' => $earlier->orderLocalId];
+        }
+
+        return $this->exporter->export($connection, $order, $client, $trigger, $capture, $triggerAt, $this->orders->state($connection, $order));
     }
 
     private function ourSource(Connection $connection, string $source): bool

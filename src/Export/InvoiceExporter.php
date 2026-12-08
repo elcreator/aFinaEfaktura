@@ -14,6 +14,7 @@ use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
+use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
 use Elcreator\aFinaEfaktura\Exceptions\LookupDeferred;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
@@ -87,7 +88,12 @@ final class InvoiceExporter
      * @return array<string, mixed> the delivery receipt: `skipped`, or the invoice, its K44 document, the send and the payment
      * @throws EfakturaException
      */
-    public function export(Connection $connection, OrderSnapshot $order, EfakturaClient $client, string $trigger, ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null): array
+    /**
+     * @param list<string> $orderState why an order whose create is recovered may no longer be invoiced (`cancelled`,
+     *        `deleted`): an invoice recovered for it is recorded and held, never sent
+     */
+    public function export(Connection $connection, OrderSnapshot $order, EfakturaClient $client, string $trigger, ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null,
+        array $orderState = []): array
     {
         $route = $this->router->route($order);
         $invoice = $this->references->invoice($connection, $order);
@@ -105,6 +111,7 @@ final class InvoiceExporter
         if ($earlier !== null) {
             // An attempt that may have landed is recovered first: the gates below hold back only a new create.
             [$invoice, $drift] = $this->recover($connection, $order, $client, $route, $trigger, $capture, $triggerAt, $earlier);
+            $this->issuer->holdFor($connection, $order, $orderState);
             $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
         } elseif ($invoice === null) {
             if ($capture !== null) {
@@ -235,6 +242,45 @@ final class InvoiceExporter
         $this->references->attach($connection, $order, $invoice, ['peppol' => ['expected' => $earlier->peppolExpected === true, 'reasons' => ['recovered_attempt']]]);
 
         return [$invoice, $draft !== null && $invoice->totalMinor !== null ? $invoice->totalMinor - $draft->total->amount_minor : null];
+    }
+
+    /**
+     * A create of the order that may have landed (pending) or was answered (created) without the order's invoice
+     * reference yet, or adopted with a hold mark (changed fields): it goes before every filter of the order
+     * (cancelled, deleted, status), as the invoice exists or may exist and its hold is kept by the exporter.
+     */
+    public function recovering(Connection $connection, string $source, string $localId): ?CreateIntent
+    {
+        $intent = $this->issuer->unsettledFor($connection, $source, $localId);
+
+        return $intent !== null && ($intent->changedFields !== [] || !$this->references->existsFor($connection, $source, $localId)) ? $intent : null;
+    }
+
+    /**
+     * The recovery of a create whose order cannot be read (InvoiceIssuer::recoverStored): an invoice found is held on
+     * ORDER_CHANGED_AFTER_ISSUE until the order can be read and the review is closed; it is recorded in K44 then.
+     *
+     * Returns only when the attempt is proven absent: there is no invoice to keep.
+     *
+     * @throws EfakturaException ReviewRequired (the hold), InDoubt while it is not known
+     */
+    public function recoverUnreadable(Connection $connection, CreateIntent $earlier, EfakturaClient $client): void
+    {
+        $invoice = $this->issuer->recoverStored($connection, $earlier, $client);
+
+        if ($invoice !== null) {
+            throw new ReviewRequired(ReviewRequired::ORDER_CHANGED_AFTER_ISSUE, "Order {$earlier->orderLocalId} cannot be read; its invoice {$invoice->label()} exists in efaktura.sk"
+                . ' and is held: it is recorded once the order can be read, and sent only after the review is closed.',
+                BuyerPayload::subjectKeyFor($earlier->commerceSource, $earlier->orderLocalId),
+                ['order_id' => $earlier->orderLocalId, 'invoice_id' => $invoice->id, 'fields' => ['unreadable'], 'attempts' => $earlier->attempt], true,
+                [['source' => $earlier->commerceSource, 'entity_type' => 'order', 'entity_id' => $earlier->orderLocalId]]);
+        }
+
+        if ($this->issuer->unsettledFor($connection, $earlier->commerceSource, $earlier->orderLocalId) === null) {
+            return;
+        }
+
+        throw new InDoubt("Whether efaktura.sk issued the invoice of order {$earlier->orderLocalId} is not known yet; it is recovered before anything else.");
     }
 
     /** @return \Closure(\DateTimeImmutable): InvoiceDraft */

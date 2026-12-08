@@ -805,6 +805,78 @@ it('refuses deleted, cancelled, missing and other-environment orders permanently
     'live order' => [['environment' => 'live'], [], 'ORDER_ENVIRONMENT_MISMATCH'],
 ]);
 
+it('recovers a lost create of an order since cancelled or deleted: adopted, recorded in K44 and held, nothing sent', function (array $change, string $field) {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->order)($change);
+
+    $held = ($this->deliver)();
+    $again = ($this->deliver)();
+    $invoice = ($this->invoices)()[0];
+    $documentId = $this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder());
+    $review = DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->first();
+
+    expect([$held->kind, $held->code, $again->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE', 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and($this->s['orderRefs']->invoice($this->s['connection'], efakturaOrder())?->id)->toBe($invoice['id'])
+        ->and(($this->document)($documentId)->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED)
+        ->and(json_decode($review->details, true)['fields'])->toBe([$field])
+        ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent')
+        ->and($invoice['payments'])->toBe([])
+        ->and(($this->invoices)())->toHaveCount(1);
+})->with([
+    'cancelled' => [['status' => 5], 'cancelled'],
+    'deleted' => [['deleted' => true], 'deleted'],
+]);
+
+it('recovers a lost on_status create of an order since cancelled before the status filters', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
+    $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
+        '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'test']);
+    ($this->order)(['status' => 4]);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    $this->s['delivery']->order($this->s['connection']->id(), $event(4));
+    efakturaTravel($this->fake, 600);
+    ($this->order)(['status' => 5]);
+
+    $held = $this->s['delivery']->order($this->s['connection']->id(), $event(5));
+    $invoice = ($this->invoices)()[0];
+
+    expect([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()))->not->toBeNull()
+        ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent')
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('recovers a lost create of an order that cannot be read from its intent alone, and records it once the order is back', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    $kept = $this->s['orders']->orders['1001'];
+    unset($this->s['orders']->orders['1001']);
+
+    $unreadable = ($this->deliver)();
+    $intent = DB::table('efaktura_create_intents')->first();
+    $recorded = $this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder());
+    $this->s['orders']->put($kept);
+    $back = ($this->deliver)();
+    $review = DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->first();
+    $this->s['reviews']->resolve((int) $review->id, 'operator-1', 'The order is back unchanged.');
+    $sending = ($this->deliver)();
+    $invoice = ($this->invoices)()[0];
+
+    expect([$unreadable->kind, $unreadable->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and([$intent->status, $intent->invoice_id, $intent->changed_fields])->toBe(['created', $invoice['id'], 'unreadable'])
+        ->and($recorded)->toBeNull()
+        ->and([$back->kind, $back->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()))->not->toBeNull()
+        ->and($sending->code)->toBe('AWAITING_SENT')
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
+});
+
 it('leaves an order pinned to another connection to that connection, issuing nothing', function () {
     $order = ($this->order)();
     $this->s['router']->pin($order, new \Elcreator\aFinaEfaktura\Routing\RouteDecision('0192a4f0-7c1e-7d3a-9b1e-0000000000ee', 'rule'));

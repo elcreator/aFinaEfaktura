@@ -97,6 +97,15 @@ final class CreateIntents
             + ($changedFields === [] ? [] : ['changed_fields' => implode(',', $changedFields)]));
     }
 
+    /** @param list<string> $fields more reasons to hold the adopted invoice, such as `cancelled` */
+    public function addChanged(CreateIntent $intent, array $fields): CreateIntent
+    {
+        $merged = array_values(array_unique([...$this->reload($intent)->changedFields, ...$fields]));
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['changed_fields' => implode(',', $merged), 'updated_at' => Carbon::now()]);
+
+        return $this->reload($intent);
+    }
+
     public function reload(CreateIntent $intent): CreateIntent
     {
         $row = $this->db()->table(self::TABLE)->where('id', $intent->id)->first();
