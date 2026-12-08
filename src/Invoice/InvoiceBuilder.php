@@ -350,7 +350,8 @@ final class InvoiceBuilder
             $date = match ($setting) {
                 'payment_date' => $context->paymentDate,
                 'trigger_date' => $context->triggerDate,
-                'order_date' => new \DateTimeImmutable($order->createdAt),
+                // An empty string would parse as now.
+                'order_date' => trim($order->createdAt) === '' ? null : new \DateTimeImmutable($order->createdAt),
                 default => null,
             };
         } catch (\Exception) {

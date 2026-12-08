@@ -458,6 +458,7 @@ it('takes due days on other triggers, the order date or trigger date, and leaves
 
     ($this->refused)(fn () => ($this->build)($order, connection: $live, context: $context), OrderRefused::DELIVERY_DATE_UNKNOWN);
     ($this->refused)(fn () => ($this->build)($order, ['invoice' => ['delivery_date' => 'someday']], $live, $context), OrderRefused::DELIVERY_DATE_UNKNOWN);
+    ($this->refused)(fn () => ($this->build)(efakturaOrder(['createdAt' => ' ', 'reference' => null]), ['invoice' => ['delivery_date' => 'order_date']], $live, $context), OrderRefused::DELIVERY_DATE_UNKNOWN);
 });
 
 it('builds without any call or write, the same body twice', function () {
