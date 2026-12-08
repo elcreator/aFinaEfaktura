@@ -847,6 +847,12 @@ final class FakeEfaktura
         return $this;
     }
 
+    /** Overrides dates of the invoice as efaktura.sk gives them; null leaves a date out (a test of missing legal dates). */
+    public function invoiceDates(string $id, array $dates, string $org = self::ORG): self
+    {
+        return $this->changeInvoice($id, $org, array_intersect_key($dates, array_flip(['issue_date', 'delivery_date', 'due_date'])));
+    }
+
     /** The `repair` codes `POST invoices/{id}/preflight` answers (`send_ready` is false while there are any). */
     public function preflightRepair(string $id, array $codes, string $org = self::ORG): self
     {

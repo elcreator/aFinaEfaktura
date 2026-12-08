@@ -71,6 +71,12 @@ final class PeppolSender
      */
     public function send(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): array
     {
+        // Without its issue date the same-day rule cannot be checked: nothing is sent.
+        if ($invoice->issueDate === null) {
+            throw ReviewRequired::invoiceDateUnknown(BuyerPayload::subjectKey($order), InvoiceExporter::orderSubject($order), $invoice->id, $invoice->label(), ['issue_date']);
+        }
+
+        $issueDate = $invoice->issueDate;
         $key = self::key($connection, $invoice->id);
         $subjectKey = BuyerPayload::subjectKey($order);
         $request = new OperationRequest(
@@ -89,8 +95,8 @@ final class PeppolSender
         $counted = false;
         $result = $this->runner->run(
             $request,
-            function () use ($connection, $invoice, $key, $subjectKey, &$refused, &$counted): array {
-                if ($this->window->dayMissed($connection, $invoice->issueDate)) {
+            function () use ($connection, $invoice, $issueDate, $key, $subjectKey, &$refused, &$counted): array {
+                if ($this->window->dayMissed($connection, $issueDate)) {
                     $refused = new SendDateRefused(SendDateRefused::SEND_DAY_MISSED, "Invoice {$invoice->label()} was issued on {$invoice->issueDate} and can be sent through Peppol only on its issue day (from 2027).");
 
                     throw new OperationNotSentException($refused->getMessage());

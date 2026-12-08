@@ -131,6 +131,7 @@ final class InvoiceExporter
             $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
         }
 
+        $invoice = $this->dated($connection, $order, $client, $invoice);
         $meta = $this->references->metadata($connection, $order);
         $peppol = ($meta['peppol']['expected'] ?? false) === true;
         $documentId = $this->references->documentId($connection, $order) ?? $this->recordIssued($connection, $order, $invoice, $peppol, $check);
@@ -468,6 +469,31 @@ final class InvoiceExporter
     }
 
     /** The recipient as K44 names it: the order's buyer, with the participant when Peppol is expected. */
+    /**
+     * The invoice with its legal dates from efaktura.sk: one without its issue or delivery date is read again once,
+     * and without them still it is held (INVOICE_DATE_UNKNOWN), never recorded, sent or paid on a guessed date.
+     *
+     * @throws ReviewRequired INVOICE_DATE_UNKNOWN (parked on the order)
+     */
+    private function dated(Connection $connection, OrderSnapshot $order, EfakturaClient $client, IssuedInvoice $invoice): IssuedInvoice
+    {
+        if ($invoice->issueDate !== null && $invoice->deliveryDate !== null) {
+            return $invoice;
+        }
+
+        $read = IssuedInvoice::fromApi($client->get('invoices/' . rawurlencode($invoice->id))->data, $invoice->currency, $invoice->adopted);
+        $missing = array_keys(array_filter(['issue_date' => $read->issueDate === null, 'delivery_date' => $read->deliveryDate === null]));
+
+        if ($read->id !== $invoice->id || $missing !== []) {
+            throw ReviewRequired::invoiceDateUnknown(BuyerPayload::subjectKey($order), self::orderSubject($order), $invoice->id, $invoice->label(),
+                $missing !== [] ? $missing : ['issue_date']);
+        }
+
+        $this->references->attach($connection, $order, $read);
+
+        return $read;
+    }
+
     /**
      * Records the issued invoice in K44 as it was issued, never as the order is now: the recipient and the payment
      * date its create attempt stored; number, totals, currency and dates come from efaktura.sk's invoice.

@@ -322,8 +322,16 @@ final class DocumentRecorder
     private function change(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, bool $peppol, DocumentRecipient $recipient, ?RecipientCheck $check, ?\DateTimeImmutable $paidAt): DocumentChange
     {
         $zone = $this->settings->timeZone($connection);
-        $issue = $invoice->issueDate ?? $this->clock->now()->setTimezone($zone)->format('Y-m-d');
-        $supply = $invoice->deliveryDate ?? $issue;
+        // Legal dates come from efaktura.sk only, never today's date or one for the other.
+        $missing = array_keys(array_filter(['issue_date' => $invoice->issueDate === null, 'delivery_date' => $invoice->deliveryDate === null]));
+
+        if ($missing !== []) {
+            throw ReviewRequired::invoiceDateUnknown(BuyerPayload::subjectKey($order), ['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId],
+                $invoice->id, $invoice->label(), $missing);
+        }
+
+        $issue = (string) $invoice->issueDate;
+        $supply = (string) $invoice->deliveryDate;
         $deadlines = [new DocumentDeadline(DocumentDeadline::ISSUE_BY, self::plusDays($supply, max(0, (int) $this->settings->get($connection, 'deadlines.issue_days', 15))),
             $zone->getName(), null, [DocumentStatus::LIFECYCLE => [DocumentStatus::ISSUED]])];
         $reportDays = $this->settings->get($connection, 'deadlines.report_days');
@@ -332,7 +340,7 @@ final class DocumentRecorder
             $deadlines[] = new DocumentDeadline(DocumentDeadline::REPORT_BY, self::plusDays($issue, (int) $reportDays), $zone->getName(), null, [DocumentStatus::REPORTING => [DocumentStatus::REPORTED]]);
         }
 
-        $issuedAt = $invoice->createdAt !== null && strtotime($invoice->createdAt) !== false ? Timestamp::format(new \DateTimeImmutable($invoice->createdAt)) : Timestamp::format($this->clock->now());
+        $issuedAt = $invoice->createdAt !== null && strtotime($invoice->createdAt) !== false ? Timestamp::format(new \DateTimeImmutable($invoice->createdAt)) : null;
 
         return new DocumentChange(
             provider: aFinaEfakturaServiceProvider::PROVIDER,

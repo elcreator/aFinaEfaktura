@@ -1009,6 +1009,47 @@ it('refuses efaktura:invoice when the order id has creates in more than one conn
         ->and($this->fake->calls('POST', 'invoices'))->toHaveCount($calls);
 });
 
+it('holds an invoice efaktura.sk gives no issue date of: no K44 record, no send, until a later read has it', function () {
+    // Recovery reads the invoice back instead of replaying the create under a trusted key.
+    ($this->setUp)(['operations' => ['idempotency_trust_hours' => 0]]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    $id = ($this->invoices)()[0]['id'];
+    $this->fake->invoiceDates($id, ['issue_date' => null]);
+    efakturaTravel($this->fake, 600);
+
+    $held = ($this->deliver)();
+    $review = DB::table('efaktura_reviews')->where('code', 'INVOICE_DATE_UNKNOWN')->first();
+    $documents = DB::table('afina_documents')->count();
+    $sends = count($this->fake->calls('POST', 'peppol/send/*'));
+    $this->fake->invoiceDates($id, ['issue_date' => '2026-12-08']);
+    $this->s['reviews']->resolve((int) $review->id, 'operator-1', 'efaktura.sk shows the date now.');
+    $later = ($this->deliver)();
+    $document = ($this->document)($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()));
+
+    expect([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'INVOICE_DATE_UNKNOWN'])
+        ->and(json_decode($review->details, true)['fields'])->toBe(['issue_date'])
+        ->and([$documents, $sends])->toBe([0, 0])
+        ->and($later->code)->toBe('AWAITING_SENT')
+        ->and($document->dates->issue)->toBe('2026-12-08')
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
+});
+
+it('refuses to record or send an invoice without its legal dates even when handed one directly', function () {
+    ($this->order)();
+    $undated = new \Elcreator\aFinaEfaktura\Invoice\IssuedInvoice('inv-undated', '0001', 'FA', 'issued', 'invoice', 'EUR', 12300, 10000, 2300, null, null, null, null, 'DEMO-1001', null);
+    $recipient = new \Elcreator\aFina\Documents\DocumentRecipient('Example Buyer s.r.o.');
+
+    $record = efakturaCatch(fn () => $this->s['recorder']->record($this->s['connection'], efakturaOrder(), $undated, false, $recipient));
+    $send = efakturaCatch(fn () => $this->s['sender']->send($this->s['connection'], efakturaOrder(), $undated, 'doc-1'));
+
+    expect([$record->errorCode, $record->details['fields']])->toBe(['INVOICE_DATE_UNKNOWN', ['issue_date', 'delivery_date']])
+        ->and($send->errorCode)->toBe('INVOICE_DATE_UNKNOWN')
+        ->and(DB::table('afina_documents')->count())->toBe(0)
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(0);
+});
+
 it('recovers a lost on_status create of an order since cancelled before the status filters', function () {
     ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
     $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,

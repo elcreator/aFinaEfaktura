@@ -23,6 +23,7 @@ final class ReviewRequired extends EfakturaException
     public const ORDER_CHANGED_AFTER_ISSUE = 'ORDER_CHANGED_AFTER_ISSUE';
     public const LEGAL_DOCUMENT_MISSING = 'LEGAL_DOCUMENT_MISSING';
     public const ISSUED_RECIPIENT_UNKNOWN = 'ISSUED_RECIPIENT_UNKNOWN';
+    public const INVOICE_DATE_UNKNOWN = 'INVOICE_DATE_UNKNOWN';
     public const ROUTE_PIN_CONFLICT = 'ROUTE_PIN_CONFLICT';
     public const PEPPOL_NO_RECIPIENT = 'PEPPOL_NO_RECIPIENT';
     public const PEPPOL_PREFLIGHT_FAILED = 'PEPPOL_PREFLIGHT_FAILED';
@@ -38,6 +39,19 @@ final class ReviewRequired extends EfakturaException
      * @param array<string, mixed> $details
      * @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn
      */
+    /**
+     * efaktura.sk did not give a legal date of the invoice (`$fields`: issue_date, delivery_date): the invoice is not
+     * recorded, sent or paid on a guessed date; parked on the order.
+     *
+     * @param array{source: string, entity_type: string, entity_id: string} $orderSubject
+     * @param list<string> $fields
+     */
+    public static function invoiceDateUnknown(string $subjectKey, array $orderSubject, string $invoiceId, string $label, array $fields): self
+    {
+        return new self(self::INVOICE_DATE_UNKNOWN, "efaktura.sk gives no " . implode(', ', $fields) . " of invoice {$label}; it is not recorded, sent or paid on a guessed date.",
+            $subjectKey, ['order_id' => $orderSubject['entity_id'], 'invoice_id' => $invoiceId, 'fields' => $fields], true, [$orderSubject]);
+    }
+
     public function __construct(
         string $errorCode,
         string $message,

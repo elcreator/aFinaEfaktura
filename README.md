@@ -329,7 +329,9 @@ each order:
    is sent or posted (`LEGAL_DOCUMENT_MISSING`). `efaktura:invoice` takes the same route as deliveries.
    The K44 record describes the invoice as it was issued: number, totals and dates come from efaktura.sk, and the
    buyer from the create attempt, which keeps it only until K44 has recorded the invoice. If that buyer is not known,
-   nothing is recorded and the delivery waits for a review (`ISSUED_RECIPIENT_UNKNOWN`).
+   nothing is recorded and the delivery waits for a review (`ISSUED_RECIPIENT_UNKNOWN`). Legal dates are never
+   guessed either: if efaktura.sk gives no issue or delivery date, the invoice is read once more and otherwise held
+   (`INVOICE_DATE_UNKNOWN`) with nothing recorded, sent or posted.
 4. The invoice is recorded in aFina's legal documents (K44) before the send, with the recipient, the variable
    symbol and the `issue_by` deadline.
 5. The invoice is sent through Peppol after a preflight (`peppol.preflight`). Missing credits, a send day that has

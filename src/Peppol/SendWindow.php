@@ -45,11 +45,11 @@ final class SendWindow
     }
 
     /** Whether an unsent invoice of `$issueDate` may no longer be sent (from 2027-01-01: issued on another day). */
-    public function dayMissed(Connection $connection, ?string $issueDate): bool
+    public function dayMissed(Connection $connection, string $issueDate): bool
     {
         $today = $this->today($connection);
 
-        return $today >= self::SAME_DAY_FROM && $issueDate !== null && $issueDate !== $today;
+        return $today >= self::SAME_DAY_FROM && $issueDate !== $today;
     }
 
     public function today(Connection $connection): string
