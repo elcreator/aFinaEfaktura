@@ -32,6 +32,7 @@ use Elcreator\aFinaEfaktura\Orders\OrderReader;
 use Elcreator\aFinaEfaktura\Payments\PaymentPoster;
 use Elcreator\aFinaEfaktura\Peppol\Eligibility;
 use Elcreator\aFinaEfaktura\Peppol\FirstTries;
+use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
 use Elcreator\aFinaEfaktura\Peppol\ParticipantId;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
@@ -52,8 +53,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * 3. Peppol eligibility: unknown is a review (parked on the order) while `peppol.block_on_unknown`; an invoice
  *    without Peppol is issued only under `invoice.scope = all`;
  * 4. Peppol expected: the recipient lookup (its window kept in FirstTries); a buyer not registered is held (the
- *    review PEPPOL_NO_RECIPIENT, parked; nothing issued; the `issue_by` deadline kept); after `send.cutoff_local` a
- *    new invoice waits until 00:05;
+ *    review PEPPOL_NO_RECIPIENT, parked; nothing issued; the `issue_by` deadline kept) until the operator decides
+ *    (Peppol\NoRecipientActions: issue and send anyway, or the alternative path, never sent through Peppol);
+ *    after `send.cutoff_local` a new invoice waits until 00:05;
  * 5. the route pin, the buyer findings, the payload, `invoice.create` (InvoiceIssuer) and the order's reference;
  * 6. the K44 document right away (DocumentRecorder), then the Peppol send (PeppolSender);
  * 7. a capture's payment once the invoice is final (DocumentRecorder::gate()), then linked to the document.
@@ -153,7 +155,16 @@ final class InvoiceExporter
         $this->issuer->recorded($connection, $order);
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->label(), 'document_id' => $documentId, 'peppol' => $peppol ? 'expected' : 'not_expected']
             + $receipt + array_filter(['adopted' => $invoice->adopted ?: null]);
-        $sending = $peppol && ($meta['sent'] ?? false) !== true;
+        // The operator's alternative path for a buyer outside Peppol, read on every path that reaches here (a recovered
+        // create skips issue()): never sent through Peppol.
+        $decision = $peppol && ($meta['sent'] ?? false) !== true ? $this->holds->decision($connection, $order) : null;
+        $alternative = ($meta['delivery_path'] ?? null) === HoldDeadlines::ALTERNATIVE || ($decision['action'] ?? null) === HoldDeadlines::ALTERNATIVE;
+        // A send refused for a buyer outside Peppol is never repeated (A.19), also once the buyer registers.
+        $sending = $peppol && !$alternative && ($meta['sent'] ?? false) !== true && !$this->documents->deliveryFailed($documentId);
+
+        if ($alternative) {
+            $receipt['delivery_path'] = HoldDeadlines::ALTERNATIVE;
+        }
 
         // Recorded in K44 as issued; a send or a payment needs its K44 document. Every delivery of the invoiced
         // order passes the hold gate, whatever path issued the invoice.
@@ -162,6 +173,11 @@ final class InvoiceExporter
         }
 
         $this->gate($connection, $order, $invoice, $orderState);
+
+        if ($alternative && ($meta['delivery_path'] ?? null) !== HoldDeadlines::ALTERNATIVE && $decision !== null) {
+            $this->documents->requireDocument($connection, $order, $invoice, $documentId);
+            $this->documents->alternativeDelivery($connection, $order->source, $order->localId, $invoice, $documentId, $decision, BuyerPayload::subjectKey($order));
+        }
 
         if ($sending) {
             $receipt['sent'] = $this->sender->send($connection, $order, $invoice, $documentId)['status'];
@@ -222,13 +238,25 @@ final class InvoiceExporter
         if ($decision->expected()) {
             $participant = ParticipantId::forBuyer($buyer->ids->dic, $connection->environment())
                 ?? throw self::parked(new ReviewRequired(ReviewRequired::PEPPOL_ELIGIBILITY_UNKNOWN, "The buyer of order {$order->localId} has no DIČ for Peppol.", $subjectKey, ['fields' => ['dic']]), $wakeOn);
-            $result = $this->lookupRecipient($connection, $participant, $subjectKey, $wakeOn);
+            $decided = $this->holds->decision($connection, $order);
 
-            if ($result->notRegistered()) {
-                throw $this->hold($connection, $order, $participant, $capture, $triggerAt, $wakeOn);
+            if ($decided !== null) {
+                // The operator decided on the hold (EF07): issue whatever the lookup says now; it only adds the check.
+                try {
+                    $result = $this->lookup->lookup($connection, $participant);
+                    $check = $result->unknown() ? null : $result->toRecipientCheck();
+                } catch (EfakturaException) {
+                    $check = null;
+                }
+            } else {
+                $result = $this->lookupRecipient($connection, $participant, $subjectKey, $wakeOn);
+
+                if ($result->notRegistered()) {
+                    throw $this->hold($connection, $order, $participant, $capture, $triggerAt, $wakeOn);
+                }
+
+                $check = $result->toRecipientCheck();
             }
-
-            $check = $result->toRecipientCheck();
         }
 
         // Pinned before the create: a route that changed meanwhile cannot let two connections issue.
@@ -477,10 +505,15 @@ final class InvoiceExporter
     {
         $zone = $this->settings->timeZone($connection);
         $supply = ($capture?->paidAt ?? $triggerAt ?? $this->clock->now())->setTimezone($zone);
+        // § 85o ods. 6: 15 days from the supply (LB-SK-EINV-ISSUE); the first due date of the order stands.
         $this->holds->open($connection, $order, $supply->modify('+' . max(0, (int) $this->settings->get($connection, 'deadlines.issue_days', 15)) . ' days')->format('Y-m-d'));
+        $due = $this->holds->find($connection, $order)?->due_on;
+        $dueOn = is_string($due) ? substr($due, 0, 10) : null;
 
-        return new ReviewRequired(ReviewRequired::PEPPOL_NO_RECIPIENT, "The buyer of order {$order->localId} is not registered in Peppol ({$participant}); the invoice is held and nothing was issued.",
-            BuyerPayload::subjectKey($order), ['peppol_id' => (string) $participant, 'order_id' => $order->localId], true, $wakeOn);
+        return new ReviewRequired(ReviewRequired::PEPPOL_NO_RECIPIENT, "The buyer of order {$order->localId} is not registered in Peppol ({$participant}); the invoice is held and nothing was issued"
+            . ($dueOn !== null ? "; it must be issued by {$dueOn}" : '') . ". Re-check the buyer, issue and send it anyway, or deliver it on an alternative path with the buyer's consent (efaktura:hold).",
+            BuyerPayload::subjectKey($order), array_filter(['peppol_id' => (string) $participant, 'order_id' => $order->localId, 'due_on' => $dueOn,
+                'actions' => NoRecipientActions::BEFORE_ISSUE], static fn ($v) => $v !== null), true, $wakeOn);
     }
 
     /** The recipient as K44 names it: the order's buyer, with the participant when Peppol is expected. */

@@ -305,8 +305,8 @@ expected (`invoice.scope = peppol_only`; `all` issues the other invoices too, wi
 each order:
 
 1. The buyer's participant is looked up. A buyer outside Peppol holds the invoice: nothing is issued, a review
-   item (`PEPPOL_NO_RECIPIENT`) is opened and an `issue_by` deadline row (`deadlines.issue_days` after the supply)
-   is kept.
+   item (`PEPPOL_NO_RECIPIENT`) is opened with the due date and the operator's actions, and an `issue_by` deadline
+   row (`deadlines.issue_days` after the supply) is kept. See [A buyer outside Peppol](#a-buyer-outside-peppol).
 2. After `send.cutoff_local` (23:30 in Bratislava) the order waits until 00:05, so the invoice is sent on the day it
    is issued (required from 2027).
 3. The invoice is created once per order. If the answer was lost, the package finds out before sending anything
@@ -344,6 +344,53 @@ each order:
 
 `efaktura:invoice {order} --reason="…"` issues the invoice of one order by hand (the `manual` trigger). With
 `invoice.trigger = on_status`, an order reaching one of `invoice.supply_statuses` is invoiced.
+
+### A buyer outside Peppol
+
+A held invoice waits for the operator, who answers its review with
+`php artisan efaktura:hold {review} {action} --reason="…" [--actor=manager:7]`. Every action needs a reason and is
+recorded with who took it (`manager:<id>`, `mcp:<id>` or `console:<id>`):
+
+- `recheck` asks efaktura.sk afresh, past the cached answer. A buyer found now resolves the review, and the parked
+  delivery issues and sends the invoice. Otherwise the review stays open.
+- `send_anyway` issues the invoice and tries the Peppol send once. A refusal is recorded (`delivery: failed`) and
+  opens the issued-stage review; the send is never repeated.
+- `alternative --channel=email|post|portal|in_person|other --basis=written|email|contract|terms|other
+  --consent-on=YYYY-MM-DD` records that the buyer agreed to receive the e-invoice another way
+  ([legal basis](docs/legal-basis.md), LB-SK-EINV-CONSENT). The invoice is issued in the same structured format with
+  no Peppol send, K44 records `delivery: sent` by the operator, and the UBL efaktura.sk serves (a preview before
+  `SENT`) is kept as the original. The consent date may not lie in the future, and the path is refused from
+  2030-07-01 (`peppol.alternative_until`). The package sends no e-mail and makes no second invoice: handing the
+  invoice over is the operator's. No payment is posted to efaktura.sk for such an invoice
+  (`PAYMENT_WITHOUT_SENT`), as a payment there follows only a confirmed send.
+
+The decision is kept with the hold, so a lost create, a redelivery or `efaktura:invoice` follow it. On an issued
+invoice whose send was refused, `recheck` only tells, and `alternative` records the other channel.
+
+A new review fires `aFinaEfaktura.ReviewRaised` once, after its row is committed, with ids and codes only.
+
+### Deadlines
+
+`efaktura:deadlines [connection]` runs hourly from the CMS scheduler over the rows of `efaktura_deadlines`:
+
+- `issue_by` of a held invoice: `ISSUE_DEADLINE_NEAR` `deadlines.alert_days_before` (3) days before, and
+  `ISSUE_DEADLINE_MISSED` once the due day ended in Bratislava. Each is raised once; an invoice issued meanwhile
+  closes the row.
+- `report_by`, only when the seller set `deadlines.report_days`: `REPORT_STATUS_UNKNOWN` once the day ended without
+  a reported state. A rejected report is `REPORT_REJECTED`, raised by the inbound job.
+- `status_by` of every Peppol send: `PEPPOL_STATUS_UNKNOWN` when efaktura.sk neither confirmed nor refused it within
+  `peppol.status_alert_hours` (4). The poll's 14-day review stays as it was.
+
+A row whose K44 document is gone is voided. The aFina kernel's deadline watcher keeps watching the K44 deadlines
+themselves.
+
+### Recording a state by hand
+
+`php artisan efaktura:peppol:record {document} {dimension} {status} --reason="…" [--at=…] [--actor=…]` records what
+the operator learned elsewhere: `delivery` as `delivered` or `failed`, or the buyer's answer (`response`) as
+`accepted` or `rejected`. Submission and report states come only from efaktura.sk. The record carries the source
+`operator` and the actor; a time in the future is refused, and one older than the state K44 holds stays in the
+history only (`stale`).
 
 ## Webhooks and statuses
 

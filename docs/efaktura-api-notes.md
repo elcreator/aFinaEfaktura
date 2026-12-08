@@ -73,6 +73,7 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | `evidence_available` | on | Whether `GET /peppol/sent/{id}/evidence` serves evidence after `SENT` (A.16) | Off: 404, and the package keeps no evidence file |
 | `peppol_deliver_seconds` | 60 | How long after `SENT` the buyer's access point confirms (A.15) | `tick()` then emits `peppol.document.delivered` with an AS4 message id |
 | `fs_report_seconds` | 3600 | How long after `SENT` the tax authority's report comes (A.45) | `tick()` then emits the report webhook and adds the event to the event list |
+| `unsent_ubl_download` | `preview` | Whether `GET /invoices/{id}/xml` serves the UBL of an invoice never sent through Peppol (the alternative channel) | `preview`: the UBL as built, marked `X-Efaktura-Ubl-Source: preview`. `none`: 404, and the original job of such an invoice gives up (`ORIGINAL_MISSING`) |
 | `events_continuation` | null | Whether `GET /peppol/events` pages within one second after an event id (A.17 names none) | A parameter name such as `after_id`: events of the `from` second up to that id are left out. Null: paging by time only, and a second of more than `limit` events cannot be passed |
 
 ## Assumptions without a switch

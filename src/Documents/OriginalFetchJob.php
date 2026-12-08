@@ -35,6 +35,7 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *   again. `ERROR`: `submission: failed` and the review PEPPOL_SEND_FAILED, or for a buyer outside Peppol
  *   `delivery: failed` and PEPPOL_NO_RECIPIENT. The PDF is kept as the `visual` rendering once the original is.
  * - Without Peppol: the PDF is the `original`.
+ * - The alternative path (EF07): the UBL efaktura.sk serves is the `original`, whatever its source; see alternative().
  * - It gives up `original.max_wait_hours` after it was queued (by time, never by attempts: when the kernel's attempts
  *   run out first, it goes on as its next round, `queued_at` kept): the review
  *   ORIGINAL_MISSING, the mark `original: given_up` on the order's reference (it outlives the review), and the parked
@@ -75,6 +76,10 @@ final class OriginalFetchJob implements JobHandlerInterface
         $peppol = ($p['peppol'] ?? false) === true;
         $subjectKey = (string) ($p['subject_key'] ?? '');
 
+        if (($p['alternative'] ?? false) === true) {
+            return $this->alternative($connection, $document, $invoice, $p, $request, $runtime);
+        }
+
         try {
             if ($peppol && $document->status(DocumentStatus::SUBMISSION) !== DocumentStatus::ACCEPTED) {
                 return $this->confirm($connection, $document, $invoice, $p, $request, $runtime);
@@ -105,6 +110,37 @@ final class OriginalFetchJob implements JobHandlerInterface
             $reason = !$peppol ? 'NO_FILE' : ($document->status(DocumentStatus::SUBMISSION) === DocumentStatus::ACCEPTED ? 'PREVIEW' : 'NOT_SENT');
 
             return $this->later($connection, $document, $invoice, $p, $request, $runtime, $reason, $e->getMessage());
+        }
+    }
+
+    /**
+     * The alternative path (spec §14.4): no Peppol send will ever be confirmed, so the original is the UBL efaktura.sk
+     * serves for the invoice, archived or not (which one is kept on the reference as `original_source`), and the PDF
+     * is the rendering. Without a UBL within `original.max_wait_hours`: ORIGINAL_MISSING.
+     *
+     * @param array<string, mixed> $p
+     */
+    private function alternative(Connection $connection, LegalDocument $document, IssuedInvoice $invoice, array $p, JobRequest $request, JobRuntime $runtime): JobOutcome
+    {
+        $subjectKey = (string) ($p['subject_key'] ?? '');
+
+        try {
+            if (!DocumentRecorder::hasOriginal($document)) {
+                $ubl = $this->transport->ubl($connection, $invoice->id);
+                $this->recorder->store($document->id, $ubl, DocumentFile::ORIGINAL, $invoice, $subjectKey, self::profile($ubl->bytes));
+                $this->references->update($connection, (string) ($p['commerce_source'] ?? ''), (string) ($p['order_id'] ?? ''), ['original_source' => $ubl->isArchive() ? 'archive' : 'preview']);
+                DocumentRecorder::wakeOriginal($connection->id(), $invoice->id);
+            }
+
+            $this->recorder->keepVisual($connection, $document->id, $invoice, $subjectKey);
+
+            return JobOutcome::succeeded(['original' => 'stored', 'path' => 'alternative']);
+        } catch (ReviewRequired $e) {
+            $this->reviews->settle($e, $connection);
+
+            return JobOutcome::permanent($e->getMessage());
+        } catch (EfakturaException $e) {
+            return $this->later($connection, $document, $invoice, $p, $request, $runtime, 'NO_FILE', $e->getMessage());
         }
     }
 

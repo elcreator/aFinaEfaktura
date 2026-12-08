@@ -42,6 +42,14 @@ final class ReviewRequired extends EfakturaException
     public const PEPPOL_DELIVERY_FAILED = 'PEPPOL_DELIVERY_FAILED';
     public const PEPPOL_EVENTS_STUCK = 'PEPPOL_EVENTS_STUCK';
 
+    // Exceptions and deadlines (EF07). The issue deadline is LB-SK-EINV-ISSUE; the report deadline is the seller's
+    // own setting (LB-SK-EINV-DEADLINE).
+    public const ISSUE_DEADLINE_NEAR = 'ISSUE_DEADLINE_NEAR';
+    public const ISSUE_DEADLINE_MISSED = 'ISSUE_DEADLINE_MISSED';
+    public const REPORT_STATUS_UNKNOWN = 'REPORT_STATUS_UNKNOWN';
+    // An invoice delivered on the alternative path is never confirmed SENT, so its payment is not posted (owner decision 8).
+    public const PAYMENT_WITHOUT_SENT = 'PAYMENT_WITHOUT_SENT';
+
     /**
      * @param array<string, mixed> $details
      * @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn

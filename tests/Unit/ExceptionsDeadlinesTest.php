@@ -1,0 +1,490 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/*
+ * EF07: the operator's actions on a buyer outside Peppol (spec §14.4), the package's deadline watch (§14.3) and the
+ * manual record of a delivery state or the buyer's answer (§14.5), all against the fake.
+ */
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFinaEfaktura\Deadlines\DeadlineWatcher;
+use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
+use Elcreator\aFinaEfaktura\Documents\ManualStatus;
+use Elcreator\aFinaEfaktura\Payments\PaymentIntents;
+use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
+use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
+use Illuminate\Support\Facades\DB;
+
+const EF07_PARTICIPANTS = ['9915:2099000001', '0245:2099000001'];
+
+beforeEach(function () {
+    efakturaBoot();
+    $this->fake = FakeEfaktura::seeded();
+    efakturaFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->setUp = function (array $package = []): void {
+        $this->s = efakturaExport($this->fake, $package);
+        $this->actions = new NoRecipientActions($this->s['reviews'], $this->s['holds'], $this->s['lookup'], $this->s['repo'], $this->s['queries'], $this->s['recorder'],
+            $this->s['orderRefs'], $this->s['settings'], $this->s['clock']);
+        $this->watcher = new DeadlineWatcher($this->s['holds'], $this->s['queries'], $this->s['orderRefs'], $this->s['reviews'], $this->s['settings'], $this->s['clock']);
+        $this->manual = new ManualStatus($this->s['queries'], $this->s['registry'], $this->s['clock']);
+    };
+    ($this->setUp)();
+    $this->order = fn (array $o = []) => $this->s['orders']->put(efakturaOrder($o));
+    $this->deliver = fn (array $o = []) => $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured($o));
+    $this->invoices = fn () => array_values($this->fake->invoices());
+    $this->review = fn (string $code) => DB::table('efaktura_reviews')->where('code', $code)->orderByDesc('id')->first();
+    $this->documentOf = fn () => $this->s['queries']->find((string) $this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()));
+    $this->hold = function (): int {
+        $this->fake->unregisterParticipant(...EF07_PARTICIPANTS);
+        ($this->order)();
+        $outcome = ($this->deliver)();
+        expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'PEPPOL_NO_RECIPIENT']);
+
+        return (int) ($this->review)('PEPPOL_NO_RECIPIENT')->id;
+    };
+    $this->consent = ['channel' => 'email', 'basis' => 'written', 'consent_on' => '2026-12-07'];
+});
+
+// ---- The hold's notice --------------------------------------------------------------------------------------
+
+it('tells the operator about a hold once: the deadline, the actions, and one ReviewRaised event when it opens', function () {
+    $events = [];
+    $dispatcher = new \Illuminate\Events\Dispatcher(\Illuminate\Container\Container::getInstance());
+    \Illuminate\Container\Container::getInstance()->instance('events', $dispatcher);
+    $dispatcher->listen(ReviewQueue::EVENT_RAISED, function (array $payload) use (&$events) {
+        $events[] = $payload;
+    });
+
+    $id = ($this->hold)();
+    ($this->deliver)();
+    $item = $this->s['reviews']->find($id);
+
+    expect($item->details)->toMatchArray(['peppol_id' => '9915:2099000001', 'order_id' => '1001', 'due_on' => '2026-12-23', 'actions' => NoRecipientActions::BEFORE_ISSUE])
+        ->and($item->count)->toBe(2)
+        ->and($events)->toHaveCount(1)
+        ->and($events[0])->toMatchArray(['review_id' => $id, 'code' => 'PEPPOL_NO_RECIPIENT', 'connection_id' => $this->s['connection']->id(), 'environment' => 'test'])
+        ->and(array_keys($events[0]))->toBe(['review_id', 'code', 'connection_id', 'environment', 'subject_key', 'at']);
+});
+
+// ---- recheck ------------------------------------------------------------------------------------------------
+
+it('re-checks a held buyer who registered meanwhile: the review is resolved and the redelivery issues and sends one invoice', function () {
+    $id = ($this->hold)();
+    $this->fake->registerParticipant(...EF07_PARTICIPANTS);
+
+    $done = $this->actions->recheck($id, 'manager:7', 'The buyer says they registered today.');
+    $after = ($this->deliver)();
+
+    expect($done)->toMatchArray(['action' => 'recheck', 'outcome' => 'found', 'review' => 'resolved'])
+        ->and($this->s['reviews']->find($id)->resolution)->toBe(['action' => 'recheck'])
+        ->and($after->code)->toBe('AWAITING_SENT')
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
+        ->and(DB::table('efaktura_deadlines')->where('kind', 'issue_by')->value('status'))->toBe('met');
+});
+
+it('leaves the review open when the buyer is still not registered, asking efaktura.sk afresh', function () {
+    $id = ($this->hold)();
+    $before = count($this->fake->calls('GET', 'peppol/recipient'));
+
+    $done = $this->actions->recheck($id, 'manager:7', 'Checking again.');
+
+    expect($done)->toMatchArray(['outcome' => 'not_registered', 'review' => 'open'])
+        ->and($this->fake->calls('GET', 'peppol/recipient'))->toHaveCount($before + 1)
+        ->and($this->s['reviews']->find($id)->isOpen())->toBeTrue()
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('refuses an action without a reason, with a bad actor, or on a review that is not an open hold', function () {
+    $id = ($this->hold)();
+
+    expect(fn () => $this->actions->recheck($id, 'manager:7', ' '))->toThrow(InvalidArgumentException::class, 'Give the reason')
+        ->and(fn () => $this->actions->recheck($id, 'Jana Novak', 'x'))->toThrow(InvalidArgumentException::class, 'manager:<id>')
+        ->and(fn () => $this->actions->act($id, 'cancel', 'manager:7', 'x'))->toThrow(InvalidArgumentException::class, 'recheck, send_anyway, alternative')
+        ->and(fn () => $this->actions->recheck(999, 'manager:7', 'x'))->toThrow(LogicException::class, 'not an open PEPPOL_NO_RECIPIENT review');
+});
+
+// ---- send anyway --------------------------------------------------------------------------------------------
+
+it('issues and sends anyway on the operator\'s word: one invoice, one send, then the expected issued-stage review', function () {
+    $id = ($this->hold)();
+
+    $done = $this->actions->sendAnyway($id, 'manager:7', 'Send it; keep the attempt on record.');
+    $after = ($this->deliver)();
+    $document = ($this->documentOf)();
+    $second = ($this->review)('PEPPOL_NO_RECIPIENT');
+
+    expect($done)->toMatchArray(['action' => 'send_anyway', 'review' => 'resolved'])
+        ->and(DB::table('efaktura_deadlines')->where('kind', 'issue_by')->first())->decision->toBe('send_anyway')
+        ->and([$after->kind, $after->code])->toBe([DeliveryOutcome::PARKED, 'PEPPOL_NO_RECIPIENT'])
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
+        ->and($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::FAILED)
+        ->and($document->checks['discovery']->outcome)->toBe('not_registered')
+        ->and((int) $second->id)->not->toBe($id)
+        ->and(json_decode($second->details, true))->toMatchArray(['invoice_id' => ($this->invoices)()[0]['id'], 'actions' => NoRecipientActions::AFTER_ISSUE])
+        ->and(fn () => $this->actions->sendAnyway((int) $second->id, 'manager:7', 'Again'))->toThrow(LogicException::class, 'never sent again');
+
+    // A redelivery sends nothing again, and a re-check of the issued invoice only tells.
+    ($this->deliver)();
+    $this->fake->registerParticipant(...EF07_PARTICIPANTS);
+    $told = $this->actions->recheck((int) $second->id, 'manager:7', 'Registered now?');
+
+    expect($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
+        ->and($told)->toMatchArray(['outcome' => 'found', 'review' => 'open']);
+});
+
+it('keeps the decision for an order with no parked delivery: efaktura:invoice issues by it', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'delivery_date' => 'trigger_date']]);
+    $this->fake->unregisterParticipant(...EF07_PARTICIPANTS);
+    ($this->order)();
+    $run = fn () => efakturaRun(new \Elcreator\aFinaEfaktura\Console\InvoiceCommand(), ['order' => '1001', '--reason' => 'Counter sale'], $this->s['reader'], $this->s['router'],
+        $this->s['repo'], $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+
+    [$held] = $run();
+    $id = (int) ($this->review)('PEPPOL_NO_RECIPIENT')->id;
+    $this->actions->alternative($id, 'manager:7', 'Buyer agreed to e-mail.', 'email', 'written', '2026-12-07');
+    [$code, $out] = $run();
+
+    expect($held)->toBe(1)
+        ->and($code)->toBe(0)
+        ->and($out)->toStartWith('Issued efaktura.sk invoice')
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([]);
+});
+
+// ---- the alternative path -----------------------------------------------------------------------------------
+
+it('refuses the alternative path without a valid consent, writing nothing', function (array $consent) {
+    $id = ($this->hold)();
+
+    expect(fn () => $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $consent))->toThrow(InvalidArgumentException::class, '--channel')
+        ->and($this->s['reviews']->find($id)->isOpen())->toBeTrue()
+        ->and(DB::table('efaktura_deadlines')->value('decision'))->toBeNull();
+})->with([
+    'no channel' => [['basis' => 'written', 'consent_on' => '2026-12-07']],
+    'unknown channel' => [['channel' => 'fax', 'basis' => 'written', 'consent_on' => '2026-12-07']],
+    'unknown basis' => [['channel' => 'email', 'basis' => 'nod', 'consent_on' => '2026-12-07']],
+    'no date' => [['channel' => 'email', 'basis' => 'written']],
+    'not a date' => [['channel' => 'email', 'basis' => 'written', 'consent_on' => '2026-02-30']],
+    'future date' => [['channel' => 'email', 'basis' => 'written', 'consent_on' => '2026-12-09']],
+]);
+
+it('issues on the alternative path without any Peppol send: K44 keeps the e-invoice format, the operator\'s delivery and the UBL', function () {
+    $id = ($this->hold)();
+
+    $done = $this->actions->act($id, 'alternative', 'manager:7', 'Buyer agreed to e-mail on the phone; confirmed in writing.', $this->consent);
+    $after = ($this->deliver)();
+    $job = efakturaRunOriginalJob($this->s);
+    $document = ($this->documentOf)();
+    $meta = $this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder());
+    $history = collect($this->s['queries']->history($document->id))->firstWhere('dimension', DocumentStatus::DELIVERY);
+
+    expect($done)->toMatchArray(['action' => 'alternative', 'outcome' => 'decided', 'review' => 'resolved'])
+        ->and($this->s['reviews']->find($id)->resolution)->toBe(['action' => 'alternative', 'path' => 'email', 'basis' => 'written', 'consent_on' => '2026-12-07'])
+        ->and([$after->kind, $after->code])->toBe([DeliveryOutcome::PARKED, 'PAYMENT_WITHOUT_SENT'])
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([])
+        ->and($document->format)->toBe(LegalDocument::PEPPOL_BIS3)
+        ->and($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::SENT)
+        ->and([$history->source, $history->actor, $history->reason])->toBe(['operator', 'manager:7', 'alternative_channel'])
+        ->and($document->checks['discovery']->outcome)->toBe('not_registered')
+        ->and($meta)->toMatchArray(['delivery_path' => 'alternative', 'original_source' => 'preview'])
+        ->and($meta['alternative'])->toMatchArray(['actor' => 'manager:7', 'channel' => 'email', 'basis' => 'written', 'consent_on' => '2026-12-07'])
+        ->and($job->result)->toBe(['original' => 'stored', 'path' => 'alternative'])
+        ->and($document->original()->mime)->toBe('application/xml')
+        ->and(array_values(array_map(fn (DocumentFile $f) => $f->role, $document->files)))->toContain(DocumentFile::VISUAL)
+        ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0)
+        ->and(DB::table('efaktura_deadlines')->pluck('status', 'kind')->all())->toMatchArray(['issue_by' => 'met', 'status_by' => 'met']);
+
+    // Redelivered: still no send and no payment.
+    ($this->deliver)();
+
+    expect($this->fake->calls('POST', 'peppol/send/*'))->toBe([])
+        ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0);
+});
+
+it('gives up on the original of the alternative path when efaktura.sk serves no UBL for an unsent invoice', function () {
+    $this->fake->switch('unsent_ubl_download', 'none');
+    $id = ($this->hold)();
+    $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $this->consent);
+    ($this->deliver)();
+
+    $first = efakturaRunOriginalJob($this->s);
+    efakturaTravel($this->fake, 25 * 3600);
+    $last = efakturaRunOriginalJob($this->s);
+
+    expect($first->kind)->toBe('retry')
+        ->and($last->kind)->toBe('permanent')
+        ->and(($this->review)('ORIGINAL_MISSING'))->not->toBeNull()
+        ->and(($this->documentOf)()->original())->toBeNull();
+});
+
+it('never sends a recovered create of an order on the alternative path', function () {
+    $id = ($this->hold)();
+    $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $this->consent);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+
+    $lost = ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    $recovered = ($this->deliver)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($recovered->code)->toBe('PAYMENT_WITHOUT_SENT')
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([])
+        ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::SENT);
+});
+
+it('records the alternative path on an issued invoice whose send was refused: delivery sent over failed, no send again', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'RECEIVER_NOT_REGISTERED', 'Príjemca nie je registrovaný v sieti Peppol.'), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    $review = ($this->review)('PEPPOL_NO_RECIPIENT');
+
+    $done = $this->actions->act((int) $review->id, 'alternative', 'mcp:agent-1', 'Buyer accepts PDF and XML by post.', ['channel' => 'post', 'basis' => 'contract', 'consent_on' => '2026-12-01']);
+    $after = ($this->deliver)();
+    $document = ($this->documentOf)();
+
+    expect($done)->toMatchArray(['outcome' => 'delivered', 'review' => 'resolved'])
+        ->and($this->s['reviews']->find((int) $review->id)->resolution)->toMatchArray(['action' => 'alternative', 'path' => 'post', 'invoice_id' => $document->externalId])
+        ->and($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::SENT)
+        ->and($after->code)->toBe('PAYMENT_WITHOUT_SENT')
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
+});
+
+it('refuses the alternative path once the transitional regime has ended', function () {
+    $id = ($this->hold)();
+    efakturaFreeze($this->fake, '2030-07-01T08:00:00Z');
+
+    expect(fn () => $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', ['channel' => 'email', 'basis' => 'written', 'consent_on' => '2030-06-30']))
+        ->toThrow(LogicException::class, '2030-06-30');
+});
+
+// ---- the deadline watch -------------------------------------------------------------------------------------
+
+it('warns of a held invoice\'s issue deadline three days before and once after its day ended in Bratislava, once each', function () {
+    $id = ($this->hold)();
+    $run = fn () => $this->watcher->run($this->s['connection']);
+
+    $early = $run();
+    efakturaFreeze($this->fake, '2026-12-20T00:30:00Z');
+    $near = $run();
+    $again = $run();
+    $warning = ($this->review)('ISSUE_DEADLINE_NEAR');
+    $this->s['reviews']->resolve((int) $warning->id, 'manager:7', 'Waiting for the buyer.');
+    efakturaFreeze($this->fake, '2026-12-23T22:59:00Z'); // 23:59 in Bratislava: the day has not ended
+    $lastDay = $run();
+    efakturaFreeze($this->fake, '2026-12-23T23:00:00Z');
+    $missed = $run();
+    $after = $run();
+
+    expect($early[ 'ISSUE_DEADLINE_NEAR'])->toBe(0)
+        ->and($near['ISSUE_DEADLINE_NEAR'])->toBe(1)
+        ->and($again['ISSUE_DEADLINE_NEAR'])->toBe(0)
+        ->and(json_decode($warning->details, true))->toBe(['order_id' => '1001', 'due_on' => '2026-12-23'])
+        ->and($lastDay['ISSUE_DEADLINE_MISSED'] + $lastDay['ISSUE_DEADLINE_NEAR'])->toBe(0)
+        ->and(DB::table('efaktura_reviews')->where('code', 'ISSUE_DEADLINE_NEAR')->count())->toBe(1)
+        ->and($missed['ISSUE_DEADLINE_MISSED'])->toBe(1)
+        ->and($after['ISSUE_DEADLINE_MISSED'])->toBe(0)
+        ->and(DB::table('efaktura_deadlines')->where('kind', 'issue_by')->value('status'))->toBe('missed')
+        ->and($this->s['reviews']->find($id)->isOpen())->toBeTrue()
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('closes the issue deadline of a held order once its invoice exists, raising nothing', function () {
+    ($this->hold)();
+    $this->fake->registerParticipant(...EF07_PARTICIPANTS);
+    $this->actions->recheck((int) ($this->review)('PEPPOL_NO_RECIPIENT')->id, 'manager:7', 'Registered.');
+    ($this->deliver)();
+    efakturaFreeze($this->fake, '2026-12-24T10:00:00Z');
+
+    $this->watcher->run($this->s['connection']);
+
+    expect(DB::table('efaktura_reviews')->whereIn('code', ['ISSUE_DEADLINE_NEAR', 'ISSUE_DEADLINE_MISSED'])->count())->toBe(0);
+});
+
+it('alerts once when a Peppol invoice is not confirmed SENT within peppol.status_alert_hours, and not when it was', function (bool $sent) {
+    ($this->order)();
+    ($this->deliver)();
+
+    if ($sent) {
+        efakturaRunOriginalJob($this->s);
+    }
+
+    $row = DB::table('efaktura_deadlines')->where('kind', 'status_by')->first();
+    efakturaTravel($this->fake, 3 * 3600 + 3540);
+    $before = $this->watcher->run($this->s['connection']);
+    efakturaTravel($this->fake, 120);
+    $due = $this->watcher->run($this->s['connection']);
+    $again = $this->watcher->run($this->s['connection']);
+
+    expect($row->due_at)->toBe('2026-12-08 14:00:00')
+        ->and($before['PEPPOL_STATUS_UNKNOWN'])->toBe(0)
+        ->and($due['PEPPOL_STATUS_UNKNOWN'])->toBe($sent ? 0 : 1)
+        ->and($again['PEPPOL_STATUS_UNKNOWN'])->toBe(0)
+        ->and(DB::table('efaktura_deadlines')->where('kind', 'status_by')->value('status'))->toBe($sent ? 'met' : 'missed');
+})->with(['not sent' => [false], 'sent' => [true]])->beforeEach(function () {
+    $this->fake->switch('peppol_settle_seconds', 999999);
+});
+
+it('writes no report_by by default', function () {
+    ($this->order)();
+    ($this->deliver)();
+
+    expect(DB::table('efaktura_deadlines')->where('kind', 'report_by')->count())->toBe(0)
+        ->and(collect(($this->documentOf)()->deadlines)->firstWhere('kind', 'report_by'))->toBeNull();
+});
+
+it('with deadlines.report_days alerts once the day ended without a reported state', function () {
+    ($this->setUp)(['deadlines' => ['report_days' => 5]]);
+    ($this->order)();
+    ($this->deliver)();
+    $row = DB::table('efaktura_deadlines')->where('kind', 'report_by')->first();
+    $document = $this->s['queries']->find($row->document_id);
+    efakturaFreeze($this->fake, '2026-12-13T22:30:00Z');
+    $onTime = $this->watcher->run($this->s['connection']);
+    efakturaFreeze($this->fake, '2026-12-13T23:00:00Z');
+    $late = $this->watcher->run($this->s['connection']);
+
+    expect($row->due_on)->toStartWith('2026-12-13')
+        ->and(collect($document->deadlines)->firstWhere('kind', 'report_by')?->basis)->toBe(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::BASIS_REPORT)
+        ->and($onTime['REPORT_STATUS_UNKNOWN'])->toBe(0)
+        ->and($late['REPORT_STATUS_UNKNOWN'])->toBe(1);
+});
+
+it('meets a report_by on a reported state and raises nothing more on a rejected one', function (string $status, string $rowStatus) {
+    ($this->setUp)(['deadlines' => ['report_days' => 5]]);
+    ($this->order)();
+    ($this->deliver)();
+    $row = DB::table('efaktura_deadlines')->where('kind', 'report_by')->first();
+    $this->s['registry']->transition($row->document_id, new \Elcreator\aFina\Documents\StatusReport(DocumentStatus::REPORTING, $status, '2026-12-09T10:00:00.000Z', null, 'efaktura'));
+    efakturaFreeze($this->fake, '2026-12-20T10:00:00Z');
+
+    $this->watcher->run($this->s['connection']);
+
+    expect(DB::table('efaktura_deadlines')->where('kind', 'report_by')->value('status'))->toBe($rowStatus)
+        ->and(DB::table('efaktura_reviews')->where('code', 'REPORT_STATUS_UNKNOWN')->count())->toBe(0);
+})->with([['reported', 'met'], ['rejected', 'rejected']]);
+
+it('voids a watched row whose K44 document is gone', function () {
+    ($this->order)();
+    ($this->deliver)();
+    DB::table('efaktura_deadlines')->where('kind', 'status_by')->update(['document_id' => '00000000-0000-4000-8000-000000000000']);
+
+    $report = $this->watcher->run($this->s['connection']);
+
+    expect($report['void'])->toBe(1);
+});
+
+it('names the rule of the issue deadline on the K44 document', function () {
+    ($this->order)();
+    ($this->deliver)();
+
+    expect(collect(($this->documentOf)()->deadlines)->firstWhere('kind', 'issue_by')?->basis)->toBe('SK 222/2004 § 85o ods. 6 (LB-SK-EINV-ISSUE)');
+});
+
+// ---- manual record ------------------------------------------------------------------------------------------
+
+it('records a delivery state and the buyer\'s answer by hand, with the operator as source', function () {
+    ($this->order)();
+    ($this->deliver)();
+    $document = ($this->documentOf)();
+
+    $delivered = $this->manual->record($this->s['connection'], $document->id, 'delivery', 'delivered', 'manager:7', 'efaktura.sk shows the delivery proof.',
+        new DateTimeImmutable('2026-12-08T09:59:00Z'));
+    $rejected = $this->manual->record($this->s['connection'], $document->id, 'response', 'rejected', 'manager:7', 'Buyer disputes the quantity.');
+    $document = ($this->documentOf)();
+    $response = collect($this->s['queries']->history($document->id))->firstWhere('dimension', DocumentStatus::RESPONSE);
+
+    expect($delivered['applied'])->toBeTrue()
+        ->and($rejected['applied'])->toBeTrue()
+        ->and($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED)
+        ->and($document->status(DocumentStatus::RESPONSE))->toBe(DocumentStatus::REJECTED)
+        ->and([$response->source, $response->actor, $response->reason])->toBe(['operator', 'manager:7', 'Buyer disputes the quantity.'])
+        ->and($document->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED);
+});
+
+it('refuses a hand-made submission state, a future time, another connection\'s document and a missing reason', function () {
+    ($this->order)();
+    ($this->deliver)();
+    $id = ($this->documentOf)()->id;
+    $other = efakturaBareConnection('org_other_demo');
+
+    expect(fn () => $this->manual->record($this->s['connection'], $id, 'submission', 'accepted', 'manager:7', 'x'))->toThrow(InvalidArgumentException::class, 'Only delivery')
+        ->and(fn () => $this->manual->record($this->s['connection'], $id, 'delivery', 'sent', 'manager:7', 'x'))->toThrow(InvalidArgumentException::class, 'Only delivery')
+        ->and(fn () => $this->manual->record($this->s['connection'], $id, 'delivery', 'delivered', 'manager:7', 'x', new DateTimeImmutable('2026-12-08T11:00:00Z')))
+        ->toThrow(InvalidArgumentException::class, 'future')
+        ->and(fn () => $this->manual->record($other, $id, 'delivery', 'delivered', 'manager:7', 'x'))->toThrow(InvalidArgumentException::class, 'not an efaktura.sk document')
+        ->and(fn () => $this->manual->record($this->s['connection'], $id, 'delivery', 'delivered', 'manager:7', ''))->toThrow(InvalidArgumentException::class, 'reason');
+});
+
+it('keeps an older hand record in the history only, and lets a later provider state through', function () {
+    ($this->order)();
+    ($this->deliver)();
+    $id = ($this->documentOf)()->id;
+    $this->s['registry']->transition($id, new \Elcreator\aFina\Documents\StatusReport(DocumentStatus::DELIVERY, DocumentStatus::DELIVERED, '2026-12-08T09:50:00.000Z', null, 'efaktura'));
+
+    $older = $this->manual->record($this->s['connection'], $id, 'delivery', 'failed', 'manager:7', 'Mistake', new DateTimeImmutable('2026-12-08T09:40:00Z'));
+    $newer = $this->manual->record($this->s['connection'], $id, 'delivery', 'failed', 'manager:7', 'Buyer\'s access point bounced it', new DateTimeImmutable('2026-12-08T09:55:00Z'));
+    $this->s['registry']->transition($id, new \Elcreator\aFina\Documents\StatusReport(DocumentStatus::DELIVERY, DocumentStatus::DELIVERED, '2026-12-08T09:58:00.000Z', null, 'efaktura'));
+
+    expect($older['applied'])->toBeFalse()
+        ->and($newer['applied'])->toBeTrue()
+        ->and($this->s['queries']->find($id)->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED);
+});
+
+// ---- console ------------------------------------------------------------------------------------------------
+
+it('runs the actions, the manual record and the deadline watch from the console', function () {
+    $id = ($this->hold)();
+    $hold = fn (array $input) => efakturaRun(new \Elcreator\aFinaEfaktura\Console\HoldCommand(), $input, $this->actions);
+
+    [$noReason, $why] = $hold(['review' => (string) $id, 'action' => 'send_anyway']);
+    [$code, $out] = $hold(['review' => (string) $id, 'action' => 'alternative', '--reason' => 'Agreed', '--actor' => 'manager:7', '--channel' => 'email', '--basis' => 'written',
+        '--consent-on' => '2026-12-07']);
+    ($this->deliver)();
+    $document = ($this->documentOf)();
+    [$recorded, $recordOut] = efakturaRun(new \Elcreator\aFinaEfaktura\Console\RecordCommand(), ['document' => $document->id, 'dimension' => 'response', 'status' => 'accepted',
+        '--reason' => 'Buyer confirmed by phone'], $this->manual, $this->s['queries'], $this->s['repo']);
+    [$watched, $watchOut] = efakturaRun(new \Elcreator\aFinaEfaktura\Console\DeadlinesCommand(), [], $this->s['connections'], $this->watcher, $this->s['settings']);
+
+    expect([$noReason, $why])->toBe([1, 'Give the reason: --reason="…".'])
+        ->and($code)->toBe(0)
+        ->and($out)->toStartWith("Review {$id} is resolved: the held delivery issues the invoice without a Peppol send")
+        ->and($recorded)->toBe(0)
+        ->and($recordOut)->toStartWith("Recorded response: accepted on document {$document->id} at ")
+        ->and($watched)->toBe(0)
+        ->and($watchOut)->toBe('Checked the deadlines of 1 connections; 0 reviews raised.');
+});
+
+// ---- fake ---------------------------------------------------------------------------------------------------
+
+it('serves the UBL of an unsent invoice as a preview, or not at all when unsent_ubl_download is none', function (string $value, int $status) {
+    $this->fake->switch('unsent_ubl_download', $value);
+    $id = json_decode(efakturaFake($this->fake, 'POST', 'invoices', efakturaInvoiceBody())->body, true)['data']['id'];
+
+    $response = efakturaFake($this->fake, 'GET', "invoices/{$id}/xml");
+
+    expect($response->status)->toBe($status)
+        ->and($response->headers['X-Efaktura-Ubl-Source'] ?? null)->toBe($status === 200 ? 'preview' : null);
+})->with([['preview', 200], ['none', 404]]);
+
+// ---- provider -----------------------------------------------------------------------------------------------
+
+it('builds the actions, the manual record and the watcher lazily, lists their commands and schedules efaktura:deadlines hourly', function () {
+    $app = efakturaBoot();
+    (new \Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider($app))->register();
+    $source = (string) file_get_contents(efakturaPath('src/aFinaEfakturaServiceProvider.php'));
+
+    expect($app->bound(NoRecipientActions::class))->toBeTrue()
+        ->and($app->resolved(NoRecipientActions::class))->toBeFalse()
+        ->and($app->bound(ManualStatus::class))->toBeTrue()
+        ->and($app->bound(DeadlineWatcher::class))->toBeTrue()
+        ->and($source)->toContain('HoldCommand::class', 'RecordCommand::class', 'DeadlinesCommand::class', "Schedules::every(\$this->app, 'efaktura:deadlines', 60)");
+});

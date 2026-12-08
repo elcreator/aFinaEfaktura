@@ -7,6 +7,16 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- Exceptions and deadlines (EF07): `efaktura:hold {review} recheck|send_anyway|alternative` for a buyer outside
+  Peppol (a fresh lookup; issue and send once; another channel with the buyer's consent recorded, no Peppol send,
+  `delivery: sent` by the operator and the UBL as the original, no payment posted), the decision kept with the hold
+  row; the hold review names its due date and actions; `aFinaEfaktura.ReviewRaised` on every new review;
+  `efaktura:deadlines` hourly (`ISSUE_DEADLINE_NEAR`, `ISSUE_DEADLINE_MISSED`, `REPORT_STATUS_UNKNOWN` when
+  `deadlines.report_days` is set, `PEPPOL_STATUS_UNKNOWN` after `peppol.status_alert_hours`);
+  `efaktura:peppol:record` for a delivery state or the buyer's answer by hand; the setting
+  `peppol.alternative_until`; the review `PAYMENT_WITHOUT_SENT`; the migration extending `efaktura_deadlines`; the
+  fake's switch `unsent_ubl_download`; LB-SK-EINV-CONSENT in `docs/legal-basis.md`.
+
 - Webhooks and statuses (EF06): `efaktura:webhooks:install` and `efaktura:webhooks:rotate` (the signing secret stored
   from efaktura.sk's answer, rotation by a second endpoint), a verifier for the kernel's webhook route (HMAC over
   `t.body`, current and next secret, age, organisation and mode; refusals fire `aFinaEfaktura.WebhookRejected`), the
