@@ -547,6 +547,28 @@ it('refuses a listener that moves an amount between rates at the same total', fu
     ($this->refused)(fn () => ($this->build)(efakturaOrder(['lines' => $lines, 'total' => 22800]), events: $events), OrderRefused::PAYLOAD_HOOK_INVALID);
 })->with(['gross' => [true], 'net' => [false]]);
 
+it('refuses a listener that moves an amount between items of one rate, and lets one rename an item', function () {
+    // Two items of 0.02 at 23 % have no VAT each (0.0046 rounds to 0); 0.03 + 0.00 keeps the total 0.04 but gains 0.01 VAT.
+    $lines = [efakturaLine(['unit' => 2]), efakturaLine(['lineKey' => 'l2', 'unit' => 2])];
+    $order = efakturaOrder(['lines' => $lines, 'total' => 4]);
+    $hook = function (Closure $change) {
+        $events = new Dispatcher(Container::getInstance());
+        $events->listen(InvoicePayloadEvent::NAME, fn (InvoicePayloadEvent $e) => $change($e));
+
+        return $events;
+    };
+    $shift = $hook(function (InvoicePayloadEvent $e) {
+        $e->payload['items'][0]['unit_price'] = '0.03';
+        $e->payload['items'][1]['unit_price'] = '0.00';
+    });
+    $rename = $hook(fn (InvoicePayloadEvent $e) => $e->payload['items'][1]['description'] = 'Water filter, spare');
+
+    expect(Amounts::total([['quantity' => '1', 'unit_price' => '0.03', 'vat_rate' => '23'], ['quantity' => '1', 'unit_price' => '0.00', 'vat_rate' => '23']], 'EUR', false))->toBe(4)
+        ->and(($this->build)($order, events: $rename)->payload['items'][1]['description'])->toBe('Water filter, spare');
+
+    ($this->refused)(fn () => ($this->build)($order, events: $shift), OrderRefused::PAYLOAD_HOOK_INVALID);
+});
+
 it('refuses a listener that adds, changes or removes the exchange rate', function (Closure $change) {
     $events = new Dispatcher(Container::getInstance());
     $events->listen(InvoicePayloadEvent::NAME, fn (InvoicePayloadEvent $e) => $change($e));

@@ -84,24 +84,31 @@ final class Amounts
     }
 
     /**
-     * total() per canonical `vat_rate` (integer-like rates become int keys), sorted by rate.
+     * Per canonical `vat_rate` (integer-like rates become int keys), sorted by rate: what efaktura.sk derives its tax
+     * from. `sum` is the items' amounts (net with prices without VAT, gross with prices with VAT); `split` is the
+     * VAT rounded per item (net prices) or the tax base taken out per item (gross prices). Rounding per rate summary
+     * (fake switch `vat_rounding = document`) depends only on `sum`, so equal `sum` and `split` mean an equal tax
+     * either way.
      *
      * @param list<mixed> $items
-     * @return array<array-key, int>
+     * @return array<array-key, array{sum: int, split: int}>
      */
     public static function byRate(array $items, string $currency, bool $gross): array
     {
-        $groups = [];
+        $rates = [];
+        $key = $gross ? self::GROSS : self::NET;
 
         foreach ($items as $item) {
-            $rate = is_array($item) ? (MappingDomains::rate($item['vat_rate'] ?? null) ?? '') : '';
-            $groups[$rate][] = $item;
+            self::total([$item], $currency, $gross);
+            $rate = MappingDomains::rate($item['vat_rate'] ?? null) ?? throw new OrderRefused(OrderRefused::INVALID_VAT_RATE, 'An item VAT rate is not a percentage.');
+            $amount = self::times(self::minor($item[$key], $currency), (string) ($item['quantity'] ?? ''));
+            $split = $gross ? self::netOf($amount, $rate) : self::vat($amount, $rate);
+            $rates[$rate] = ['sum' => self::add($rates[$rate]['sum'] ?? 0, $amount), 'split' => self::add($rates[$rate]['split'] ?? 0, $split)];
         }
 
-        $sums = array_map(static fn (array $group) => self::total($group, $currency, $gross), $groups);
-        ksort($sums, SORT_STRING);
+        ksort($rates, SORT_STRING);
 
-        return $sums;
+        return $rates;
     }
 
     /** A decimal amount of the payload in minor units, exactly. */

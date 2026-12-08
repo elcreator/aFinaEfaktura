@@ -269,7 +269,7 @@ $events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $event)
 The result is checked again. The type, currency, issue and delivery dates, price mode, exemption reason, exchange rate, sandbox
 flag, and the buyer's IČO, DIČ, IČ DPH and billing country, must stay as they were. No line may be removed, and no line's rate,
 treatment or price key may change. An added line uses a rate and treatment the invoice already has. The lines must
-still add up to the order total, rate by rate. Anything else, or a listener that throws, refuses the order
+still add up to the order total, with the same tax base and VAT per rate. Anything else, or a listener that throws, refuses the order
 (`PAYLOAD_HOOK_INVALID`).
 
 ## Peppol eligibility and the recipient

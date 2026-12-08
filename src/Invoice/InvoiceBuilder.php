@@ -476,9 +476,9 @@ final class InvoiceBuilder
             throw $fail('changed the items so they no longer add up to the order total');
         }
 
-        // Moving an amount from one rate to another keeps the total but changes the tax.
+        // Moving an amount between rates, or between items of one rate, can keep the total but change the tax.
         if ($byRate !== Amounts::byRate($before, $order->currency, $gross)) {
-            throw $fail('moved amounts between VAT rates');
+            throw $fail('changed the tax base or VAT of a rate');
         }
 
         return $after;
