@@ -24,8 +24,10 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *   wait for it instead of going to another organisation.
  * - `routing.rules`, first match wins: `['match' => ['currency' => 'EUR', 'country' => ['SK']], 'connection' =>
  *   '<organisation id>']` on `currency`, `lang`, `domain` and `country` (the billing country), case-insensitive.
- *   `connection` is a connection id, organisation id, account key or config key. A matching rule whose connection
- *   cannot take the order now parks it: falling through to the next rule would invoice it from another legal entity.
+ *   `connection` is `id:<connection id>`, `org:<organisation id>`, `key:<account key>` or `config:<config key>`, or
+ *   a plain name matched against all four; a name that fits several connections stops routing
+ *   (ROUTING_RULES_INVALID). A matching rule whose connection cannot take the order now parks it: falling through to
+ *   the next rule would invoice it from another legal entity.
  * - Without a matching rule, the connections no rule targets are the candidates: one takes it, none parks it
  *   (ROUTING_NO_CONNECTION), several are ROUTING_AMBIGUOUS.
  * - pin() stores the decision once a document is issued; from then on route() answers it whatever the rules say.
@@ -65,7 +67,7 @@ final class Router
         $targeted = [];
 
         foreach ($rules as $index => $rule) {
-            $target = self::target($universe, $rule['connection']);
+            $target = self::target($universe, $rule['connection'], $index);
 
             if ($target !== null) {
                 $targeted[$target->id()] = true;
@@ -189,22 +191,41 @@ final class Router
         return true;
     }
 
+    /** Reference prefixes of a rule's `connection`, each naming one kind of id. */
+    public const REFERENCES = ['id', 'org', 'key', 'config'];
+
     /**
-     * The connection a rule names. An OAuth connection's account key is any name given at create time (EKR-33), so
-     * its organisation id is matched too.
+     * The connection a rule names. A plain name is matched as every kind of reference (an OAuth connection's account
+     * key is any name given at create time, EKR-33), so it may fit several connections: then the rule is refused
+     * rather than the first one winning, which could invoice from the wrong legal entity.
      *
      * @param list<Connection> $universe
+     * @throws WaitingFor ROUTING_RULES_INVALID when the name fits several connections
      */
-    private static function target(array $universe, string $name): ?Connection
+    private static function target(array $universe, string $name, int $index): ?Connection
     {
-        foreach ($universe as $connection) {
-            if ($connection->id() === $name || EfakturaConnections::organizationId($connection) === $name || $connection->accountKey() === $name
-                || ($connection->configKey() !== null && $connection->configKey() === $name)) {
-                return $connection;
-            }
+        [$kind, $value] = preg_match('~^(' . implode('|', self::REFERENCES) . '):(.+)$~', $name, $m) === 1 ? [$m[1], $m[2]] : [null, $name];
+        $found = array_values(array_filter($universe, static fn (Connection $c) => array_filter(
+            $kind === null ? self::REFERENCES : [$kind],
+            static fn (string $k) => self::reference($c, $k) === $value,
+        ) !== []));
+
+        if (count($found) > 1) {
+            throw self::invalid("rule {$index}: connection {$name} fits several connections ("
+                . implode(', ', array_map(static fn (Connection $c) => $c->id() . ' ' . self::name($c), $found)) . '); name one with id:, org:, key: or config:');
         }
 
-        return null;
+        return $found[0] ?? null;
+    }
+
+    private static function reference(Connection $connection, string $kind): ?string
+    {
+        return match ($kind) {
+            'id' => $connection->id(),
+            'org' => EfakturaConnections::organizationId($connection),
+            'key' => $connection->accountKey() !== '' ? $connection->accountKey() : null,
+            default => $connection->configKey(),
+        };
     }
 
     private static function name(Connection $connection): string

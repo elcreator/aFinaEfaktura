@@ -9,6 +9,7 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Settings;
 
 /**
@@ -72,10 +73,10 @@ final class BuyerPayload
         return new Buyer($customer, $isCompany, $country, $ids, $findings);
     }
 
-    /** The review subject of an order. */
+    /** The review subject of an order, bounded to the queue's limit. */
     public static function subjectKey(OrderSnapshot $order): string
     {
-        return 'order:' . $order->source . ':' . $order->localId;
+        return ReviewQueue::subject('order:' . $order->source . ':' . $order->localId);
     }
 
     /** The company name the buyer goes under: the customer's, else the billing address's. */

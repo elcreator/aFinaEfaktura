@@ -76,13 +76,29 @@ final class ReviewQueue
      *
      * @param array<string, mixed> $details ids and field names only (see the class comment)
      */
+    /** Longest subject key the table takes. */
+    public const SUBJECT_MAX = 128;
+
+    /**
+     * A subject key that fits: unchanged up to SUBJECT_MAX bytes, else its first bytes, `#` and the SHA-256 of the
+     * whole key, so two long keys never share a subject.
+     */
+    public static function subject(string $subjectKey): string
+    {
+        if (strlen($subjectKey) <= self::SUBJECT_MAX) {
+            return $subjectKey;
+        }
+
+        return mb_strcut($subjectKey, 0, self::SUBJECT_MAX - 65, 'UTF-8') . '#' . hash('sha256', $subjectKey);
+    }
+
     public function raise(string $connectionId, string $environment, string $code, string $subjectKey, array $details = []): ReviewItem
     {
         if (preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', $code) !== 1) {
             throw new \InvalidArgumentException('A review code is 3 to 64 upper-case letters, digits and underscores.');
         }
 
-        if ($subjectKey === '' || strlen($subjectKey) > 128 || $connectionId === '' || strlen($connectionId) > 36) {
+        if ($subjectKey === '' || strlen($subjectKey) > self::SUBJECT_MAX || $connectionId === '' || strlen($connectionId) > 36) {
             throw new \InvalidArgumentException('A review needs a connection id and a subject key of at most 128 bytes.');
         }
 

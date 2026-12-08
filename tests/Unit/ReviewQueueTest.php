@@ -146,6 +146,24 @@ it('keeps the details its own callers send', function () {
     expect($this->queue->pending($this->connection->id())[0]->details)->toBe(['fields' => ['dic', 'ic_dph']]);
 });
 
+it('bounds a long order subject so the review is still recorded, and keeps two long subjects apart', function () {
+    $long = fn (string $id) => efakturaOrder(['source' => str_repeat('s', 64), 'localId' => str_repeat('9', 100) . $id,
+        'customer' => efakturaCustomer(['taxId' => '2099000999'])]);
+    $subjects = [BuyerPayload::subjectKey($long('1')), BuyerPayload::subjectKey($long('2'))];
+
+    foreach (['1', '2'] as $id) {
+        $this->queue->settle(efakturaCatch(fn () => (new BuyerPayload(new Settings(efakturaPackage())))->build($this->connection, $long($id))), $this->connection);
+    }
+
+    expect(strlen($subjects[0]))->toBe(ReviewQueue::SUBJECT_MAX)
+        ->and($subjects[0])->not->toBe($subjects[1])
+        ->and($subjects[0])->toStartWith('order:ssss')
+        ->and(BuyerPayload::subjectKey(efakturaOrder()))->toBe('order:' . EFAKTURA_TEST_SOURCE . ':' . efakturaOrder()->localId)
+        ->and(strlen(ReviewQueue::subject(str_repeat('ž', 100))))->toBeLessThanOrEqual(ReviewQueue::SUBJECT_MAX)
+        ->and(mb_check_encoding(ReviewQueue::subject(str_repeat('ž', 100)), 'UTF-8'))->toBeTrue()
+        ->and(array_map(static fn (ReviewItem $i) => $i->subjectKey, $this->queue->pending($this->connection->id())))->toBe($subjects);
+});
+
 it('settles a review into a succeeded delivery with the item id, or a park when it waits for an event', function () {
     $done = $this->queue->settle(new ReviewRequired('BUYER_IDS_MISMATCH', 'DIČ differs.', 'order:demo-shop:1001', ['fields' => ['dic', 'ic_dph']]), $this->connection);
     $item = $this->queue->findOpen($this->connection->id(), 'BUYER_IDS_MISMATCH', 'order:demo-shop:1001');

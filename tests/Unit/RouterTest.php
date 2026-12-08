@@ -62,6 +62,28 @@ it('names a rule target by id, organisation id, account key or config key', func
     expect(($this->router)([['match' => ['currency' => 'EUR'], 'connection' => $name]])->route(efakturaOrder())->connectionId)->toBe($b->id());
 })->with(['id', 'organisation', 'account', 'config']);
 
+it('names a rule target by a prefixed reference of one kind', function (string $prefix) {
+    $a = efakturaBareConnection('org-a', account: 'org-b');
+    $b = efakturaBareConnection('org-b', account: 'shop-b', configKey: 'org-a');
+    $names = ['id' => 'id:' . $b->id(), 'org' => 'org:org-b', 'key' => 'key:shop-b', 'config' => 'config:org-a'];
+
+    expect(($this->router)([['match' => [], 'connection' => $names[$prefix]]])->route(efakturaOrder())->connectionId)->toBe($b->id())
+        ->and(($this->router)([['match' => [], 'connection' => 'key:org-b']])->route(efakturaOrder())->connectionId)->toBe($a->id());
+})->with(['id', 'org', 'key', 'config']);
+
+it('refuses a plain name that fits several connections, naming them, even when the rule does not match the order', function () {
+    $a = efakturaBareConnection('org-a');
+    $b = efakturaBareConnection('org-b', configKey: 'org-a');
+    $plain = efakturaCatch(fn () => ($this->router)([['match' => [], 'connection' => 'org-a']])->route(efakturaOrder()));
+    $elsewhere = efakturaCatch(fn () => ($this->router)([['match' => ['currency' => 'CZK'], 'connection' => 'org-a']])->route(efakturaOrder()));
+
+    expect($plain)->toBeInstanceOf(WaitingFor::class)
+        ->and($plain->errorCode)->toBe(WaitingFor::ROUTING_RULES_INVALID)
+        ->and($plain->getMessage())->toContain($a->id())->toContain($b->id())->toContain('org:')
+        ->and($elsewhere?->errorCode)->toBe(WaitingFor::ROUTING_RULES_INVALID)
+        ->and(($this->router)([['match' => [], 'connection' => 'org:org-a']])->route(efakturaOrder())->connectionId)->toBe($a->id());
+});
+
 it('takes the one connection no rule targets when no rule matches, else parks or refuses', function () {
     efakturaBareConnection('org-a');
     $b = efakturaBareConnection('org-b');

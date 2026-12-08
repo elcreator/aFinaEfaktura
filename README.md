@@ -140,14 +140,16 @@ orders to test connections). Without rules, the only connection takes it. With s
 
 ```php
 'routing' => ['rules' => [
-    ['match' => ['currency' => 'EUR', 'country' => ['SK', 'CZ']], 'connection' => '<organisation id>'],
-    ['match' => ['domain' => 'b2b.example.test'], 'connection' => '<connection id>'],
+    ['match' => ['currency' => 'EUR', 'country' => ['SK', 'CZ']], 'connection' => 'org:<organisation id>'],
+    ['match' => ['domain' => 'b2b.example.test'], 'connection' => 'id:<connection id>'],
 ]],
 ```
 
 - `match` takes `currency`, `lang`, `domain` and `country` (the billing country), case-insensitive, one value or a
   list. A field the order lacks does not match.
-- `connection` names a connection by its id, organisation id, account key or config key.
+- `connection` names a connection as `id:<connection id>`, `org:<organisation id>`, `key:<account key>` or
+  `config:<config key>`. A plain name without a prefix is looked up as all four; if it fits more than one
+  connection, routing stops (`ROUTING_RULES_INVALID`) and the message names the connections.
 - If the matching rule's connection is not usable (not connected, paused, failing), the order waits. It never falls
   through to the next rule, because that rule may invoice from another company.
 - Without a matching rule, the one connection no rule names takes the order. If there is none, the order waits. If

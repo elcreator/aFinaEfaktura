@@ -41,8 +41,9 @@ return [
     ],
 
     // First matching rule picks the connection of an order: ['match' => ['currency' => 'EUR', 'country' => ['SK']],
-    // 'connection' => '<connection id, organisation id, account key or config key>'] on currency, lang, domain and
-    // country (billing). A matching rule whose connection is not usable parks the order, it never falls through.
+    // 'connection' => 'org:<organisation id>'] on currency, lang, domain and country (billing). Also id:, key: (account
+    // key) and config:; a plain name fitting several connections stops routing. A matching rule whose connection is
+    // not usable parks the order, it never falls through.
     'routing' => ['rules' => []],
 
     // Shop status codes; `commerce_source` pins the order source when several are bound.
