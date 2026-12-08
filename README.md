@@ -265,7 +265,7 @@ $events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $event)
 ```
 
 The result is checked again. The type, currency, issue date, price mode, exemption reason, exchange rate, sandbox
-flag and the buyer's IČO, DIČ and IČ DPH must stay as they were. No line may be removed, and no line's rate,
+flag, and the buyer's IČO, DIČ, IČ DPH and billing country, must stay as they were. No line may be removed, and no line's rate,
 treatment or price key may change. An added line uses a rate and treatment the invoice already has. The lines must
 still add up to the order total, rate by rate. Anything else, or a listener that throws, refuses the order
 (`PAYLOAD_HOOK_INVALID`).
@@ -292,8 +292,9 @@ The buyer's participant is the DIČ under scheme `0245` on live and `9915` on te
 `unknown` when the directory is unavailable or efaktura.sk fails. Refused credentials, limits and quota fail as
 they are. A decided answer is kept for 24 hours in the site cache, under a hash of the participant and without the
 DIČ; `unknown` is never kept. While the lookup is unavailable the delivery waits five minutes at a time. Once
-`peppol.lookup_retry_minutes` have passed since the first failure, a person decides (`PEPPOL_LOOKUP_UNAVAILABLE`).
-Nothing is issued blind.
+`peppol.lookup_retry_minutes` have passed since that delivery's first failed lookup, a person decides
+(`PEPPOL_LOOKUP_UNAVAILABLE`). The caller keeps that time (`LookupDeferred::$firstTriedAt`); the cache never
+decides it, and each order has its own window. Nothing is issued blind.
 
 ## Review queue
 

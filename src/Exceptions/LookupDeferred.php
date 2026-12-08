@@ -15,7 +15,8 @@ final class LookupDeferred extends EfakturaException
 
     public const RETRY_SECONDS = 300;
 
-    public function __construct(string $message, public readonly int $retryAfterSeconds = self::RETRY_SECONDS)
+    /** @param \DateTimeImmutable $firstTriedAt the start of this delivery's window, for the caller to keep and pass again */
+    public function __construct(string $message, public readonly \DateTimeImmutable $firstTriedAt, public readonly int $retryAfterSeconds = self::RETRY_SECONDS)
     {
         parent::__construct(self::CODE, $message);
     }

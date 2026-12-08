@@ -54,8 +54,12 @@ final class InvoiceBuilder
     /** Fields the payload hook may not change, add or remove. */
     public const PROTECTED = ['type', 'currency', 'issue_date', 'prices_include_vat', 'exemption_reason', 'exchange_rate', 'made_up_details'];
 
-    /** Buyer ids the hook may not change: Peppol routes by the DIČ, reverse charge needs the VAT id. */
+    /**
+     * Buyer fields the hook may not change, add or remove: the ids and the billing country decided the tax treatment
+     * and Peppol (the buyer's type follows from the ids and the order, not from the body).
+     */
     public const PROTECTED_CUSTOMER = ['ico', 'dic', 'ic_dph', 'made_up_details'];
+    public const PROTECTED_ADDRESS = ['country'];
 
     /** Fields the package never sends on an invoice. */
     public const FORBIDDEN = ['invoice_number', 'already_paid', 'customer_id', 'due_date', 'variable_symbol'];
@@ -359,6 +363,15 @@ final class InvoiceBuilder
         foreach (self::PROTECTED_CUSTOMER as $field) {
             if (array_key_exists($field, $customer) !== array_key_exists($field, $payload['customer']) || ($customer[$field] ?? null) !== ($payload['customer'][$field] ?? null)) {
                 throw $fail("changed customer.{$field}");
+            }
+        }
+
+        $address = is_array($customer['address'] ?? null) ? $customer['address'] : [];
+        $original = is_array($payload['customer']['address'] ?? null) ? $payload['customer']['address'] : [];
+
+        foreach (self::PROTECTED_ADDRESS as $field) {
+            if (array_key_exists($field, $address) !== array_key_exists($field, $original) || ($address[$field] ?? null) !== ($original[$field] ?? null)) {
+                throw $fail("changed customer.address.{$field}");
             }
         }
 

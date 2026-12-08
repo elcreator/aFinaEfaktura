@@ -120,42 +120,52 @@ it('works without a cache', function () {
     expect(($this->lookups)())->toBe(2);
 });
 
-it('waits five minutes while the lookup is unavailable, then hands it to a person', function () {
+it('waits five minutes while the lookup is unavailable, then hands it to a person, without a cache', function () {
+    $lookup = new RecipientLookup($this->services['clients'], $this->services['settings']);
     $this->fake->recipientLookupUnavailable();
-    $wait = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001'));
+    $first = $this->fake->now();
+    $wait = efakturaCatch(fn () => $lookup->decide($this->connection, $this->buyer, 'demo-shop:1001', $first));
     efakturaTravel($this->fake, 59 * 60);
-    $stillWaiting = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001'));
+    $stillWaiting = efakturaCatch(fn () => $lookup->decide($this->connection, $this->buyer, 'demo-shop:1001', $wait->firstTriedAt));
     efakturaTravel($this->fake, 60);
-    $review = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001'));
+    $review = efakturaCatch(fn () => $lookup->decide($this->connection, $this->buyer, 'demo-shop:1001', $stillWaiting->firstTriedAt));
     $outcome = (new OutcomeMapper())->map($wait);
 
     expect($wait)->toBeInstanceOf(LookupDeferred::class)
+        ->and($wait->firstTriedAt->getTimestamp())->toBe($first->getTimestamp())
         ->and($stillWaiting)->toBeInstanceOf(LookupDeferred::class)
         ->and([$outcome->code, $outcome->retryAfterSeconds])->toBe([DeliveryOutcome::DEFERRED, 300])
         ->and($review)->toBeInstanceOf(ReviewRequired::class)
         ->and($review->errorCode)->toBe(ReviewRequired::PEPPOL_LOOKUP_UNAVAILABLE)
-        ->and(json_encode($review->details))->not->toContain(EFAKTURA_BUYER_DIC);
+        ->and(json_encode($review->details))->not->toContain(EFAKTURA_BUYER_DIC)
+        ->and(($this->lookups)())->toBe(3);
 });
 
-it('counts the window from the first failure the caller keeps, and returns decided answers', function () {
+it('keeps a window per delivery: a second order for the same buyer starts at its own first try', function () {
+    $this->fake->recipientLookupUnavailable();
+    $firstOrder = $this->fake->now();
+    efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001', $firstOrder));
+    efakturaTravel($this->fake, 50 * 60);
+    $secondOrder = $this->fake->now();
+    efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1002', $secondOrder));
+    efakturaTravel($this->fake, 10 * 60);
+    $first = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001', $firstOrder));
+    $second = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1002', $secondOrder));
+
+    expect($first)->toBeInstanceOf(ReviewRequired::class)->and($second)->toBeInstanceOf(LookupDeferred::class)
+        ->and($this->cache->get('afinaefaktura:recipient:' . $this->connection->id() . ':' . hash('sha256', (string) $this->buyer) . ':unavailable'))->toBeNull();
+});
+
+it('counts the window from the first failure the caller keeps, never from the future, and returns decided answers', function () {
     $this->fake->recipientLookupUnavailable();
     $review = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001', new DateTimeImmutable('2026-12-08T08:59:00Z')));
+    $future = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001', new DateTimeImmutable('2026-12-09T10:00:00Z')));
     $this->fake->recipientLookupUnavailable(false);
 
     expect($review)->toBeInstanceOf(ReviewRequired::class)
-        ->and($this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001')->found())->toBeTrue()
-        ->and($this->lookup->decide($this->connection, $this->other, 'demo-shop:1001')->notRegistered())->toBeTrue();
-});
-
-it('starts a new window for a later outage after the review', function () {
-    $this->fake->recipientLookupUnavailable();
-    efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001'));
-    efakturaTravel($this->fake, 3600);
-    $review = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001'));
-    efakturaTravel($this->fake, 12 * 3600);
-    $nextDay = efakturaCatch(fn () => $this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001'));
-
-    expect($review)->toBeInstanceOf(ReviewRequired::class)->and($nextDay)->toBeInstanceOf(LookupDeferred::class);
+        ->and($future->firstTriedAt->format(DATE_ATOM))->toBe('2026-12-08T10:00:00+00:00')
+        ->and($this->lookup->decide($this->connection, $this->buyer, 'demo-shop:1001', $this->fake->now())->found())->toBeTrue()
+        ->and($this->lookup->decide($this->connection, $this->other, 'demo-shop:1001', $this->fake->now())->notRegistered())->toBeTrue();
 });
 
 it('gives the K44 discovery check', function () {

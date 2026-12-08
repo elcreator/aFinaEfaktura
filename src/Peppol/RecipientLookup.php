@@ -72,44 +72,37 @@ final class RecipientLookup
     }
 
     /**
-     * lookup(), and what an unknown answer means for the delivery: wait five minutes and ask again, within
-     * `peppol.lookup_retry_minutes` of the first failure, then a person decides. `found` and `not_registered` are
+     * lookup(), and what an unknown answer means for this delivery: wait five minutes and ask again, within
+     * `peppol.lookup_retry_minutes` of `$firstTriedAt`, then a person decides. `found` and `not_registered` are
      * returned; the hold of a buyer not on Peppol is the delivery's (EF05).
      *
-     * @param \DateTimeImmutable|null $firstTriedAt the first failed lookup of this delivery, when the caller keeps it
+     * The window belongs to the delivery, never to the participant or the cache: the caller keeps the time of its
+     * first failed lookup (LookupDeferred::$firstTriedAt) and passes it again, or the current time on the first try.
+     * aFina does not hand a consumer its delivery's first wait; `DeliveryQueries::find()->createdAt` is the
+     * kernel's nearest time (it may be earlier, so the window may close sooner, never later).
+     *
      * @throws LookupDeferred within the window
      * @throws ReviewRequired PEPPOL_LOOKUP_UNAVAILABLE after it
      */
-    public function decide(Connection $connection, ParticipantId $participant, string $subjectKey, ?\DateTimeImmutable $firstTriedAt = null, bool $fresh = false): RecipientResult
+    public function decide(Connection $connection, ParticipantId $participant, string $subjectKey, \DateTimeImmutable $firstTriedAt, bool $fresh = false): RecipientResult
     {
         $result = $this->lookup($connection, $participant, $fresh);
-        $mark = $this->key($connection, $participant) . ':unavailable';
-        $window = max(0, (int) $this->settings->get($connection, 'peppol.lookup_retry_minutes', 60)) * 60;
 
         if (!$result->unknown()) {
-            $this->cache?->forget($mark);
-
             return $result;
         }
 
+        $window = max(0, (int) $this->settings->get($connection, 'peppol.lookup_retry_minutes', 60)) * 60;
         $now = $this->clock->now();
-        $stored = $this->cache?->get($mark);
-        $since = $firstTriedAt?->getTimestamp() ?? (is_int($stored) ? $stored : null);
+        $since = $firstTriedAt > $now ? $now : $firstTriedAt;
+        $reason = $result->reason ?? 'lookup_unavailable';
 
-        if ($since === null) {
-            $since = $now->getTimestamp();
-            // Outlives the window a little, so the review is reached; cleared by a decided answer or the review.
-            $this->cache?->put($mark, $since, $window + 3600);
+        if ($now->getTimestamp() - $since->getTimestamp() < $window) {
+            throw new LookupDeferred("efaktura.sk could not look up the Peppol recipient ({$reason}); asking again in five minutes.", $since);
         }
-
-        if ($now->getTimestamp() - $since < $window) {
-            throw new LookupDeferred('efaktura.sk could not look up the Peppol recipient (' . ($result->reason ?? 'lookup_unavailable') . '); asking again in five minutes.');
-        }
-
-        $this->cache?->forget($mark);
 
         throw new ReviewRequired(ReviewRequired::PEPPOL_LOOKUP_UNAVAILABLE, 'efaktura.sk could not look up the Peppol recipient for ' . intdiv($window, 60) . ' minutes; nothing is issued until a person decides.',
-            $subjectKey, ['scheme' => $participant->scheme, 'reason' => $result->reason ?? 'lookup_unavailable']);
+            $subjectKey, ['scheme' => $participant->scheme, 'reason' => $reason]);
     }
 
     /** Forgets the kept answer for a participant (the next lookup asks efaktura.sk). */

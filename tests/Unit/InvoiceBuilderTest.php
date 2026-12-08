@@ -428,6 +428,8 @@ it('lets a listener add fields and an item at a rate of the invoice', function (
     $events = new Dispatcher(Container::getInstance());
     $events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $event) {
         $event->payload['note'] = 'Contract 2026/15';
+        $event->payload['customer']['address']['street'] = 'Testová 2';
+        $event->payload['customer']['name'] = 'Example Buyer, s.r.o.';
         $event->payload['items'][0]['unit_price'] = '90.00';
         $event->payload['items'][] = ['description' => 'Service', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '10.00', 'vat_rate' => '23'];
     });
@@ -435,7 +437,8 @@ it('lets a listener add fields and an item at a rate of the invoice', function (
 
     efakturaBalanced($draft);
 
-    expect($draft->payload['note'])->toBe('Contract 2026/15')->and($draft->payload['items'])->toHaveCount(2);
+    expect($draft->payload['note'])->toBe('Contract 2026/15')->and($draft->payload['items'])->toHaveCount(2)
+        ->and($draft->payload['customer']['address'])->toMatchArray(['street' => 'Testová 2', 'country' => 'SK']);
 });
 
 it('refuses a listener that changes what it may not', function (Closure $change) {
@@ -454,6 +457,8 @@ it('refuses a listener that changes what it may not', function (Closure $change)
     'issue date' => [fn ($e) => $e->payload['issue_date'] = '2026-12-01'],
     'buyer DIČ' => [fn ($e) => $e->payload['customer']['dic'] = '2099000002'],
     'buyer IČ DPH removed' => [function ($e) { unset($e->payload['customer']['ic_dph']); }],
+    'buyer country' => [fn ($e) => $e->payload['customer']['address']['country'] = 'CZ'],
+    'buyer address removed' => [function ($e) { unset($e->payload['customer']['address']); }],
     'price mode' => [fn ($e) => $e->payload['prices_include_vat'] = true],
     'exemption reason added' => [fn ($e) => $e->payload['exemption_reason'] = 'x'],
     'sandbox flag removed' => [function ($e) { unset($e->payload['made_up_details']); }],
