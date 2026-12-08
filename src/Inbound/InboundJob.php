@@ -201,7 +201,12 @@ final class InboundJob implements JobHandlerInterface
             $applied = [];
 
             foreach ($this->facts->pending($connection->id(), $invoiceId) as $fact) {
-                $review = $this->apply($connection, $document->id, $invoice, $subjectKey, $fact);
+                [$review, $done] = $this->apply($connection, $document->id, $invoice, $subjectKey, $fact);
+
+                if (!$done) {
+                    continue;
+                }
+
                 $applied[] = (int) $fact->id;
                 $receipt['facts'][] = $fact->kind . ':' . $fact->status;
 
@@ -272,8 +277,53 @@ final class InboundJob implements JobHandlerInterface
         }
     }
 
-    /** Applies one recorded fact to the document; answers the review it calls for, if any. */
-    private function apply(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, object $fact): ?ReviewRequired
+    /**
+     * Applies one recorded fact to the document.
+     *
+     * @return array{0: ?ReviewRequired, 1: bool} the review it calls for, and whether it is done with (a failed
+     *                                            delivery of a send not confirmed yet waits for the send state)
+     */
+    private function apply(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, object $fact): array
+    {
+        return match ($fact->kind) {
+            InboundFacts::DELIVERY_FAILED => $this->deliveryFailed($connection, $documentId, $invoice, $subjectKey, $fact),
+            default => [$this->applyFact($connection, $documentId, $invoice, $subjectKey, $fact), true],
+        };
+    }
+
+    /**
+     * A failed delivery counts on its own only after `submission: accepted`. A send K44 holds as failed, or a delivery
+     * already failed, is the same failure the send state recorded (one review, not two).
+     *
+     * @return array{0: ?ReviewRequired, 1: bool}
+     */
+    private function deliveryFailed(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, object $fact): array
+    {
+        $document = $this->queries->find($documentId);
+        $submission = $document?->status(DocumentStatus::SUBMISSION);
+
+        if ($document === null || $submission === DocumentStatus::FAILED || $document->status(DocumentStatus::DELIVERY) === DocumentStatus::FAILED) {
+            return [null, true];
+        }
+
+        if ($submission !== DocumentStatus::ACCEPTED) {
+            return [null, false];
+        }
+
+        if ($fact->status === 'not_registered') {
+            return [$this->recorder->notRegistered($connection, $documentId, $invoice, $subjectKey), true];
+        }
+
+        $code = $fact->code !== null && preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', (string) $fact->code) === 1 ? (string) $fact->code : null;
+        $source = $fact->source === InboundFacts::SOURCE_EVENTS ? 'efaktura_events' : 'efaktura_webhook';
+        $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, (string) $fact->occurred_at,
+            $code !== null ? strtolower($code) : 'peppol_delivery_failed', $source));
+
+        return [new ReviewRequired(ReviewRequired::PEPPOL_DELIVERY_FAILED, "efaktura.sk reports that the Peppol delivery of invoice {$invoice->label()} failed; nothing was sent again.",
+            $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $documentId] + array_filter(['code' => $code])), true];
+    }
+
+    private function applyFact(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, object $fact): ?ReviewRequired
     {
         $at = (string) $fact->occurred_at;
         $source = $fact->source === InboundFacts::SOURCE_EVENTS ? 'efaktura_events' : 'efaktura_webhook';
@@ -293,17 +343,6 @@ final class InboundJob implements JobHandlerInterface
             $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::DELIVERED, $at, null, $source, null, (string) $fact->message_id));
 
             return null;
-        }
-
-        if ($fact->kind === InboundFacts::DELIVERY_FAILED) {
-            if ($fact->status === 'not_registered') {
-                return $this->recorder->notRegistered($connection, $documentId, $invoice, $subjectKey);
-            }
-
-            $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $at, $fact->code !== null ? strtolower((string) $fact->code) : 'peppol_delivery_failed', $source));
-
-            return new ReviewRequired(ReviewRequired::PEPPOL_DELIVERY_FAILED, "efaktura.sk reports that the Peppol delivery of invoice {$invoice->label()} failed; nothing was sent again.",
-                $subjectKey, $details + array_filter(['code' => $fact->code !== null && preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', (string) $fact->code) === 1 ? (string) $fact->code : null]));
         }
 
         if ($fact->kind === InboundFacts::REPORTING && DocumentStatus::valid(DocumentStatus::REPORTING, $fact->status)) {
@@ -335,7 +374,9 @@ final class InboundJob implements JobHandlerInterface
         if ($latest !== null) {
             $flag = match ($latest->status) {
                 WebhookEvents::PARTICIPANT_STATE_FAILED => ConnectionFlags::PARTICIPANT_FAILED,
-                WebhookEvents::HELD, WebhookEvents::MOVED => ConnectionFlags::PARTICIPANT_SEND_ONLY,
+                // `moved` does not say where reception went (U): the flags are cleared and the snapshot the check
+                // reads tells (`peppol_send_only` when another provider holds it).
+                WebhookEvents::HELD => ConnectionFlags::PARTICIPANT_SEND_ONLY,
                 WebhookEvents::DEACTIVATED => ConnectionFlags::PARTICIPANT_DEACTIVATED,
                 default => null,
             };

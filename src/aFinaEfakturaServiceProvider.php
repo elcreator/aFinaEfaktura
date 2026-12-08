@@ -317,7 +317,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
         $this->commands([OrganizationsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
             WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class]);
 
-        if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
+        if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true) && class_exists(Schedules::class) && KernelSupport::of($this->app)->supported()) {
             Schedules::everyMinute($this->app, 'efaktura:poll');
         }
     }

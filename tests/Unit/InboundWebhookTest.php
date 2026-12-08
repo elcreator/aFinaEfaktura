@@ -51,7 +51,7 @@ beforeEach(function () {
         $raw = (string) json_encode($body);
         $headers = FakeWebhooks::headers($id, (string) ($body['event'] ?? ''), $raw, $secret ?? ($this->secret)(), $t ?? $this->fake->now()->getTimestamp());
 
-        return new WebhookRequest($raw, array_change_key_case($headers, CASE_LOWER));
+        return new WebhookRequest($raw, array_change_key_case($headers, CASE_LOWER), $this->fake->now());
     };
     $this->body = fn (array $data = [], string $event = 'peppol.document.sent') => ['event' => $event, 'timestamp' => '2026-12-08T10:00:00.000Z',
         'data' => $data + ['orgId' => FakeEfaktura::ORG, 'mode' => 'test']];
@@ -305,7 +305,7 @@ it('raises DOCUMENT_CHANGED_AFTER_ISSUE for a delivery under another message id 
         ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE)->count())->toBe(1);
 });
 
-it('marks the delivery failed with a review on peppol.document.failed, and a buyer outside Peppol as not registered', function () {
+it('marks the delivery of a confirmed send failed with a review on peppol.document.failed', function () {
     efakturaInstallWebhook($this->s);
     [$invoiceId, $documentId] = ($this->send)();
     ($this->settle)();
@@ -424,4 +424,72 @@ it('installs and rotates from the console without printing a secret, and refuses
         ->and($out . $rotateOut)->not->toContain($first)
         ->and($rotateOut)->not->toContain(($this->secret)())
         ->and(($this->secret)())->not->toBe($first);
+});
+
+it('takes a buyer outside Peppol from peppol.document.failed after SENT: the discovery check and PEPPOL_NO_RECIPIENT', function () {
+    efakturaInstallWebhook($this->s);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    $failed = ($this->body)(['invoiceId' => $invoiceId, 'error' => ['code' => 'RECEIVER_NOT_REGISTERED', 'message' => 'Príjemca nie je registrovaný v sieti Peppol.']], 'peppol.document.failed');
+
+    $this->s['intake']->handle(efakturaFresh($this->s, $this->connection)->publicId(), ($this->sign)($failed, null, null, 'whd-nr'));
+    efakturaWork($this->s);
+
+    expect(($this->document)($documentId)->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::FAILED)
+        ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::PEPPOL_NO_RECIPIENT)->count())->toBe(1)
+        ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::PEPPOL_DELIVERY_FAILED)->count())->toBe(0);
+});
+
+it('reports a send that ends in ERROR once, though the failed webhook comes too', function (string $message, string $code, ?string $delivery) {
+    efakturaInstallWebhook($this->s);
+    [$invoiceId, $documentId] = ($this->send)();
+    $this->fake->peppolError($invoiceId, $message);
+
+    ($this->settle)();
+    ($this->settle)(600);
+    $document = ($this->document)($documentId);
+
+    expect(DB::table('efaktura_reviews')->pluck('code')->all())->toBe([$code])
+        ->and($document->status(DocumentStatus::DELIVERY))->toBe($delivery)
+        ->and(DB::table(InboundFacts::TABLE)->where('kind', InboundFacts::DELIVERY_FAILED)->whereNull('applied_at')->count())->toBe(0);
+})->with([
+    'send failed' => ['AS4 handshake refused', ReviewRequired::PEPPOL_SEND_FAILED, null],
+    'buyer outside Peppol' => ['RECEIVER_NOT_REGISTERED: Príjemca nie je registrovaný v sieti Peppol.', ReviewRequired::PEPPOL_NO_RECIPIENT, DocumentStatus::FAILED],
+]);
+
+it('applies the kernel replay window to the signed time only with webhooks.trust_signed_at, a redelivery of a receipt passing', function () {
+    $this->s = efakturaInbound($this->fake, ['webhooks' => ['trust_signed_at' => true]]);
+    efakturaInstallWebhook($this->s);
+    $publicId = efakturaFresh($this->s, $this->connection)->publicId();
+    $now = $this->fake->now()->getTimestamp();
+
+    $late = $this->s['intake']->handle($publicId, ($this->sign)(($this->body)([], 'participant.activated'), $now - 301, null, 'whd-late'));
+    $first = ($this->sign)(($this->body)([], 'participant.activated'), $now, null, 'whd-on-time');
+    $accepted = $this->s['intake']->handle($publicId, $first);
+    efakturaTravel($this->fake, 400);
+    $again = $this->s['intake']->handle($publicId, new WebhookRequest($first->rawBody, $first->headers, $this->fake->now()));
+
+    expect($late->status)->toBe(400)
+        ->and($accepted->body)->toBe(['status' => 'accepted'])
+        ->and($again->status)->toBe(200)
+        ->and($again->body)->toBe(['status' => 'duplicate']);
+});
+
+it('sets the participant deactivated, and clears the flags on reception moved for the snapshot to tell', function () {
+    efakturaInstallWebhook($this->s);
+    $emit = function (string $event): void {
+        efakturaTravel($this->fake, 1);
+        $this->fake->webhooks()->participant(FakeEfaktura::ORG, $event);
+        efakturaPump($this->fake, $this->s);
+        efakturaWork($this->s);
+    };
+
+    $emit('participant.deactivated');
+    $deactivated = $this->s['flags']->at($this->connection->id(), ConnectionFlags::PARTICIPANT_DEACTIVATED);
+    $check = $this->s['manager']->test($this->connection->id())->check;
+    $emit('participant.reception_moved');
+
+    expect($deactivated)->not->toBeNull()
+        ->and($check->message)->toContain('peppol_inactive')
+        ->and(array_filter(array_map(fn ($f) => $this->s['flags']->at($this->connection->id(), $f), ConnectionFlags::PARTICIPANT)))->toBe([]);
 });
