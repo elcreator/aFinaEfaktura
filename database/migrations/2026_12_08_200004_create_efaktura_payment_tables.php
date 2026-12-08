@@ -1,0 +1,77 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * EF05: the payments the package posts (recorded before they are sent), named row locks, the start of a delivery's
+ * recipient lookup window, and the attempt of an invoice create (a new `Idempotency-Key` after a proven unsent one).
+ * No personal data: orders, invoices and payments are referred to by id only.
+ */
+return new class () extends Migration {
+    public function up(): void
+    {
+        if (!Schema::hasTable('efaktura_payment_intents')) {
+            Schema::create('efaktura_payment_intents', function (Blueprint $table) {
+                $table->id();
+                $table->char('connection_id', 36);
+                $table->string('environment', 32);
+                $table->string('invoice_id', 64);
+                $table->bigInteger('amount_minor');
+                $table->char('currency', 3);
+                $table->date('paid_on');
+                $table->string('fact_ref', 191);
+                $table->string('operation_key', 191);
+                $table->char('finance_payment_id', 36)->nullable();
+                $table->string('payment_id', 64)->nullable();
+                $table->string('status', 16)->default('pending'); // pending|posted|failed|void
+                $table->timestamps();
+                $table->unique(['connection_id', 'operation_key']);
+                $table->index(['connection_id', 'invoice_id']);
+                $table->index(['finance_payment_id']);
+            });
+        }
+
+        // A row per name, created once and locked for update inside a transaction (Support\Locks).
+        if (!Schema::hasTable('efaktura_locks')) {
+            Schema::create('efaktura_locks', function (Blueprint $table) {
+                $table->string('name', 191)->primary();
+                $table->timestamp('created_at')->nullable();
+            });
+        }
+
+        // When a delivery first failed to look its Peppol recipient up; kept across redeliveries (EKR-41).
+        if (!Schema::hasTable('efaktura_first_tries')) {
+            Schema::create('efaktura_first_tries', function (Blueprint $table) {
+                $table->id();
+                $table->char('connection_id', 36);
+                $table->string('subject_key', 128);
+                $table->timestamp('first_tried_at');
+                $table->unique(['connection_id', 'subject_key']);
+            });
+        }
+
+        if (!Schema::hasColumn('efaktura_create_intents', 'attempt')) {
+            Schema::table('efaktura_create_intents', function (Blueprint $table) {
+                $table->unsignedInteger('attempt')->default(1);
+                $table->timestamp('attempt_at')->nullable();
+            });
+        }
+    }
+
+    public function down(): void
+    {
+        if (Schema::hasColumn('efaktura_create_intents', 'attempt')) {
+            Schema::table('efaktura_create_intents', function (Blueprint $table) {
+                $table->dropColumn(['attempt', 'attempt_at']);
+            });
+        }
+
+        foreach (['efaktura_first_tries', 'efaktura_locks', 'efaktura_payment_intents'] as $table) {
+            Schema::dropIfExists($table);
+        }
+    }
+};

@@ -1,0 +1,357 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Documents;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Documents\DocumentChange;
+use Elcreator\aFina\Documents\DocumentConflictException;
+use Elcreator\aFina\Documents\DocumentDates;
+use Elcreator\aFina\Documents\DocumentDeadline;
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRecipient;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\DocumentTotals;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Documents\RecipientCheck;
+use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFina\Jobs\ExecutionContext;
+use Elcreator\aFina\Jobs\JobRequest;
+use Elcreator\aFina\Jobs\RetryPolicy;
+use Elcreator\aFina\Jobs\TaskQueue;
+use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
+use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
+use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
+use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
+use Elcreator\aFinaEfaktura\Export\OrderReferences;
+use Elcreator\aFinaEfaktura\Http\Download;
+use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
+use Elcreator\aFinaEfaktura\Peppol\Transport;
+use Elcreator\aFinaEfaktura\Support\Clock;
+use Elcreator\aFinaEfaktura\Support\Settings;
+use Elcreator\aFinaEfaktura\Tax\SellerFacts;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Records an issued invoice in aFina's legal documents (K44, spec §15) and keeps its original there.
+ *
+ * - Recorded right after the create, before the Peppol send: an invoice efaktura.sk issued and numbered is never
+ *   missing from K44 because its send failed. Content is built from efaktura.sk's answer (number, dates, totals) and
+ *   the order's buyer, never from a rebuilt payload; a document recorded before is only amended.
+ * - Issuer the seller's DIČ, jurisdiction the organisation's country (SK), series the number prefix, format
+ *   `peppol_bis3` when Peppol is expected and `pdf` otherwise, dates in `timezone`, the discovery check, and the
+ *   deadlines: `issue_by` (supply + `deadlines.issue_days`, met by the issue) and `report_by` only when
+ *   `deadlines.report_days` is set.
+ * - The legal original: for a Peppol invoice the archived UBL once the send is confirmed (OriginalFetchJob), for an
+ *   invoice without Peppol the PDF, read before the document is recorded (recording wakes the order's parked
+ *   payments) and committed with it, or else left to the job.
+ * - Payments wait for two gates (gate()): the confirmed send (`submission: accepted`) for a Peppol invoice, and the
+ *   original kept or given up.
+ */
+final class DocumentRecorder
+{
+    public const JOB = 'efaktura.original';
+    public const JOB_DELAY_SECONDS = 60;
+    public const JOB_ATTEMPTS = 100;
+    public const SUBJECT_TYPE = 'efaktura_original';
+
+    public function __construct(
+        private readonly DocumentRegistry $registry,
+        private readonly DocumentQueries $queries,
+        private readonly DocumentFiles $files,
+        private readonly TaskQueue $jobs,
+        private readonly OrderReferences $references,
+        private readonly Transport $transport,
+        private readonly HoldDeadlines $holds,
+        private readonly Settings $settings,
+        private readonly Clock $clock,
+    ) {
+    }
+
+    /** The subject a payment waiting for the send or the original parks on; the job wakes it. */
+    public static function originalSubject(string $connectionId, string $invoiceId): array
+    {
+        return ['source' => aFinaEfakturaServiceProvider::SOURCE, 'entity_type' => self::SUBJECT_TYPE, 'entity_id' => $connectionId . '.' . $invoiceId];
+    }
+
+    public static function wakeOriginal(string $connectionId, string $invoiceId): void
+    {
+        Parking::wakeKey(DB::connection(), Subject::of(self::originalSubject($connectionId, $invoiceId))->key(), Carbon::now());
+    }
+
+    /**
+     * @param \DateTimeImmutable|null $paidAt the capture that issued the invoice (`dates.payment`)
+     * @return string the K44 document id
+     * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE
+     */
+    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, bool $peppol, DocumentRecipient $recipient,
+        ?RecipientCheck $check = null, ?\DateTimeImmutable $paidAt = null): string
+    {
+        $existing = $this->queries->findByExternal(aFinaEfakturaServiceProvider::PROVIDER, $connection->id(), $connection->environment(), $invoice->id);
+
+        if ($existing !== null) {
+            $this->references->attach($connection, $order, $invoice, ['document_id' => $existing->id]);
+
+            if (!$peppol && !self::hasOriginal($existing)) {
+                $this->enqueue($connection, $order, $invoice, $existing->id, false);
+            }
+
+            return $existing->id;
+        }
+
+        $pdf = null;
+
+        if (!$peppol) {
+            try {
+                $pdf = $this->transport->pdf($connection, $invoice->id);
+            } catch (EfakturaException) {
+                $pdf = null; // the job fetches it
+            }
+        }
+
+        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $peppol, $recipient, $check, $paidAt, $pdf): string {
+            try {
+                $document = $this->registry->record($this->change($connection, $order, $invoice, $peppol, $recipient, $check, $paidAt))->document;
+            } catch (DocumentConflictException $e) {
+                throw self::changed($order, $invoice, $e);
+            }
+
+            if ($pdf instanceof Download) {
+                $this->store($document->id, $pdf, DocumentFile::ORIGINAL, $invoice, BuyerPayload::subjectKey($order));
+            } elseif (!$peppol) {
+                $this->enqueue($connection, $order, $invoice, $document->id, false);
+            }
+
+            $this->references->attach($connection, $order, $invoice, ['document_id' => $document->id]);
+            $this->holds->met($connection, $order);
+
+            return $document->id;
+        });
+    }
+
+    /** After efaktura.sk accepted the send: `submission: pending` and the job that confirms it and fetches the UBL. */
+    public function submitted(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): void
+    {
+        DB::connection()->transaction(function () use ($connection, $order, $invoice, $documentId): void {
+            $document = $this->queries->find($documentId);
+
+            if ($document !== null && $document->status(DocumentStatus::SUBMISSION) === null) {
+                $this->registry->transition($documentId, new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::PENDING, $this->clock->now(), null, aFinaEfakturaServiceProvider::PROVIDER));
+            }
+
+            $this->references->attach($connection, $order, $invoice, ['sent' => true]);
+            $this->enqueue($connection, $order, $invoice, $documentId, true);
+        });
+    }
+
+    /**
+     * The buyer is not on Peppol after all (A.19): the same document stays, `delivery: failed`, the discovery check
+     * `not_registered`; no second invoice, no second send. Answers the review to raise.
+     */
+    /** @param list<array<string, string>> $wakeOn more subjects the parked delivery wakes on */
+    public function notRegistered(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, array $wakeOn = []): ReviewRequired
+    {
+        $recipient = $this->queries->find($documentId)?->recipient;
+        $participant = $recipient?->peppolScheme !== null && $recipient->peppolId !== null ? $recipient->peppolScheme . ':' . $recipient->peppolId : null;
+
+        DB::connection()->transaction(function () use ($documentId, $participant): void {
+            $document = $this->queries->find($documentId);
+
+            if ($document !== null && $document->status(DocumentStatus::DELIVERY) !== DocumentStatus::FAILED) {
+                $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $this->clock->now(), 'recipient_not_registered', aFinaEfakturaServiceProvider::PROVIDER));
+            }
+
+            if ($participant !== null) {
+                $this->registry->amend($documentId, checks: [RecipientCheck::discovery('not_registered', aFinaEfakturaServiceProvider::PROVIDER, $this->clock->now(), $participant)]);
+            }
+        });
+        self::wakeOriginal($connection->id(), $invoice->id);
+
+        return new ReviewRequired(ReviewRequired::PEPPOL_NO_RECIPIENT, "efaktura.sk could not deliver invoice {$invoice->label()} through Peppol: the buyer is not registered. The invoice stays issued; nothing was issued or sent again.",
+            $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $documentId, 'peppol_id' => $participant], true,
+            [...$wakeOn, self::originalSubject($connection->id(), $invoice->id)]);
+    }
+
+    /**
+     * Payments wait until the invoice is final (spec §12.1, decision 8): for a Peppol invoice the send confirmed
+     * (`submission: accepted`), then the legal original kept or given up; for an invoice without Peppol its original
+     * kept or given up. A Peppol send that failed, or one the job gave up on unconfirmed, never lets a payment through.
+     *
+     * @throws WaitingFor AWAITING_SENT, AWAITING_ORIGINAL
+     * @throws ReviewRequired ORIGINAL_MISSING, PEPPOL_SEND_FAILED (parked: a later confirmation wakes it)
+     */
+    public function gate(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId, bool $peppol): void
+    {
+        $document = $this->queries->find($documentId);
+        $givenUp = ($this->references->metadata($connection, $order)['original'] ?? null) === OrderReferences::GIVEN_UP;
+        $wakeOn = [self::originalSubject($connection->id(), $invoice->id)];
+        $subjectKey = BuyerPayload::subjectKey($order);
+
+        if ($document === null) {
+            return;
+        }
+
+        if ($peppol && $document->status(DocumentStatus::SUBMISSION) !== DocumentStatus::ACCEPTED) {
+            if ($document->status(DocumentStatus::DELIVERY) === DocumentStatus::FAILED) {
+                throw $this->notRegistered($connection, $documentId, $invoice, $subjectKey);
+            }
+
+            if ($document->status(DocumentStatus::SUBMISSION) === DocumentStatus::FAILED) {
+                throw new ReviewRequired(ReviewRequired::PEPPOL_SEND_FAILED, "The Peppol send of invoice {$invoice->label()} failed; the payment of order {$order->localId} is not posted until it is sent.",
+                    $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $documentId], true, $wakeOn);
+            }
+
+            if ($givenUp) {
+                throw new ReviewRequired(ReviewRequired::ORIGINAL_MISSING, "efaktura.sk never confirmed the Peppol send of invoice {$invoice->label()}; the payment of order {$order->localId} is not posted.",
+                    $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $documentId, 'code' => 'AWAITING_SENT'], true, $wakeOn);
+            }
+
+            throw new WaitingFor(WaitingFor::AWAITING_SENT, "The Peppol send of invoice {$invoice->label()} is not confirmed yet; the payment of order {$order->localId} is posted once it is.", $wakeOn);
+        }
+
+        if (!self::hasOriginal($document) && !$givenUp) {
+            throw new WaitingFor(WaitingFor::AWAITING_ORIGINAL, "The legal original of invoice {$invoice->label()} is not kept yet; the payment of order {$order->localId} is posted once it is.", $wakeOn);
+        }
+    }
+
+    /** Links a payment (the Finance payment uuid or the provider's reference) to the document. */
+    public function linkPayment(string $documentId, string $paymentId): void
+    {
+        $this->registry->amend($documentId, links: [DocumentLink::payment($paymentId)]);
+    }
+
+    /** Leaves the confirmation and the original to the job `efaktura.original`, once per connection and invoice. */
+    public function enqueue(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId, bool $peppol): void
+    {
+        $this->jobs->enqueue(new JobRequest(
+            self::JOB,
+            1,
+            ['connection_id' => $connection->id(), 'document_id' => $documentId, 'invoice' => $invoice->toArray(), 'peppol' => $peppol,
+                'subject_key' => BuyerPayload::subjectKey($order), 'commerce_source' => $order->source, 'order_id' => $order->localId,
+                'queued_at' => Timestamp::format($this->clock->now())],
+            new ExecutionContext(aFinaEfakturaServiceProvider::SOURCE, $connection->id(), $connection->environment()),
+            'original:' . $connection->id() . ':' . $invoice->id,
+            Carbon::instance($this->clock->now())->addSeconds(self::JOB_DELAY_SECONDS)->toIso8601String(),
+            new RetryPolicy(self::JOB_ATTEMPTS, self::JOB_DELAY_SECONDS, 1800),
+        ));
+    }
+
+    /**
+     * Stores the bytes and attaches them; a document that holds another original raises a review instead.
+     *
+     * @param string|null $profile the UBL's CustomizationID
+     */
+    public function store(string $documentId, Download $file, string $role, IssuedInvoice $invoice, string $subjectKey, ?string $profile = null): void
+    {
+        $xml = str_contains($file->contentType, 'xml');
+        $name = preg_replace('~[^A-Za-z0-9._-]+~', '-', $invoice->label() !== '' ? $invoice->label() : $invoice->id) . ($xml ? '.xml' : '.pdf');
+        $stored = $this->files->put($file->bytes, $role, $xml ? 'application/xml' : 'application/pdf', $name, $profile);
+
+        try {
+            $this->registry->attach($documentId, $stored);
+        } catch (DocumentConflictException) {
+            throw new ReviewRequired(ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE, "The original of efaktura.sk invoice {$invoice->label()} differs from the one already kept; nothing was replaced.",
+                $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $documentId]);
+        }
+    }
+
+    public static function hasOriginal(LegalDocument $document): bool
+    {
+        foreach ($document->files as $file) {
+            if ($file->role === DocumentFile::ORIGINAL) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function change(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, bool $peppol, DocumentRecipient $recipient, ?RecipientCheck $check, ?\DateTimeImmutable $paidAt): DocumentChange
+    {
+        $zone = $this->settings->timeZone($connection);
+        $issue = $invoice->issueDate ?? $this->clock->now()->setTimezone($zone)->format('Y-m-d');
+        $supply = $invoice->deliveryDate ?? $issue;
+        $deadlines = [new DocumentDeadline(DocumentDeadline::ISSUE_BY, self::plusDays($supply, max(0, (int) $this->settings->get($connection, 'deadlines.issue_days', 15))),
+            $zone->getName(), null, [DocumentStatus::LIFECYCLE => [DocumentStatus::ISSUED]])];
+        $reportDays = $this->settings->get($connection, 'deadlines.report_days');
+
+        if (is_numeric($reportDays) && (int) $reportDays >= 0) {
+            $deadlines[] = new DocumentDeadline(DocumentDeadline::REPORT_BY, self::plusDays($issue, (int) $reportDays), $zone->getName(), null, [DocumentStatus::REPORTING => [DocumentStatus::REPORTED]]);
+        }
+
+        $issuedAt = $invoice->createdAt !== null && strtotime($invoice->createdAt) !== false ? Timestamp::format(new \DateTimeImmutable($invoice->createdAt)) : Timestamp::format($this->clock->now());
+
+        return new DocumentChange(
+            provider: aFinaEfakturaServiceProvider::PROVIDER,
+            environment: $connection->environment(),
+            kind: LegalDocument::INVOICE,
+            externalId: $invoice->id,
+            connectionId: $connection->id(),
+            issuerId: self::issuer($connection),
+            jurisdiction: SellerFacts::of($connection)->country ?? 'SK',
+            series: mb_substr($invoice->prefix, 0, 64),
+            number: $invoice->number !== '' ? $invoice->number : null,
+            format: $peppol ? LegalDocument::PEPPOL_BIS3 : LegalDocument::PDF,
+            dates: new DocumentDates($zone->getName(), $issue, $supply, null, $paidAt?->setTimezone($zone)->format('Y-m-d')),
+            totals: $this->totals($invoice, $issue),
+            recipient: $recipient,
+            links: [DocumentLink::order($order->source, $order->localId)],
+            identifiers: $invoice->variableSymbol !== null ? ['payment_reference' => mb_substr($invoice->variableSymbol, 0, 191)] : [],
+            deadlines: $deadlines,
+            checks: $check === null ? [] : [$check],
+            lifecycle: DocumentStatus::ISSUED,
+            issuedAt: $issuedAt,
+        );
+    }
+
+    /** The seller's DIČ (setting `seller_dic`, else the organisation's), else the organisation id. */
+    public static function issuer(Connection $connection): string
+    {
+        $dic = SellerFacts::of($connection)->dic ?? OrganizationSnapshots::dic(OrganizationSnapshots::stored($connection));
+        $issuer = $dic ?? 'efaktura:' . (string) ($connection->config()['organization_id'] ?? $connection->accountKey());
+
+        return strlen($issuer) <= 64 ? $issuer : 'efaktura:h-' . substr(hash('sha256', $issuer), 0, 32);
+    }
+
+    private function totals(IssuedInvoice $invoice, string $issue): ?DocumentTotals
+    {
+        if ($invoice->totalMinor === null || $invoice->totalMinor < 0) {
+            return null;
+        }
+
+        $parts = $invoice->baseMinor !== null && $invoice->vatMinor !== null && $invoice->baseMinor + $invoice->vatMinor === $invoice->totalMinor;
+        $rate = $invoice->currency !== 'EUR' && $invoice->exchangeRate !== null && is_numeric($invoice->exchangeRate)
+            ? ['rate' => $invoice->exchangeRate, 'source' => 'efaktura_invoice', 'date' => $issue] : null;
+
+        return new DocumentTotals(
+            new Money($invoice->totalMinor, $invoice->currency),
+            $parts ? new Money((int) $invoice->baseMinor, $invoice->currency) : null,
+            $parts ? new Money((int) $invoice->vatMinor, $invoice->currency) : null,
+            exchangeRate: $rate,
+        );
+    }
+
+    private static function plusDays(string $date, int $days): string
+    {
+        return (new \DateTimeImmutable($date))->modify('+' . $days . ' days')->format('Y-m-d');
+    }
+
+    private static function changed(OrderSnapshot $order, IssuedInvoice $invoice, DocumentConflictException $e): ReviewRequired
+    {
+        return new ReviewRequired(ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE, "K44 already holds efaktura.sk invoice {$invoice->label()} with other content; nothing was changed.",
+            BuyerPayload::subjectKey($order), ['invoice_id' => $invoice->id, 'fields' => array_values(array_filter(array_map('strval', $e->fields ?? []), static fn ($f) => preg_match('~^[a-z][A-Za-z0-9_.]{0,63}$~', $f) === 1))]);
+    }
+}

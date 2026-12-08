@@ -5,7 +5,8 @@
 namespace Elcreator\aFinaEfaktura\Exceptions;
 
 /**
- * The delivery waits for a known condition (a usable connection for the order, valid routing rules): a park of the
+ * The delivery waits for a known condition (a usable connection for the order, valid routing rules, the invoice, the
+ * full payment, the confirmed Peppol send or the legal original before a payment is posted): a park of the
  * kernel, which costs no attempt. `wakeOn` lists the event subjects that wake it (`source`, `entity_type`,
  * `entity_id`); an empty list leaves it to the kernel's recheck and to `wakeParked` after a connection change.
  */
@@ -13,6 +14,12 @@ final class WaitingFor extends EfakturaException
 {
     public const ROUTING_NO_CONNECTION = 'ROUTING_NO_CONNECTION';
     public const ROUTING_RULES_INVALID = 'ROUTING_RULES_INVALID';
+
+    // EF05: a capture waits for the invoice, the full payment, the Peppol send or the original (spec §12.1).
+    public const AWAITING_INVOICE = 'AWAITING_INVOICE';
+    public const AWAITING_FULL_PAYMENT = 'AWAITING_FULL_PAYMENT';
+    public const AWAITING_SENT = 'AWAITING_SENT';
+    public const AWAITING_ORIGINAL = 'AWAITING_ORIGINAL';
 
     /** @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn */
     public function __construct(string $errorCode, string $message, public readonly array $wakeOn = [])

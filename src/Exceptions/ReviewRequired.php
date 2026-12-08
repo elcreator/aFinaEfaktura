@@ -17,6 +17,20 @@ final class ReviewRequired extends EfakturaException
     public const PEPPOL_ELIGIBILITY_UNKNOWN = 'PEPPOL_ELIGIBILITY_UNKNOWN';
     public const PEPPOL_LOOKUP_UNAVAILABLE = 'PEPPOL_LOOKUP_UNAVAILABLE';
 
+    // Issuing, sending and payments (EF05).
+    public const IN_DOUBT_AMBIGUOUS = 'IN_DOUBT_AMBIGUOUS';
+    public const IN_DOUBT_PAYLOAD_CHANGED = 'IN_DOUBT_PAYLOAD_CHANGED';
+    public const ROUTE_PIN_CONFLICT = 'ROUTE_PIN_CONFLICT';
+    public const PEPPOL_NO_RECIPIENT = 'PEPPOL_NO_RECIPIENT';
+    public const PEPPOL_PREFLIGHT_FAILED = 'PEPPOL_PREFLIGHT_FAILED';
+    public const PEPPOL_NO_CREDIT = 'PEPPOL_NO_CREDIT';
+    public const PEPPOL_SEND_FAILED = 'PEPPOL_SEND_FAILED';
+    public const SEND_DAY_MISSED = 'SEND_DAY_MISSED';
+    public const ISSUE_DATE_TOO_OLD = 'ISSUE_DATE_TOO_OLD';
+    public const ORIGINAL_MISSING = 'ORIGINAL_MISSING';
+    public const ALREADY_PAID = 'ALREADY_PAID';
+    public const DOCUMENT_CHANGED_AFTER_ISSUE = 'DOCUMENT_CHANGED_AFTER_ISSUE';
+
     /**
      * @param array<string, mixed> $details
      * @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn

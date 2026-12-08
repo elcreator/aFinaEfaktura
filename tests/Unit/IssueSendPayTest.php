@@ -1,0 +1,645 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFinaEfaktura\Payments\PaymentIntents;
+use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    efakturaBoot();
+    $this->fake = FakeEfaktura::seeded();
+    efakturaFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->setUp = function (array $package = [], array $config = []): void {
+        $this->s = efakturaExport($this->fake, $package, $config);
+    };
+    ($this->setUp)();
+    $this->order = fn (array $o = []) => $this->s['orders']->put(efakturaOrder($o));
+    $this->deliver = fn (array $o = []) => $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured($o));
+    $this->invoices = fn () => array_values($this->fake->invoices());
+    $this->document = fn (string $id) => $this->s['queries']->find($id);
+});
+
+// ---- MVP (spec §28.2-1) --------------------------------------------------------------------------------------
+
+it('issues, records in K44, sends through Peppol, and posts the payment once efaktura.sk confirms SENT', function () {
+    ($this->order)();
+
+    $first = ($this->deliver)(['eventId' => '0192a4f0-0000-7000-8000-000000000001']);
+    $invoice = ($this->invoices)()[0];
+    $job = efakturaRunOriginalJob($this->s);
+    $second = ($this->deliver)(['eventId' => '0192a4f0-0000-7000-8000-000000000001']);
+    $invoice = $this->fake->invoice($invoice['id']);
+    $document = ($this->document)($second->receipt['document_id']);
+
+    expect($first->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($first->code)->toBe('AWAITING_SENT')
+        ->and($job->kind)->toBe('succeeded')
+        ->and($job->result)->toBe(['submission' => 'accepted', 'original' => 'stored'])
+        ->and($second->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($second->receipt)->toMatchArray(['invoice_id' => $invoice['id'], 'number' => 'FA' . $invoice['number'], 'peppol' => 'expected'])
+        ->and($invoice['peppol_status'])->toBe('SENT')
+        ->and($invoice['status'])->toBe('paid')
+        ->and($invoice['payments'])->toHaveCount(1)
+        ->and($document->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::ACCEPTED)
+        ->and($document->original()->role)->toBe(DocumentFile::ORIGINAL)
+        ->and(DB::table(PaymentIntents::TABLE)->value('status'))->toBe('posted');
+});
+
+it('records the invoice in K44 before the send, with the buyer as the Peppol recipient, deadlines and the variable symbol', function () {
+    ($this->order)();
+
+    ($this->deliver)(['entityId' => '0192a4f0-7c1e-7d3a-9b1e-00000000aaaa']);
+    $documentId = $this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder());
+    $before = ($this->document)($documentId);
+    efakturaRunOriginalJob($this->s);
+    ($this->deliver)(['entityId' => '0192a4f0-7c1e-7d3a-9b1e-00000000aaaa']);
+    $document = ($this->document)($documentId);
+    $invoice = ($this->invoices)()[0];
+
+    expect([$document->provider, $document->kind, $document->externalId, $document->number, $document->series, $document->format, $document->jurisdiction])
+        ->toBe(['efaktura', 'invoice', $invoice['id'], '20260001', 'FA', 'peppol_bis3', 'SK'])
+        ->and($before->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED)
+        ->and($before->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::PENDING)
+        ->and($before->original())->toBeNull()
+        ->and($document->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::ACCEPTED)
+        ->and([$document->recipient->peppolScheme, $document->recipient->peppolId])->toBe(['9915', '2099000001'])
+        ->and([$document->totals->total->amount_minor, $document->totals->taxBase->amount_minor, $document->totals->vat->amount_minor])->toBe([12300, 10000, 2300])
+        ->and(array_map(fn ($d) => [$d->kind, $d->due], $document->deadlines))->toContain(['issue_by', '2026-12-23'])
+        ->and($document->identifiers)->toBe(['payment_reference' => '20260001'])
+        ->and(array_map(fn ($l) => [$l->type, $l->id], $document->links))->toEqualCanonicalizing([['order', '1001'], ['payment', '0192a4f0-7c1e-7d3a-9b1e-00000000aaaa']])
+        ->and($document->original()->mime)->toBe('application/xml');
+});
+
+it('sends the invoice once: the send is not repeated by a redelivery while it waits for SENT', function () {
+    ($this->order)();
+
+    ($this->deliver)(['eventId' => '0192a4f0-0000-7000-8000-000000000002']);
+    $again = ($this->deliver)(['eventId' => '0192a4f0-0000-7000-8000-000000000002']);
+
+    expect($again->code)->toBe('AWAITING_SENT')
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
+        ->and($this->s['quota']->sends($this->s['connection']))->toBe(1);
+});
+
+// ---- Creates in doubt (spec §18) ------------------------------------------------------------------------------
+
+it('recovers a create whose answer was lost: waits inside the window, then sends the same key and gets the same invoice', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+
+    $lost = ($this->deliver)();
+    $inside = ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    $after = ($this->deliver)();
+    $keys = array_map(fn ($c) => $c->idempotencyKey, $this->fake->calls('POST', 'invoices'));
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($inside->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($after->code)->toBe('AWAITING_SENT')
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(count(array_unique($keys)))->toBe(1);
+});
+
+it('issues again under a new key and today\'s date when the create failed before reaching efaktura.sk', function () {
+    efakturaFreeze($this->fake, '2027-01-05T22:20:00Z'); // 23:20 in Bratislava
+    ($this->setUp)();
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'VALIDATION_ERROR', 'Neplatné údaje.'), 'POST', 'invoices');
+
+    $refused = ($this->deliver)();
+    efakturaTravel($this->fake, 50 * 60); // 00:10 the next day
+    $issued = ($this->deliver)();
+    $invoice = ($this->invoices)()[0];
+    $intent = DB::table('efaktura_create_intents')->first();
+
+    expect($refused->kind)->toBe(DeliveryOutcome::PERMANENT)
+        ->and($issued->code)->toBe('AWAITING_SENT')
+        ->and($invoice['issue_date'])->toBe('2027-01-06')
+        ->and([(int) $intent->attempt, $intent->status, $intent->issue_date])->toBe([2, 'created', '2027-01-06'])
+        ->and(count(array_unique(array_map(fn ($c) => $c->idempotencyKey, $this->fake->calls('POST', 'invoices')))))->toBe(2);
+});
+
+it('raises IN_DOUBT_PAYLOAD_CHANGED instead of sending a changed order under the key of a create in doubt', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
+    $changed = ($this->deliver)(['amount' => 24600]);
+
+    expect($changed->receipt['review'] ?? null)->toBe('IN_DOUBT_PAYLOAD_CHANGED')
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1)
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('sends a create that timed out before reaching efaktura.sk again at once, dated today, under a new key', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeout(), 'POST', 'invoices');
+
+    $first = ($this->deliver)();
+    $second = ($this->deliver)();
+    $keys = array_map(fn ($c) => $c->idempotencyKey, $this->fake->calls('POST', 'invoices'));
+
+    expect($first->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($second->code)->toBe('AWAITING_SENT')
+        ->and($keys)->toHaveCount(2)
+        ->and($keys[0])->not->toBe($keys[1]);
+});
+
+it('after the idempotency trust hours adopts the one invoice of the order, or raises IN_DOUBT_AMBIGUOUS for two', function (int $existing) {
+    ($this->setUp)(['operations' => ['idempotency_trust_hours' => 1]]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+
+    if ($existing === 2) {
+        $this->fake->seedInvoices(1, FakeEfaktura::ORG, ['order_number' => 'DEMO-1001', 'created_at' => $this->fake->now()->format('Y-m-d\TH:i:s\Z')]);
+    }
+
+    efakturaTravel($this->fake, 2 * 3600);
+    $outcome = ($this->deliver)();
+
+    if ($existing === 1) {
+        expect($outcome->code)->toBe('AWAITING_SENT')
+            ->and(($this->invoices)())->toHaveCount(1)
+            ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
+    } else {
+        expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+            ->and($this->s['reviews']->find($outcome->receipt['review_id'])->details['invoice_ids'])->toHaveCount(2)
+            ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
+    }
+})->with([1, 2]);
+
+it('after the trust hours sends under a new key when efaktura.sk lists no invoice of the order', function () {
+    ($this->setUp)(['operations' => ['idempotency_trust_hours' => 1]]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(), 'POST', 'invoices');
+    ($this->deliver)();
+
+    efakturaTravel($this->fake, 2 * 3600);
+    $outcome = ($this->deliver)();
+    $keys = array_map(fn ($c) => $c->idempotencyKey, $this->fake->calls('POST', 'invoices'));
+
+    expect($outcome->code)->toBe('AWAITING_SENT')
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($keys)->toHaveCount(2)
+        ->and($keys[0])->not->toBe($keys[1])
+        ->and((int) DB::table('efaktura_create_intents')->value('attempt'))->toBe(2);
+});
+
+// ---- The send (spec §15) ------------------------------------------------------------------------------------
+
+it('waits until after midnight when the order comes after the send cut-off, without issuing', function () {
+    efakturaFreeze($this->fake, '2026-12-08T22:40:00Z'); // 23:40 in Bratislava
+    ($this->setUp)();
+    ($this->order)();
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($outcome->waits)->toBeTrue()
+        ->and($outcome->retryAfterSeconds)->toBe(25 * 60)
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('raises PEPPOL_PREFLIGHT_FAILED with the repair codes and sends nothing while the preflight fails', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeout(), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    $invoice = ($this->invoices)()[0];
+    $this->fake->preflightRepair($invoice['id'], ['MISSING_BUYER_ADDRESS']);
+    efakturaTravel($this->fake, 600);
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt['review'] ?? null)->toBe('PEPPOL_PREFLIGHT_FAILED')
+        ->and($this->s['reviews']->find($outcome->receipt['review_id'])->details['codes'])->toBe(['MISSING_BUYER_ADDRESS'])
+        ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent');
+});
+
+it('raises PEPPOL_NO_CREDIT when the organisation has no Peppol credits, and the invoice stays unsent', function () {
+    $this->fake->credits(FakeEfaktura::ORG, 0);
+    ($this->order)();
+
+    $outcome = ($this->deliver)();
+    $invoice = ($this->invoices)()[0];
+
+    expect(DB::table('efaktura_reviews')->pluck('code')->all())->toContain('PEPPOL_NO_CREDIT')
+        ->and($outcome->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($invoice['peppol_status'])->toBe('not_sent');
+});
+
+it('refuses to send an invoice issued on an earlier day from 2027 on and raises SEND_DAY_MISSED', function () {
+    efakturaFreeze($this->fake, '2027-01-05T21:00:00Z'); // 22:00 in Bratislava
+    ($this->setUp)();
+    $this->fake->credits(FakeEfaktura::ORG, 0);
+    ($this->order)();
+    ($this->deliver)();
+    $this->fake->credits(FakeEfaktura::ORG, null);
+    efakturaTravel($this->fake, 3 * 3600); // 01:00 the next day
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt['review'] ?? null)->toBe('SEND_DAY_MISSED')
+        ->and(($this->invoices)()[0]['peppol_status'])->toBe('not_sent')
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
+});
+
+it('holds the invoice of a buyer the recipient lookup does not find: PEPPOL_NO_RECIPIENT parked, a deadline row, nothing issued', function () {
+    $this->fake->unregisterParticipant('9915:2099000001', '0245:2099000001');
+    ($this->order)();
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($outcome->code)->toBe('PEPPOL_NO_RECIPIENT')
+        ->and(($this->invoices)())->toBe([])
+        ->and(DB::table('efaktura_deadlines')->get(['kind', 'status'])->map(fn ($r) => [$r->kind, $r->status])->all())->toBe([['issue_by', 'open']])
+        ->and(DB::table('efaktura_reviews')->value('details'))->toContain('9915:2099000001');
+});
+
+it('keeps the first try of a lookup across deliveries, so the retry window does not restart', function () {
+    $this->fake->recipientLookupUnavailable();
+    ($this->order)();
+
+    $first = ($this->deliver)();
+    $at = DB::table('efaktura_first_tries')->value('first_tried_at');
+    efakturaTravel($this->fake, 600);
+    ($this->deliver)();
+
+    expect($first->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and(DB::table('efaktura_first_tries')->count())->toBe(1)
+        ->and(DB::table('efaktura_first_tries')->value('first_tried_at'))->toBe($at)
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('marks the K44 delivery failed and raises PEPPOL_NO_RECIPIENT when efaktura.sk refuses the send for an unregistered receiver', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'RECEIVER_NOT_REGISTERED', 'Príjemca nie je registrovaný v sieti Peppol.'), 'POST', 'peppol/send/*');
+
+    $outcome = ($this->deliver)();
+    $document = ($this->document)($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()));
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($outcome->code)->toBe('PEPPOL_NO_RECIPIENT')
+        ->and($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::FAILED)
+        ->and(DB::table('efaktura_reviews')->pluck('code')->all())->toBe(['PEPPOL_NO_RECIPIENT']);
+});
+
+it('records the later discovery check and parks the payment when efaktura.sk reports the receiver unregistered after queuing', function () {
+    $this->fake->switch('receiver_not_registered_on', 'status');
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeout(), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    $this->fake->unregisterParticipant('9915:2099000001', '0245:2099000001');
+    efakturaTravel($this->fake, 60);
+    ($this->deliver)();
+    efakturaTravel($this->fake, 60);
+
+    $job = efakturaRunOriginalJob($this->s);
+    $after = ($this->deliver)();
+    $document = ($this->document)($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()));
+
+    expect($job->kind)->toBe('permanent')
+        ->and($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::FAILED)
+        ->and($document->checks['discovery']->outcome)->toBe('not_registered')
+        ->and($after->code)->toBe('PEPPOL_NO_RECIPIENT')
+        ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0);
+});
+
+it('refuses the send permanently when the organisation\'s Peppol account is not active', function () {
+    ($this->order)();
+    $this->fake->peppolStatus(FakeEfaktura::ORG, 'pending');
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PERMANENT)
+        ->and($outcome->code)->toBe('peppol_inactive');
+});
+
+// ---- The original job (spec §12) ----------------------------------------------------------------------------
+
+it('retries while the send is queued, and raises PEPPOL_SEND_FAILED when efaktura.sk reports ERROR', function () {
+    $this->fake->switch('peppol_settle_seconds', 300);
+    ($this->order)();
+    ($this->deliver)();
+    $invoice = ($this->invoices)()[0];
+
+    $queued = efakturaRunOriginalJob($this->s);
+    $this->fake->peppolError($invoice['id'], 'AS4 delivery failed.');
+    efakturaTravel($this->fake, 600);
+    $failed = efakturaRunOriginalJob($this->s, 2);
+    $after = ($this->deliver)();
+
+    expect($queued->kind)->toBe('retry')
+        ->and($failed->kind)->toBe('permanent')
+        ->and(($this->document)($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()))->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::FAILED)
+        ->and(DB::table('efaktura_reviews')->pluck('code')->all())->toContain('PEPPOL_SEND_FAILED')
+        ->and($after->code)->toBe('PEPPOL_SEND_FAILED')
+        ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0);
+});
+
+it('gives up waiting for SENT after original.max_wait_hours, raises ORIGINAL_MISSING and still posts no payment', function () {
+    $this->fake->switch('peppol_settle_seconds', 999999);
+    ($this->order)();
+    ($this->deliver)();
+
+    efakturaTravel($this->fake, 25 * 3600);
+    $given = efakturaRunOriginalJob($this->s, 5);
+    $after = ($this->deliver)();
+
+    expect($given->kind)->toBe('permanent')
+        ->and(DB::table('efaktura_reviews')->pluck('code')->all())->toContain('ORIGINAL_MISSING')
+        ->and($after->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0);
+});
+
+it('posts the payment after SENT even when only the preview UBL is served, once the job gives up on the archive', function () {
+    ($this->order)();
+    ($this->deliver)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::previewUbl(), 'GET', '**', 10);
+
+    $preview = efakturaRunOriginalJob($this->s);
+    $waiting = ($this->deliver)();
+    efakturaTravel($this->fake, 25 * 3600);
+    $given = efakturaRunOriginalJob($this->s, 5);
+    $paid = ($this->deliver)();
+
+    expect($preview->kind)->toBe('retry')
+        ->and($waiting->code)->toBe('AWAITING_ORIGINAL')
+        ->and($given->kind)->toBe('permanent')
+        ->and($paid->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($paid->receipt)->toHaveKey('payment_id');
+});
+
+// ---- Payments (spec §16) ------------------------------------------------------------------------------------
+
+it('issues nothing for a deposit and waits for the full payment', function () {
+    ($this->order)();
+
+    $outcome = ($this->deliver)(['amount' => 5000]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($outcome->code)->toBe('AWAITING_FULL_PAYMENT')
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('posts what is left after a refund: the net of the Finance payment', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(12300, '0192a4f0-7c1e-7d3a-9b1e-00000000bbbb')];
+
+    ($this->deliver)(['entityId' => '0192a4f0-7c1e-7d3a-9b1e-00000000bbbb']);
+    efakturaRunOriginalJob($this->s);
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(12300, '0192a4f0-7c1e-7d3a-9b1e-00000000bbbb', refunded: 2300)];
+    $paid = ($this->deliver)(['entityId' => '0192a4f0-7c1e-7d3a-9b1e-00000000bbbb']);
+    $invoice = $this->fake->invoice(($this->invoices)()[0]['id']);
+
+    expect($paid->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($invoice['payments'][0]['amount_minor'])->toBe(10000)
+        ->and($invoice['status'])->toBe('partially_paid');
+});
+
+it('adopts the payment a lost answer recorded, without posting it twice', function () {
+    ($this->order)();
+    ($this->deliver)();
+    efakturaRunOriginalJob($this->s);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices/*/payments');
+
+    $lost = ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    $adopted = ($this->deliver)();
+    $invoice = $this->fake->invoice(($this->invoices)()[0]['id']);
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($adopted->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($adopted->receipt['payment_adopted'] ?? false)->toBeTrue()
+        ->and($invoice['payments'])->toHaveCount(1);
+});
+
+it('raises IN_DOUBT_AMBIGUOUS for a payment in doubt when efaktura.sk does not list the payments of an invoice', function () {
+    $this->fake->switch('invoice_payments_listed', false);
+    ($this->order)();
+    ($this->deliver)();
+    efakturaRunOriginalJob($this->s);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices/*/payments');
+
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+        ->and($this->fake->invoice(($this->invoices)()[0]['id'])['payments'])->toHaveCount(1);
+});
+
+it('adopts the only matching payment on ALREADY_PAID, and raises ALREADY_PAID when none matches', function () {
+    ($this->order)();
+    ($this->deliver)();
+    efakturaRunOriginalJob($this->s);
+    $id = ($this->invoices)()[0]['id'];
+    $this->fake->handle('POST', 'https://' . FakeEfaktura::HOST . FakeEfaktura::PREFIX . "/invoices/{$id}/payments", efakturaFakeHeaders(),
+        (string) json_encode(['amount' => '123.00', 'payment_date' => '2026-12-08']));
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt['payment_adopted'] ?? false)->toBeTrue()
+        ->and($this->fake->invoice($id)['payments'])->toHaveCount(1);
+});
+
+// ---- Delivery rules ------------------------------------------------------------------------------------------
+
+it('skips its own events and captures efaktura.sk is the provider of', function () {
+    ($this->order)();
+
+    $own = ($this->deliver)(['source' => 'afinaefaktura']);
+    $inbound = ($this->deliver)(['provider' => 'efaktura']);
+
+    expect($own->receipt)->toMatchArray(['skipped' => 'own_event'])
+        ->and($inbound->receipt)->toMatchArray(['skipped' => 'efaktura_capture'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('issues nothing for a private buyer under invoice.scope = peppol_only', function () {
+    ($this->order)(['customer' => efakturaPerson()]);
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toMatchArray(['skipped' => 'not_peppol'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('issues a private buyer\'s invoice without Peppol under invoice.scope = all, keeps its PDF and posts the payment at once', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all']]);
+    ($this->order)(['customer' => efakturaPerson()]);
+
+    $outcome = ($this->deliver)();
+    $document = ($this->document)($outcome->receipt['document_id'] ?? '');
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toMatchArray(['peppol' => 'not_expected'])
+        ->and($outcome->receipt)->toHaveKey('payment_id')
+        ->and($document->format)->toBe('pdf')
+        ->and($document->original()->mime)->toBe('application/pdf')
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([]);
+});
+
+it('raises ALREADY_PAID when efaktura.sk refuses the payment and no payment of the invoice matches', function () {
+    ($this->order)();
+    ($this->deliver)();
+    efakturaRunOriginalJob($this->s);
+    $id = ($this->invoices)()[0]['id'];
+    $this->fake->handle('POST', 'https://' . FakeEfaktura::HOST . FakeEfaktura::PREFIX . "/invoices/{$id}/payments", efakturaFakeHeaders(),
+        (string) json_encode(['amount' => '123.00', 'payment_date' => '2026-12-01']));
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt['review'] ?? null)->toBe('ALREADY_PAID')
+        ->and($this->fake->invoice($id)['payments'])->toHaveCount(1)
+        ->and(DB::table(PaymentIntents::TABLE)->value('status'))->not->toBe('posted');
+});
+
+it('sends the payment as a decimal string dated in Bratislava, under the operation key as its Idempotency-Key', function () {
+    ($this->order)();
+    ($this->deliver)(['capturedAt' => '2026-12-07T23:30:00.000Z']);
+    efakturaRunOriginalJob($this->s);
+
+    ($this->deliver)(['capturedAt' => '2026-12-07T23:30:00.000Z']);
+    $call = $this->fake->calls('POST', 'invoices/*/payments')[0];
+
+    // 23:30 UTC on the 7th is the 8th in Bratislava.
+    expect($call->body)->toBe(['amount' => '123.00', 'payment_date' => '2026-12-08'])
+        ->and(DB::table(PaymentIntents::TABLE)->value('operation_key'))->toContain('/invoice.payment/')
+        ->and($call->idempotencyKey)->toBe(substr(hash('sha256', DB::table(PaymentIntents::TABLE)->value('operation_key') . '/amount-12300'), 0, 8));
+});
+
+it('issues the ready order of a payment of several orders and parks the event on the one that waits', function () {
+    ($this->order)(['localId' => '1001']);
+    ($this->order)(['localId' => '1002', 'total' => 24600, 'lines' => [efakturaLine(['quantity' => '2'])], 'reference' => 'DEMO-1002']);
+    $event = ['amount' => 24600, 'factId' => 'fact-two', 'allocations' => [[EFAKTURA_TEST_SOURCE, '1002', 12300], [EFAKTURA_TEST_SOURCE, '1001', 12300]]];
+
+    $first = ($this->deliver)($event);
+    $writes = count($this->fake->calls('POST', 'invoices'));
+    $again = ($this->deliver)($event);
+
+    expect($first->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($first->code)->toBe('AWAITING_FULL_PAYMENT')
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(($this->invoices)()[0]['order_number'])->toBe('DEMO-1001')
+        ->and($again->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(count($this->fake->calls('POST', 'invoices')))->toBe($writes);
+});
+
+it('refuses a view whose minimisation policy stripped allocations, and acknowledges an explicit empty list', function () {
+    ($this->order)();
+    $event = efakturaCaptured();
+    $bare = new \Elcreator\aFina\Events\IntegrationEvent($event->event_id, $event->event_type, 1, $event->source, $event->source_entity_type, $event->source_entity_id, null,
+        $event->occurred_at, $event->recorded_at, $event->correlation_id, null, array_diff_key($event->payload, ['allocations' => 1]));
+
+    $stripped = $this->s['delivery']->payment($this->s['connection']->id(), $bare);
+    $empty = $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured(['allocations' => []]));
+
+    expect([$stripped->kind, $stripped->code])->toBe([DeliveryOutcome::PERMANENT, 'minimisation_policy_missing'])
+        ->and($empty->receipt)->toBe(['skipped' => 'no_order'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('refuses deleted, cancelled, missing and other-environment orders permanently, with a remedy', function (array $order, array $package, string $code) {
+    ($this->setUp)($package);
+
+    if ($order !== []) {
+        ($this->order)($order);
+    }
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PERMANENT)
+        ->and($outcome->code)->toBe(strtolower($code))
+        ->and($outcome->remedy)->toBe('aFinaEfaktura::global.remedy_' . strtolower($code))
+        ->and(($this->invoices)())->toBe([]);
+})->with([
+    'deleted' => [['deleted' => true], [], 'ORDER_DELETED'],
+    'cancelled' => [['status' => 5], ['orders' => ['cancelled_statuses' => ['5']]], 'ORDER_CANCELLED'],
+    'missing' => [[], [], 'ORDER_NOT_FOUND'],
+    'live order' => [['environment' => 'live'], [], 'ORDER_ENVIRONMENT_MISMATCH'],
+]);
+
+it('leaves an order pinned to another connection to that connection, issuing nothing', function () {
+    $order = ($this->order)();
+    $this->s['router']->pin($order, new \Elcreator\aFinaEfaktura\Routing\RouteDecision('0192a4f0-7c1e-7d3a-9b1e-0000000000ee', 'rule'));
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt)->toMatchArray(['skipped' => 'other_connection'])
+        ->and(($this->invoices)())->toBe([]);
+})->skip(fn () => !method_exists(\Elcreator\aFinaEfaktura\Routing\Router::class, 'pin'), 'the router has no pin');
+
+it('issues on a supply status under on_status, and skips other statuses and other triggers', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date']]);
+    $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
+        '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'test']);
+    ($this->order)(['status' => 2]);
+    $skipped = $this->s['delivery']->order($this->s['connection']->id(), $event(2));
+    ($this->order)(['status' => 4]);
+    $issued = $this->s['delivery']->order($this->s['connection']->id(), $event(4));
+
+    expect($skipped->receipt)->toBe(['skipped' => 'status'])
+        ->and($issued->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($issued->receipt)->toMatchArray(['peppol' => 'expected', 'sent' => 'queued'])
+        ->and(($this->invoices)())->toHaveCount(1);
+
+    ($this->setUp)(['invoice' => ['trigger' => 'on_payment']]);
+
+    expect($this->s['delivery']->order($this->s['connection']->id(), $event(4))->receipt)->toBe(['skipped' => 'trigger']);
+});
+
+it('posts a capture of a connection with the manual trigger only once the invoice exists', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'delivery_date' => 'trigger_date']]);
+    $order = ($this->order)();
+
+    $parked = ($this->deliver)();
+    $receipt = $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], \Elcreator\aFinaEfaktura\Export\InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    efakturaRunOriginalJob($this->s);
+    $posted = ($this->deliver)();
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_INVOICE'])
+        ->and($receipt)->not->toHaveKey('payment_id')
+        ->and($posted->receipt['invoice_id'])->toBe($receipt['invoice_id'])
+        ->and($this->fake->invoice($receipt['invoice_id'])['payments'])->toHaveCount(1);
+});
+
+// ---- Manual trigger ------------------------------------------------------------------------------------------
+
+it('issues an invoice by hand with efaktura:invoice, and refuses without a reason', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'delivery_date' => 'trigger_date']]);
+    ($this->order)();
+    $run = fn (array $input) => efakturaRun(new \Elcreator\aFinaEfaktura\Console\InvoiceCommand(), $input, $this->s['reader'], $this->s['router'], $this->s['repo'],
+        $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+
+    [$refused, $why] = $run(['order' => '1001']);
+    [$code, $out] = $run(['order' => '1001', '--reason' => 'Paid in cash at the counter']);
+    $invoice = ($this->invoices)()[0];
+
+    expect([$refused, $why])->toBe([1, 'Give the reason the invoice is issued by hand: --reason="…".'])
+        ->and($code)->toBe(0)
+        ->and($out)->toStartWith("Issued efaktura.sk invoice FA{$invoice['number']} (id {$invoice['id']}), kept in aFina as document ")
+        ->and($invoice['peppol_status'])->toBe('QUEUED')
+        ->and($invoice['payments'])->toBe([]);
+});
+
+it('says so and fails when efaktura:invoice issues nothing for a private buyer under peppol_only', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual']]);
+    ($this->order)(['customer' => efakturaPerson()]);
+
+    [$code, $out] = efakturaRun(new \Elcreator\aFinaEfaktura\Console\InvoiceCommand(), ['order' => '1001', '--reason' => 'Test'], $this->s['reader'], $this->s['router'], $this->s['repo'],
+        $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+
+    expect([$code, $out])->toBe([1, 'No invoice was issued (not_peppol).'])
+        ->and(($this->invoices)())->toBe([]);
+});

@@ -1,0 +1,385 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Export;
+
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Documents\DocumentRecipient;
+use Elcreator\aFina\Documents\RecipientCheck;
+use Elcreator\aFina\Finance\Payments\PaymentRecord;
+use Elcreator\aFina\References\ReferenceException;
+use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
+use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
+use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
+use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
+use Elcreator\aFinaEfaktura\Exceptions\LookupDeferred;
+use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
+use Elcreator\aFinaEfaktura\Http\EfakturaClient;
+use Elcreator\aFinaEfaktura\Invoice\CreateIntents;
+use Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder;
+use Elcreator\aFinaEfaktura\Invoice\InvoiceContext;
+use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
+use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
+use Elcreator\aFinaEfaktura\Payments\PaymentPoster;
+use Elcreator\aFinaEfaktura\Peppol\Eligibility;
+use Elcreator\aFinaEfaktura\Peppol\FirstTries;
+use Elcreator\aFinaEfaktura\Peppol\ParticipantId;
+use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
+use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
+use Elcreator\aFinaEfaktura\Peppol\RecipientResult;
+use Elcreator\aFinaEfaktura\Peppol\SendWindow;
+use Elcreator\aFinaEfaktura\Routing\RouteDecision;
+use Elcreator\aFinaEfaktura\Routing\Router;
+use Elcreator\aFinaEfaktura\Support\Clock;
+use Elcreator\aFinaEfaktura\Support\Settings;
+
+/**
+ * Issues the invoice of an order, sends it through Peppol and posts its payments (spec §10.3, §12.1), for every
+ * trigger:
+ *
+ * 1. the order goes to its routed connection only; an invoice found here ensures the route pin;
+ * 2. a capture issues the invoice only under `on_payment`, when it is no deposit and the captures (less refunds)
+ *    cover the order total; otherwise it parks on the order subject and is woken when the invoice is recorded;
+ * 3. Peppol eligibility: unknown is a review (parked on the order) while `peppol.block_on_unknown`; an invoice
+ *    without Peppol is issued only under `invoice.scope = all`;
+ * 4. Peppol expected: the recipient lookup (its window kept in FirstTries); a buyer not registered is held (the
+ *    review PEPPOL_NO_RECIPIENT, parked; nothing issued; the `issue_by` deadline kept); after `send.cutoff_local` a
+ *    new invoice waits until 00:05;
+ * 5. the route pin, the buyer findings, the payload, `invoice.create` (InvoiceIssuer) and the order's reference;
+ * 6. the K44 document right away (DocumentRecorder), then the Peppol send (PeppolSender);
+ * 7. a capture's payment once the invoice is final (DocumentRecorder::gate()), then linked to the document.
+ */
+final class InvoiceExporter
+{
+    public const ON_PAYMENT = 'on_payment';
+    public const ON_STATUS = 'on_status';
+    public const MANUAL = 'manual';
+    public const DOCUMENT_TYPE = 'invoice';
+
+    /** @param \Closure(OrderSnapshot): ?list<PaymentRecord> $financePayments the order's Finance payments (OrderPayments), none without Finance, null when not all were read */
+    public function __construct(
+        private readonly Router $router,
+        private readonly OrderReferences $references,
+        private readonly BuyerPayload $buyers,
+        private readonly Eligibility $eligibility,
+        private readonly RecipientLookup $lookup,
+        private readonly FirstTries $firstTries,
+        private readonly SendWindow $window,
+        private readonly InvoiceBuilder $builder,
+        private readonly InvoiceIssuer $issuer,
+        private readonly CreateIntents $intents,
+        private readonly DocumentRecorder $documents,
+        private readonly HoldDeadlines $holds,
+        private readonly PeppolSender $sender,
+        private readonly PaymentPoster $payments,
+        private readonly Settings $settings,
+        private readonly Clock $clock,
+        private readonly \Closure $financePayments,
+    ) {
+    }
+
+    /**
+     * @return array<string, mixed> the delivery receipt: `skipped`, or the invoice, its K44 document, the send and the payment
+     * @throws EfakturaException
+     */
+    public function export(Connection $connection, OrderSnapshot $order, EfakturaClient $client, string $trigger, ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null): array
+    {
+        $route = $this->router->route($order);
+        $invoice = $this->references->invoice($connection, $order);
+        $receipt = [];
+        $check = null;
+
+        if ($invoice !== null) {
+            $this->ensurePinned($connection, $order, $route);
+        } elseif (!$route->isFor($connection)) {
+            return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
+        }
+
+        if ($invoice === null) {
+            if ($capture !== null) {
+                $this->mayIssue($connection, $order, $capture);
+            }
+
+            $issued = $this->issue($connection, $order, $client, $route, $trigger, $capture, $triggerAt);
+
+            if ($issued === null) {
+                return ['skipped' => 'not_peppol', 'order_local_id' => $order->localId];
+            }
+
+            [$invoice, $drift, $check] = $issued;
+            $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
+        }
+
+        $meta = $this->references->metadata($connection, $order);
+        $peppol = ($meta['peppol']['expected'] ?? false) === true;
+        $documentId = $this->references->documentId($connection, $order) ?? $this->documents->record($connection, $order, $invoice, $peppol,
+            $this->recipient($connection, $order, $peppol), $check, $trigger === self::ON_PAYMENT ? $capture?->paidAt : null);
+        $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->label(), 'document_id' => $documentId, 'peppol' => $peppol ? 'expected' : 'not_expected']
+            + $receipt + array_filter(['adopted' => $invoice->adopted ?: null]);
+
+        if ($peppol && ($meta['sent'] ?? false) !== true) {
+            $receipt['sent'] = $this->sender->send($connection, $order, $invoice, $documentId)['status'];
+        }
+
+        if ($capture !== null) {
+            $this->documents->gate($connection, $order, $invoice, $documentId, $peppol);
+
+            // An intent from an earlier attempt goes through the poster whatever is left now: it may have landed.
+            $posted = $this->payments->post($connection, $order, $invoice, $capture, $client, $this->remaining($order, $capture));
+
+            if (isset($posted['skipped'])) {
+                return $receipt + ['payment_skipped' => $posted['skipped']];
+            }
+
+            $this->documents->linkPayment($documentId, $capture->paymentId);
+            $receipt['payment_id'] = $posted['payment_id'];
+
+            if ($posted['adopted']) {
+                $receipt['payment_adopted'] = true;
+            }
+        }
+
+        return $receipt;
+    }
+
+    /**
+     * @return array{0: IssuedInvoice, 1: ?int, 2: ?RecipientCheck}|null the invoice, the drift
+     *         of efaktura.sk's total from the draft (created only) and the discovery check; null: no invoice under
+     *         `invoice.scope = peppol_only`
+     * @throws EfakturaException
+     */
+    private function issue(Connection $connection, OrderSnapshot $order, EfakturaClient $client, RouteDecision $route, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt): ?array
+    {
+        $subjectKey = BuyerPayload::subjectKey($order);
+        $wakeOn = [self::orderSubject($order)];
+        $decision = $this->eligibility->forOrder($connection, $order, $this->clock->now(), self::DOCUMENT_TYPE);
+
+        try {
+            $this->eligibility->guard($decision, $connection, $subjectKey);
+        } catch (ReviewRequired $e) {
+            throw self::parked($e, $wakeOn);
+        }
+
+        if (!$decision->expected() && (string) $this->settings->get($connection, 'invoice.scope', 'peppol_only') !== 'all') {
+            return null;
+        }
+
+        $buyer = $this->buyers->build($connection, $order);
+
+        foreach (Eligibility::findings($buyer, $decision) as $finding) {
+            throw new ReviewRequired($finding->code, "The buyer of order {$order->localId} needs a look (" . implode(', ', $finding->fields) . '); nothing is issued until a person decides.',
+                $subjectKey, ['fields' => $finding->fields, 'order_id' => $order->localId], true, $wakeOn);
+        }
+
+        $check = null;
+
+        if ($decision->expected()) {
+            $participant = ParticipantId::forBuyer($buyer->ids->dic, $connection->environment())
+                ?? throw self::parked(new ReviewRequired(ReviewRequired::PEPPOL_ELIGIBILITY_UNKNOWN, "The buyer of order {$order->localId} has no DIČ for Peppol.", $subjectKey, ['fields' => ['dic']]), $wakeOn);
+            $result = $this->lookupRecipient($connection, $participant, $subjectKey, $wakeOn);
+
+            if ($result->notRegistered()) {
+                throw $this->hold($connection, $order, $participant, $capture, $triggerAt, $wakeOn);
+            }
+
+            $check = $result->toRecipientCheck();
+
+            // A create recorded before the cut-off goes on: it may have landed already.
+            if ($this->issuerIntentMissing($connection, $order)) {
+                $this->window->beforeCreate($connection);
+            }
+        }
+
+        // Pinned before the create: a route that changed meanwhile cannot let two connections issue.
+        $this->ensurePinned($connection, $order, $route);
+
+        [$invoice, $draft] = $this->issuer->issue($connection, $order, fn (\DateTimeImmutable $now) => $this->builder->build($connection, $order, new InvoiceContext(
+            now: $now,
+            paymentDate: $capture?->paidAt,
+            triggerDate: $triggerAt ?? $capture?->paidAt,
+            trigger: $trigger,
+            paymentMethodCode: $capture?->methodCode,
+            documentType: self::DOCUMENT_TYPE,
+        )), $client, self::DOCUMENT_TYPE);
+
+        $this->references->attach($connection, $order, $invoice, ['peppol' => $decision->toArray()]);
+        $drift = $draft !== null && $invoice->totalMinor !== null ? $invoice->totalMinor - $draft->total->amount_minor : null;
+
+        return [$invoice, $drift, $check];
+    }
+
+    /** @param list<array<string, string>> $wakeOn */
+    private function lookupRecipient(Connection $connection, ParticipantId $participant, string $subjectKey, array $wakeOn): RecipientResult
+    {
+        try {
+            $result = $this->lookup->decide($connection, $participant, $subjectKey, $this->firstTries->get($connection, $subjectKey) ?? $this->clock->now());
+        } catch (LookupDeferred $e) {
+            $this->firstTries->remember($connection, $subjectKey, $e->firstTriedAt);
+
+            throw $e;
+        } catch (ReviewRequired $e) {
+            $this->firstTries->forget($connection, $subjectKey);
+
+            throw self::parked($e, $wakeOn);
+        }
+
+        $this->firstTries->forget($connection, $subjectKey);
+
+        return $result;
+    }
+
+    /**
+     * A buyer outside Peppol before the invoice is issued (spec §11.3, `peppol.on_not_registered = hold`): nothing is
+     * issued, the `issue_by` deadline is kept, and a person decides (EF07's actions); the delivery parks on the order
+     * and the review.
+     *
+     * @param list<array<string, string>> $wakeOn
+     */
+    private function hold(Connection $connection, OrderSnapshot $order, ParticipantId $participant, ?Capture $capture, ?\DateTimeImmutable $triggerAt, array $wakeOn): ReviewRequired
+    {
+        $zone = $this->settings->timeZone($connection);
+        $supply = ($capture?->paidAt ?? $triggerAt ?? $this->clock->now())->setTimezone($zone);
+        $this->holds->open($connection, $order, $supply->modify('+' . max(0, (int) $this->settings->get($connection, 'deadlines.issue_days', 15)) . ' days')->format('Y-m-d'));
+
+        return new ReviewRequired(ReviewRequired::PEPPOL_NO_RECIPIENT, "The buyer of order {$order->localId} is not registered in Peppol ({$participant}); the invoice is held and nothing was issued.",
+            BuyerPayload::subjectKey($order), ['peppol_id' => (string) $participant, 'order_id' => $order->localId], true, $wakeOn);
+    }
+
+    private function issuerIntentMissing(Connection $connection, OrderSnapshot $order): bool
+    {
+        return $this->intents->find($connection, InvoiceIssuer::key($connection, $order)) === null;
+    }
+
+    /** The recipient as K44 names it: the order's buyer, with the participant when Peppol is expected. */
+    private function recipient(Connection $connection, OrderSnapshot $order, bool $peppol): DocumentRecipient
+    {
+        $buyer = $this->buyers->build($connection, $order);
+
+        return ParticipantId::recipient($buyer, $peppol ? ParticipantId::forBuyer($buyer->ids->dic, $connection->environment()) : null);
+    }
+
+    /**
+     * The order is pinned to this connection before its invoice is created, and an invoice found here ensures the pin.
+     * A pin to another connection is a review, never moved, and nothing is issued.
+     *
+     * @throws ReviewRequired ROUTE_PIN_CONFLICT
+     */
+    private function ensurePinned(Connection $connection, OrderSnapshot $order, RouteDecision $route): void
+    {
+        if (!$route->pinned) {
+            try {
+                $route = $this->router->pin($order, new RouteDecision($connection->id(), $route->isFor($connection) ? $route->rule : 'invoice'));
+            } catch (ReferenceException) {
+                // Another connection pinned the order since it was routed.
+                $route = $this->router->route($order);
+            }
+        }
+
+        if (!$route->isFor($connection)) {
+            throw new ReviewRequired(ReviewRequired::ROUTE_PIN_CONFLICT, "Order {$order->localId} is pinned to efaktura.sk connection {$route->connectionId}, not this one; nothing was issued here and the pin was not moved.",
+                BuyerPayload::subjectKey($order), ['order_id' => $order->localId, 'connection_id' => $route->connectionId]);
+        }
+    }
+
+    /**
+     * @throws WaitingFor when the capture must not issue the invoice
+     * @throws OrderRefused CURRENCY_MISMATCH
+     */
+    private function mayIssue(Connection $connection, OrderSnapshot $order, Capture $capture): void
+    {
+        $wakeOn = [self::orderSubject($order)];
+        $trigger = (string) $this->settings->get($connection, 'invoice.trigger', self::ON_PAYMENT);
+
+        if ($trigger !== self::ON_PAYMENT) {
+            throw new WaitingFor(WaitingFor::AWAITING_INVOICE, "Invoices of this connection are issued {$trigger}; the payment of order {$order->localId} is posted once its invoice exists.", $wakeOn);
+        }
+
+        if ($capture->money->currency !== $order->currency) {
+            throw new OrderRefused(OrderRefused::CURRENCY_MISMATCH, "The capture is in {$capture->money->currency} and order {$order->localId} in {$order->currency}.");
+        }
+
+        if ($capture->ledgerKind === Capture::DEPOSIT) {
+            throw new WaitingFor(WaitingFor::AWAITING_FULL_PAYMENT, "A deposit never issues the invoice; the deposit on order {$order->localId} is posted once the final payment issues it.", $wakeOn);
+        }
+
+        // `final` is no proof of the amount: without Finance only this capture counts.
+        $covered = $this->covered($order, $capture);
+
+        if ($covered === null) {
+            throw $this->unknownSum($order);
+        }
+
+        if ($covered < $order->total->amount_minor) {
+            throw new WaitingFor(WaitingFor::AWAITING_FULL_PAYMENT, "The captures of order {$order->localId} cover {$covered} of {$order->total->amount_minor} minor units; the invoice waits for the full payment.", $wakeOn);
+        }
+    }
+
+    /**
+     * The capture's Finance payment, captured less refunded (what all its captures may post together); null when
+     * Finance has no record of it. A refund after posting is a later card's (credit notes).
+     */
+    private function remaining(OrderSnapshot $order, Capture $capture): ?int
+    {
+        if ($capture->financePaymentId === null) {
+            return null;
+        }
+
+        $all = ($this->financePayments)($order);
+
+        // Too many records to read: what is left of the payment is not known, and posting it whole could be wrong.
+        if ($all === null) {
+            throw $this->unknownSum($order);
+        }
+
+        foreach ($all as $p) {
+            if ($p->id === $capture->financePaymentId && $p->currency === $capture->money->currency) {
+                return max(0, $p->capturedMinor - $p->refundedMinor);
+            }
+        }
+
+        return null;
+    }
+
+    private function unknownSum(OrderSnapshot $order): WaitingFor
+    {
+        return new WaitingFor(WaitingFor::AWAITING_FULL_PAYMENT, "Order {$order->localId} has more payment records in aFina Finance than are read (" . (OrderPayments::PAGE * OrderPayments::MAX_PAGES)
+            . '); their sum is not known, so nothing is issued or posted automatically. Issue the invoice with efaktura:invoice and record the payment in efaktura.sk by hand.',
+            [self::orderSubject($order)]);
+    }
+
+    /** The captured sum of the order less refunds, by other providers than efaktura.sk, in its currency; null: not known. */
+    private function covered(OrderSnapshot $order, Capture $capture): ?int
+    {
+        $all = ($this->financePayments)($order);
+
+        if ($all === null) {
+            return null;
+        }
+
+        $records = array_values(array_filter($all, static fn (PaymentRecord $p) => $p->provider !== 'efaktura' && $p->currency === $order->currency));
+        $sum = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $records));
+        $listed = $capture->financePaymentId !== null && in_array($capture->financePaymentId, array_map(static fn (PaymentRecord $p) => $p->id, $records), true);
+
+        if (!$listed && $capture->money->currency === $order->currency) {
+            $sum += $capture->money->amount_minor;
+        }
+
+        return $sum;
+    }
+
+    /** @return array{source: string, entity_type: string, entity_id: string} */
+    public static function orderSubject(OrderSnapshot $order): array
+    {
+        return ['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId];
+    }
+
+    /** @param list<array<string, string>> $wakeOn */
+    private static function parked(ReviewRequired $e, array $wakeOn): ReviewRequired
+    {
+        return new ReviewRequired($e->errorCode, $e->getMessage(), $e->subjectKey, $e->details, true, [...$e->wakeOn, ...$wakeOn]);
+    }
+}

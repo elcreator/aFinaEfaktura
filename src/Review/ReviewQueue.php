@@ -45,6 +45,15 @@ final class ReviewQueue
         'delivery_id' => 'id',
         'review_id' => 'id',
         'peppol_id' => 'id',
+        // EF05: the eligibility reasons, the lookup's scheme and reason, candidates of a doubt, a payment refused.
+        'reasons' => 'tokens',
+        'reason' => 'token',
+        'scheme' => 'id',
+        'rules_version' => 'id',
+        'invoice_ids' => 'ids',
+        'payment_ids' => 'ids',
+        'amount_minor' => 'int',
+        'paid_on' => 'date',
     ];
 
     /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
@@ -63,6 +72,7 @@ final class ReviewQueue
         'code' => '~^[A-Z][A-Z0-9_]{2,63}$~',
         'datetime' => '~^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+\-]\d{2}:\d{2})$~',
         'month' => '~^\d{4}-\d{2}$~',
+        'date' => '~^\d{4}-\d{2}-\d{2}$~',
         'token' => '~^[a-z][a-z0-9_]{0,63}$~',
         'id' => '~^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$~',
     ];
@@ -222,6 +232,8 @@ final class ReviewQueue
             $item = match ($kind) {
                 'fields' => 'field',
                 'codes' => 'code',
+                'tokens' => 'token',
+                'ids' => 'id',
                 default => null,
             };
 
