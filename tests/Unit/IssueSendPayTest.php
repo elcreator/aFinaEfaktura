@@ -606,15 +606,20 @@ it('counts an external capture that is also a Finance record once, never on top 
     'unmatched, same provider' => 'ch_external_1',
 ]);
 
-it('counts per provider the larger of Finance and an unmatched capture, never both', function () {
-    ($this->order)();
-    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(6150, '0192a4f0-7c1e-7d3a-9b1e-00000000e002')];
+it('counts only Finance\'s net for the provider of an unmatched capture, never the capture on top or instead', function (array $finance, int $amount) {
+    // The order total is the capture's when the capture alone would cover it.
+    ($this->order)(['total' => $amount === 10000 ? 10000 : 12300]);
+    $this->s['financeHolder']['finance'] = $finance;
 
-    $outcome = ($this->deliver)(['source' => 'shop', 'amount' => 8000, 'providerRef' => 'ch_external_2']);
+    $outcome = ($this->deliver)(['source' => 'shop', 'amount' => $amount, 'providerRef' => 'ch_external_2']);
 
     expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and(str_contains($outcome->error, 'cover ' . ($finance[0]->capturedMinor - $finance[0]->refundedMinor) . ' of'))->toBeTrue()
         ->and(($this->invoices)())->toBe([]);
-});
+})->with([
+    'a larger unmatched capture: 61.50 counts, not 80.00' => [[efakturaFinancePayment(6150, '0192a4f0-7c1e-7d3a-9b1e-00000000e002')], 8000],
+    'a payment refunded in full plus an unmatched capture of the same sum' => [[efakturaFinancePayment(10000, '0192a4f0-7c1e-7d3a-9b1e-00000000e005', refunded: 10000)], 10000],
+]);
 
 it('adds an external capture of a provider Finance holds nothing from to the Finance records', function () {
     ($this->order)();

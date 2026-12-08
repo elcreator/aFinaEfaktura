@@ -573,8 +573,8 @@ final class InvoiceExporter
     /**
      * The captured sum of the order less refunds, by other providers than efaktura.sk, in its currency; null: not known.
      * Never more than can be proven: a capture that is one of the Finance records counts once, as that record; one that
-     * matches none may still be among the records of its provider, so that provider counts the larger of the two, never
-     * their sum; a capture of a provider Finance has no record of counts in full.
+     * matches none may still be among the records of its provider (refunded, perhaps), so that provider counts Finance's
+     * net alone and the delivery waits for Finance; only a capture of a provider Finance has no record of counts in full.
      */
     private function covered(OrderSnapshot $order, Capture $capture): ?int
     {
@@ -603,15 +603,13 @@ final class InvoiceExporter
             }
         }
 
-        $sameProvider = array_values(array_filter($records, static fn (PaymentRecord $p) => $p->provider === $capture->provider));
-
-        if ($sameProvider === []) {
-            return $sum + $capture->money->amount_minor;
+        foreach ($records as $p) {
+            if ($p->provider === $capture->provider) {
+                return $sum;
+            }
         }
 
-        $provider = array_sum(array_map($net, $sameProvider));
-
-        return $sum - $provider + max($provider, $capture->money->amount_minor);
+        return $sum + $capture->money->amount_minor;
     }
 
     /** @return array{source: string, entity_type: string, entity_id: string} */
