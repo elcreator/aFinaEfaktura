@@ -64,14 +64,20 @@ final class Router
             static fn (Connection $c) => $c->environment() === $order->environment && $c->status() !== 'disabled',
         ));
         $rules = $this->rules();
+        $targets = [];
         $targeted = [];
 
+        // Every target first: an ambiguous rule stops routing wherever it stands in the list.
         foreach ($rules as $index => $rule) {
-            $target = self::target($universe, $rule['connection'], $index);
+            $targets[$index] = self::target($universe, $rule['connection'], $index);
 
-            if ($target !== null) {
-                $targeted[$target->id()] = true;
+            if ($targets[$index] !== null) {
+                $targeted[$targets[$index]->id()] = true;
             }
+        }
+
+        foreach ($rules as $index => $rule) {
+            $target = $targets[$index];
 
             if (!self::matches($rule['match'], $order)) {
                 continue;

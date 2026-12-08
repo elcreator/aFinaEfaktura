@@ -42,6 +42,10 @@ class MappingsImportCommand extends Command
         }
 
         $this->table(['Domain', 'Key', 'Source', 'Status', 'Message'], array_map(static fn (array $row) => [$row['domain'], $row['key'], $row['source'], $row['status'], $row['message']], $plan));
+        foreach ($transfer->unknownSources($connection, $plan) as $source) {
+            $this->warn(Lang::get('console_mappings_source_unknown', ['source' => $source]));
+        }
+
         $invalid = count(array_filter($plan, static fn (array $row) => $row['status'] === MappingTransfer::INVALID));
         $conflicts = count(array_filter($plan, static fn (array $row) => $row['status'] === MappingTransfer::CONFLICT));
 

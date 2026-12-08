@@ -215,8 +215,9 @@ php artisan efaktura:mappings:import <connection> mappings.json [--dry-run]
 
 An order in `en_US` uses `en-us`, then `en`, then `*`. Keys written another way (`en_US`, `sk-SK`, `rate:20.0`) are
 refused with the form to use. The import checks the whole file first and writes nothing if one row is wrong, a
-`source` that is not an order source included. It leaves mappings managed by config
-alone and reports them.
+malformed `source` included. aFina cannot list a site's order sources, so a well-formed source is not checked against
+them: the import warns about each source no mapping of the connection uses yet. Check it is the source your shop
+sends, or those mappings never apply. It leaves mappings managed by config alone and reports them.
 
 ## Review queue
 

@@ -81,6 +81,8 @@ it('refuses a plain name that fits several connections, naming them, even when t
         ->and($plain->errorCode)->toBe(WaitingFor::ROUTING_RULES_INVALID)
         ->and($plain->getMessage())->toContain($a->id())->toContain($b->id())->toContain('org:')
         ->and($elsewhere?->errorCode)->toBe(WaitingFor::ROUTING_RULES_INVALID)
+        ->and(efakturaCatch(fn () => ($this->router)([['match' => [], 'connection' => 'org:org-b'], ['match' => [], 'connection' => 'org-a']])->route(efakturaOrder()))?->errorCode)
+            ->toBe(WaitingFor::ROUTING_RULES_INVALID)
         ->and(($this->router)([['match' => [], 'connection' => 'org:org-a']])->route(efakturaOrder())->connectionId)->toBe($a->id());
 });
 

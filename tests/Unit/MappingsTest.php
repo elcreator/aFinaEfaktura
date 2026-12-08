@@ -266,7 +266,7 @@ it('writes nothing on a dry run, or when one row is invalid or repeated', functi
         ->and($bad)->toBe(1)->and($badOut)->toContain('Nothing was written')
         ->and($twice)->toBe(1)
         ->and([$intSource, $arraySource, $spaceSource, $falseSource])->toBe([1, 1, 1, 1])
-        ->and($intOut)->toContain('source is not an order source')->toContain('Nothing was written')
+        ->and($intOut)->toContain('source is not a valid order source name')->toContain('Nothing was written')
         ->and($foreign)->toBe(1)->and($foreignOut)->toContain('not an aFinaEfaktura mapping export')
         ->and($this->repo->list($this->other->id(), 'test'))->toBe([]);
 });
@@ -290,6 +290,26 @@ it('reports unchanged and updated rows and leaves config-managed mappings alone 
         ->and($code)->toBe(1)
         ->and($output)->toContain('Managed by config')->toContain('2 mappings written')
         ->and($this->repo->getExact(new MappingQuery(MappingDomains::UNIT, '*', $this->other->id(), 'test'))->value)->toBe(['unit' => 'ks']);
+});
+
+it('warns about a source no mapping of the connection uses yet, on a dry run and on import, and still writes it', function () {
+    efakturaMapping($this->other, MappingDomains::UNIT, '*', ['unit' => 'ks'], EFAKTURA_TEST_SOURCE);
+    $file = ($this->file)(['format' => MappingTransfer::FORMAT, 'version' => 1, 'mappings' => [
+        ['domain' => MappingDomains::LANGUAGE, 'key' => 'sk', 'value' => ['language' => 'sk'], 'source' => 'demo-shp'],
+        ['domain' => MappingDomains::LANGUAGE, 'key' => 'en', 'value' => ['language' => 'en'], 'source' => 'demo-shp'],
+        ['domain' => MappingDomains::LANGUAGE, 'key' => 'sk', 'value' => ['language' => 'sk'], 'source' => EFAKTURA_TEST_SOURCE],
+        ['domain' => MappingDomains::LANGUAGE, 'key' => 'de', 'value' => ['language' => 'de']],
+    ]]);
+
+    [$dry, $dryOut] = ($this->run)(new MappingsImportCommand(), ['connection' => $this->other->id(), 'file' => $file, '--dry-run' => true]);
+    [$code, $out] = ($this->run)(new MappingsImportCommand(), ['connection' => $this->other->id(), 'file' => $file]);
+
+    expect($dry)->toBe(0)
+        ->and(substr_count($dryOut, 'uses the source demo-shp yet'))->toBe(1)
+        ->and($dryOut)->not->toContain('uses the source ' . EFAKTURA_TEST_SOURCE)
+        ->and($code)->toBe(0)
+        ->and($out)->toContain('uses the source demo-shp yet')->toContain('4 mappings written')
+        ->and(($this->transfer)()->unknownSources($this->other, [['source' => 'demo-shp'], ['source' => '']]))->toBe([]);
 });
 
 it('rolls the whole import back when a mapping changed between plan and apply', function () {

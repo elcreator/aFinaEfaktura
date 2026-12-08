@@ -119,6 +119,26 @@ final class MappingTransfer
         return $plan;
     }
 
+    /**
+     * The sources of the plan that no stored mapping of the connection uses yet. aFina does not list the order sources
+     * a site has (EKR-36), so a well-formed source cannot be checked; such a source is only worth a warning.
+     *
+     * @param list<array<string, mixed>> $plan
+     * @return list<string>
+     */
+    public function unknownSources(Connection $connection, array $plan): array
+    {
+        $known = [];
+
+        foreach ($this->stored($connection, null) as $mapping) {
+            $known[$mapping->source] = true;
+        }
+
+        $sources = array_unique(array_map(static fn (array $row) => (string) ($row['source'] ?? ''), $plan));
+
+        return array_values(array_filter($sources, static fn (string $source) => $source !== '' && !isset($known[$source])));
+    }
+
     /** Absent or empty for connection-wide; else an order source as aFina keeps it (up to 64 characters, no spaces). */
     public static function validSource(mixed $source): bool
     {
