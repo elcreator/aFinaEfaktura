@@ -298,6 +298,53 @@ DIČ; `unknown` is never kept, and a check asked for again drops the kept answer
 (`PEPPOL_LOOKUP_UNAVAILABLE`). The caller keeps that time (`LookupDeferred::$firstTriedAt`); the cache never
 decides it, and each order has its own window. Nothing is issued blind.
 
+## Issuing, sending and payments
+
+By default (`invoice.trigger = on_payment`) an order is invoiced once it is paid in full, and only when Peppol is
+expected (`invoice.scope = peppol_only`; `all` issues the other invoices too, with their PDF as the original). For
+each order:
+
+1. The buyer's participant is looked up. A buyer outside Peppol holds the invoice: nothing is issued, a review
+   item (`PEPPOL_NO_RECIPIENT`) is opened and an `issue_by` deadline row (`deadlines.issue_days` after the supply)
+   is kept.
+2. After `send.cutoff_local` (23:30 in Bratislava) the order waits until 00:05, so the invoice is sent on the day it
+   is issued (required from 2027).
+3. The invoice is created once per order. If the answer was lost, the package finds out before sending anything
+   again, and before it checks the order, the payments or the buyer anew: those checks hold back only a new create. Within `operations.idempotency_trust_hours` it repeats the request with the same `Idempotency-Key`. After
+   that it looks the order up in efaktura.sk: one match is adopted, several open a review (`IN_DOUBT_AMBIGUOUS`),
+   and none on a complete list starts a new attempt. The lookup uses the order number the request was sent with.
+   An order that changed in between is never sent while the first request is uncertain: it is looked up at once.
+   If the invoice is found, it is adopted and recorded in K44, and `ORDER_CHANGED_AFTER_ISSUE` names the change.
+   The delivery then waits on that review: nothing is sent through Peppol and no payment is posted. Resolving or
+   dismissing the review accepts the invoice as it is, and the send and the payment follow. Correcting or cancelling
+   the invoice is planned for a later card (EF08). If the invoice is proven absent, the changed order is created anew.
+   This recovery also runs for an order cancelled or deleted since the request; such an invoice is held the same way.
+   If the order cannot be read at all, or no longer builds an invoice (lines, mappings, tax, buyer), the invoice is
+   looked up by the stored order number and held; it is recorded in K44 once the order can be used again.
+   Before every send and every payment, whatever path issued the invoice, the order is rebuilt as it was issued and
+   compared with what was stored then. A difference, a cancelled or deleted order, or an order that no longer builds
+   is held on `ORDER_CHANGED_AFTER_ISSUE`. Closing the review accepts that difference; a later other change opens a
+   new review. Every order that has an invoice goes through this check, whatever its status; the cancelled and
+   deleted filters apply only to orders without one. If the invoice's legal document is missing in aFina, nothing
+   is sent or posted (`LEGAL_DOCUMENT_MISSING`). `efaktura:invoice` takes the same route as deliveries.
+   The K44 record describes the invoice as it was issued: number, totals and dates come from efaktura.sk, and the
+   buyer from the create attempt, which keeps it only until K44 has recorded the invoice. If that buyer is not known,
+   nothing is recorded and the delivery waits for a review (`ISSUED_RECIPIENT_UNKNOWN`). Legal dates are never
+   guessed either: if efaktura.sk gives no issue or delivery date, the invoice is read once more and otherwise held
+   (`INVOICE_DATE_UNKNOWN`) with nothing recorded, sent or posted.
+4. The invoice is recorded in aFina's legal documents (K44) before the send, with the recipient, the variable
+   symbol and the `issue_by` deadline.
+5. The invoice is sent through Peppol after a preflight (`peppol.preflight`). Missing credits, a send day that has
+   passed, a failed preflight or a buyer efaktura.sk does not find each open a review. Nothing is sent twice.
+6. The job `efaktura.original` waits for `SENT` and keeps the archived UBL as the legal original. If the send is
+   not confirmed within `original.max_wait_hours`, the job opens a review.
+7. The payment is posted to efaktura.sk only after a confirmed `SENT` and once the original is kept (or the package
+   has stopped waiting for it). It is dated by the capture in Bratislava, net of refunds, and never twice for one
+   capture.
+
+`efaktura:invoice {order} --reason="…"` issues the invoice of one order by hand (the `manual` trigger). With
+`invoice.trigger = on_status`, an order reaching one of `invoice.supply_statuses` is invoiced.
+
 ## Review queue
 
 When a person has to decide (the buyer's DIČ and IČ DPH disagree, the month's calls are used up), the package opens

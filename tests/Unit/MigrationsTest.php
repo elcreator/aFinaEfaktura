@@ -38,11 +38,12 @@ function efakturaReview(array $override = []): array
     ];
 }
 
-it('ships the §22 migration, the connection flags and the organisation locks ones, and the first creates the four §22 tables', function () {
+it('ships the §22 migration, the connection flags, organisation locks and payment ones, and the first creates the four §22 tables', function () {
     expect(array_map('basename', efakturaMigrations()))->toBe([
         '2026_12_08_200001_create_efaktura_tables.php',
         '2026_12_08_200002_create_efaktura_connection_flags.php',
         '2026_12_08_200003_create_efaktura_organization_locks.php',
+        '2026_12_08_200004_create_efaktura_payment_tables.php',
     ]);
 
     ($this->migration)()->up();
@@ -66,7 +67,9 @@ it('holds no column for personal data', function () {
     ($this->migration)()->up();
 
     foreach (EFAKTURA_TABLES as $table) {
-        expect(preg_grep('~name|email|phone|address|street|city|ico|dic|vat|customer|buyer~i', Schema::getColumnListing($table)))->toBe([]);
+        expect(preg_grep('~name|email|phone|address|street|city|ico|dic|vat|customer|buyer|recipient~i', Schema::getColumnListing($table)))
+            // The one exception: a create attempt's recipient until K44 records the invoice (IssueSendPayTest).
+            ->toBe($table === 'efaktura_create_intents' ? array_values(preg_grep('~^recipient$~', Schema::getColumnListing($table))) : []);
     }
 });
 
@@ -165,4 +168,43 @@ it('creates the organisation locks table with one row per environment and organi
 
     expect(Schema::hasTable('efaktura_organization_locks'))->toBeFalse()
         ->and(Schema::hasTable('afina_connections'))->toBeTrue();
+});
+
+it('creates the payment intents, the named locks and the lookup windows, adds the create attempt, harmless twice and reversible', function () {
+    ($this->migration)()->up();
+    $payments = require efakturaPath('database/migrations/2026_12_08_200004_create_efaktura_payment_tables.php');
+    $payments->up();
+    $payments->up();
+    $intent = ['connection_id' => EFAKTURA_CONNECTION, 'environment' => 'test', 'invoice_id' => '5e1c0d2a-0000-4000-b000-000000000001', 'amount_minor' => 12300,
+        'currency' => 'EUR', 'paid_on' => '2026-12-08', 'fact_ref' => 'fact-1', 'operation_key' => 'afinaefaktura/c/invoice.payment/i/fact-fact-1'];
+    DB::table('efaktura_payment_intents')->insert($intent);
+    DB::table('efaktura_locks')->insert(['name' => 'afinaefaktura:finance-payment:p']);
+    DB::table('efaktura_first_tries')->insert(['connection_id' => EFAKTURA_CONNECTION, 'subject_key' => 'order:shop:813', 'first_tried_at' => '2026-12-08 10:00:00']);
+
+    expect(Schema::getColumnListing('efaktura_payment_intents'))->toEqualCanonicalizing([
+        'id', 'connection_id', 'environment', 'invoice_id', 'amount_minor', 'currency', 'paid_on', 'fact_ref', 'operation_key', 'finance_payment_id',
+        'payment_id', 'status', 'created_at', 'updated_at',
+    ])
+        ->and(fn () => DB::table('efaktura_payment_intents')->insert($intent))->toThrow(QueryException::class)
+        ->and(fn () => DB::table('efaktura_locks')->insert(['name' => 'afinaefaktura:finance-payment:p']))->toThrow(QueryException::class)
+        ->and(fn () => DB::table('efaktura_first_tries')->insert(['connection_id' => EFAKTURA_CONNECTION, 'subject_key' => 'order:shop:813', 'first_tried_at' => '2026-12-08 11:00:00']))->toThrow(QueryException::class)
+        ->and(DB::table('efaktura_payment_intents')->value('status'))->toBe('pending')
+        ->and(Schema::hasColumns('efaktura_create_intents', ['attempt', 'attempt_at', 'order_number', 'changed_fields', 'peppol_expected', 'build_context', 'held_fingerprint', 'accepted_fingerprint', 'hold_review_id', 'recipient']))->toBeTrue();
+
+    foreach (['efaktura_payment_intents', 'efaktura_locks', 'efaktura_first_tries'] as $table) {
+        expect(preg_grep('~name$|email|phone|address|street|city|ico|dic|vat|customer|buyer~i', array_diff(Schema::getColumnListing($table), ['name'])))->toBe([]);
+    }
+
+    $payments->down();
+
+    expect(Schema::hasTable('efaktura_payment_intents'))->toBeFalse()
+        ->and(Schema::hasTable('efaktura_locks'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'attempt'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'order_number'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'changed_fields'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'peppol_expected'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'build_context'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'hold_review_id'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'recipient'))->toBeFalse()
+        ->and(Schema::hasTable('efaktura_create_intents'))->toBeTrue();
 });

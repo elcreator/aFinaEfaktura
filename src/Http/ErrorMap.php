@@ -52,6 +52,12 @@ final class ErrorMap
      */
     public const PRICES_INCLUDE_VAT_UNSUPPORTED = 'PRICES_INCLUDE_VAT_UNSUPPORTED';
 
+    /**
+     * Refusals of a Peppol send or a payment, kept as the package's code from any 4xx (codes assumed until G4, see
+     * docs/efaktura-api-notes.md): a recipient outside Peppol (A.19), an invoice already sent, a paid invoice.
+     */
+    public const REFUSAL_CODES = ['RECEIVER_NOT_REGISTERED', 'ALREADY_SENT', 'ALREADY_PAID'];
+
     /** The one 403 text stable enough to read (owner-supplied OAuth docs): "API key does not have scope: …". */
     public const SCOPE_MESSAGE = '~does\s+not\s+have\s+scope~i';
 
@@ -87,6 +93,10 @@ final class ErrorMap
         $message = (string) ($parsed['message'] ?? '');
 
         if ($status >= 400 && $status < 500 && !in_array($status, [401, 429], true)) {
+            if (in_array($code, self::REFUSAL_CODES, true)) {
+                return new PolicyRefused($code, "efaktura.sk refused the request (HTTP {$status}){$suffix}.", $status, $secrets);
+            }
+
             if ($code === self::PRICES_INCLUDE_VAT_UNSUPPORTED) {
                 return new PolicyRefused($code, "efaktura.sk does not take prices with VAT (HTTP {$status}){$suffix}.", $status, $secrets);
             }

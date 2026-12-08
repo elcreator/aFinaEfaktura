@@ -35,6 +35,16 @@ final class OrderRefused extends EfakturaException
     public const LINE_AMOUNT_INVALID = 'LINE_AMOUNT_INVALID';
     public const PAYLOAD_HOOK_INVALID = 'PAYLOAD_HOOK_INVALID';
 
+    // The order and the payment of a delivery (EF05, spec §10.3, §12.1).
+    public const ORDER_SOURCE_MISSING = 'ORDER_SOURCE_MISSING';
+    public const ORDER_NOT_FOUND = 'ORDER_NOT_FOUND';
+    public const ORDER_DELETED = 'ORDER_DELETED';
+    public const ORDER_CANCELLED = 'ORDER_CANCELLED';
+    public const ORDER_ENVIRONMENT_MISMATCH = 'ORDER_ENVIRONMENT_MISMATCH';
+    public const MINIMISATION_POLICY_MISSING = 'MINIMISATION_POLICY_MISSING';
+    public const PAYMENT_ALLOCATION_UNKNOWN = 'PAYMENT_ALLOCATION_UNKNOWN';
+    public const CURRENCY_MISMATCH = 'CURRENCY_MISMATCH';
+
     public function retryable(): bool
     {
         return false;

@@ -4,33 +4,62 @@
 
 namespace Elcreator\aFinaEfaktura;
 
+use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
+use Elcreator\aFina\Jobs\JobHandlerRegistry;
+use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnections;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnectionSource;
 use Elcreator\aFinaEfaktura\Console\DoctorCommand;
+use Elcreator\aFinaEfaktura\Console\InvoiceCommand;
 use Elcreator\aFinaEfaktura\Console\MappingsCheckCommand;
 use Elcreator\aFinaEfaktura\Console\MappingsExportCommand;
 use Elcreator\aFinaEfaktura\Console\MappingsImportCommand;
 use Elcreator\aFinaEfaktura\Console\OrganizationsCommand;
+use Elcreator\aFinaEfaktura\Delivery\Consumers;
+use Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery;
+use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
+use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
+use Elcreator\aFinaEfaktura\Documents\OriginalFetchJob;
+use Elcreator\aFinaEfaktura\Export\InvoiceExporter;
+use Elcreator\aFinaEfaktura\Export\OrderPayments;
+use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
+use Elcreator\aFinaEfaktura\Http\OutcomeMapper;
+use Elcreator\aFinaEfaktura\Invoice\CreateIntents;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder;
+use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
 use Elcreator\aFinaEfaktura\Items\LineItems;
 use Elcreator\aFinaEfaktura\Mappings\EfakturaMappings;
 use Elcreator\aFinaEfaktura\Mappings\EfakturaMappingValidator;
 use Elcreator\aFinaEfaktura\Mappings\MappingTransfer;
+use Elcreator\aFinaEfaktura\Orders\OrderReader;
+use Elcreator\aFinaEfaktura\Payments\PaymentIntents;
+use Elcreator\aFinaEfaktura\Payments\PaymentPoster;
+use Elcreator\aFinaEfaktura\Peppol\EfakturaTransport;
 use Elcreator\aFinaEfaktura\Peppol\Eligibility;
+use Elcreator\aFinaEfaktura\Peppol\FirstTries;
+use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
+use Elcreator\aFinaEfaktura\Peppol\SendWindow;
+use Elcreator\aFinaEfaktura\Peppol\Transport;
 use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
 use Elcreator\aFinaEfaktura\Quota\QuotaBudget;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Routing\Router;
+use Elcreator\aFinaEfaktura\Support\Clock;
 use Elcreator\aFinaEfaktura\Support\KernelSupport;
 use Elcreator\aFinaEfaktura\Support\Settings;
 use Elcreator\aFinaEfaktura\Tax\TaxResolver;
@@ -42,7 +71,8 @@ use Illuminate\Http\Client\Factory;
  * Registers aFinaEfaktura with Evolution CMS. The package works only through the aFina kernel: it boots without
  * Finance, without eMCP and without an order source, and does no network or database work while registering.
  * The connection kind is added to the kernel's sources when they are built (only on an aFina that has the APIs it
- * implements); consumers come in later steps.
+ * implements); the consumers of every connection that is not disabled when the subscription registry is built, and
+ * the job `efaktura.original` when the job registry is.
  */
 class aFinaEfakturaServiceProvider extends ServiceProvider
 {
@@ -111,14 +141,106 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
                 $sources->add(new EfakturaConnectionSource(static fn () => $app->make(EfakturaClients::class), static fn (): string => self::siteName()));
             }
         });
+        $this->registerExport();
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
+        $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs, Container $app): void {
+            if (KernelSupport::of($app)->supported() && !$jobs->has(DocumentRecorder::JOB)) {
+                $jobs->register(DocumentRecorder::JOB, OriginalFetchJob::class);
+            }
+        });
+    }
+
+    /** Issuing, sending and payments (EF05): all lazy, nothing runs while the site boots. */
+    private function registerExport(): void
+    {
+        $this->app->singleton(Clock::class, static fn ($app) => $app->make(QuotaBudget::class)->clock());
+        $this->app->singleton(Transport::class, static fn ($app) => new EfakturaTransport($app->make(EfakturaClients::class)));
+        $this->app->singleton(FirstTries::class, static fn () => new FirstTries());
+        $this->app->singleton(CreateIntents::class, static fn () => new CreateIntents());
+        $this->app->singleton(HoldDeadlines::class, static fn () => new HoldDeadlines());
+        $this->app->singleton(PaymentIntents::class, static fn () => new PaymentIntents());
+        $this->app->singleton(SendWindow::class, static fn ($app) => new SendWindow($app->make(Settings::class), $app->make(Clock::class)));
+        $this->app->singleton(OrderReferences::class, static fn ($app) => new OrderReferences($app->make(ExternalReferenceRepository::class)));
+        $this->app->singleton(OrderReader::class, static fn ($app) => new OrderReader(
+            static fn (): ?OrderProviderInterface => $app->bound(OrderProviderInterface::class) ? $app->make(OrderProviderInterface::class) : null,
+            $app->make(Settings::class),
+        ));
+        $this->app->singleton(InvoiceIssuer::class, static fn ($app) => new InvoiceIssuer($app->make(OperationRunner::class), $app->make(CreateIntents::class), $app->make(Settings::class), $app->make(Clock::class),
+            $app->make(ReviewQueue::class)));
+        $this->app->singleton(DocumentRecorder::class, static fn ($app) => new DocumentRecorder(
+            $app->make(DocumentRegistry::class),
+            $app->make(DocumentQueries::class),
+            $app->make(DocumentFiles::class),
+            $app->make(TaskQueue::class),
+            $app->make(OrderReferences::class),
+            $app->make(Transport::class),
+            $app->make(HoldDeadlines::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(PeppolSender::class, static fn ($app) => new PeppolSender(
+            $app->make(OperationRunner::class),
+            $app->make(Transport::class),
+            $app->make(SendWindow::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(QuotaBudget::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(PaymentPoster::class, static fn ($app) => new PaymentPoster(
+            $app->make(OperationRunner::class),
+            $app->make(PaymentIntents::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(InvoiceExporter::class, static fn ($app) => new InvoiceExporter(
+            $app->make(Router::class),
+            $app->make(OrderReferences::class),
+            $app->make(BuyerPayload::class),
+            $app->make(Eligibility::class),
+            $app->make(RecipientLookup::class),
+            $app->make(FirstTries::class),
+            $app->make(SendWindow::class),
+            $app->make(InvoiceBuilder::class),
+            $app->make(InvoiceIssuer::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(HoldDeadlines::class),
+            $app->make(PeppolSender::class),
+            $app->make(PaymentPoster::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+            // Finance pages by limit and offset; without Finance the query answers no records.
+            OrderPayments::fromQueries(static fn (): PaymentQueries => $app->make(PaymentQueries::class))(...),
+        ));
+        $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
+            $app->make(ConnectionRepository::class),
+            $app->make(EfakturaClients::class),
+            $app->make(OrderReader::class),
+            $app->make(InvoiceExporter::class),
+            new OutcomeMapper(),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+        ));
+        $this->app->singleton(OriginalFetchJob::class, static fn ($app) => new OriginalFetchJob(
+            $app->make(ConnectionRepository::class),
+            $app->make(DocumentQueries::class),
+            $app->make(DocumentRegistry::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(OrderReferences::class),
+            $app->make(Transport::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
     }
 
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([OrganizationsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class]);
+        $this->commands([OrganizationsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class]);
     }
 
     /** The shop's name for the OAuth client name; empty when the CMS cannot tell. */
@@ -142,8 +264,9 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
     }
 
     /**
-     * The consumers of every usable connection (none yet). Safe on a fresh install, on an older aFina and on any
-     * kernel error: the site keeps working without the integration and the reason goes to the log.
+     * The consumers of every connection that is not disabled (Consumers): a connection that is not usable yet keeps
+     * its events, which wait until it is. Safe on a fresh install, on an older aFina and on any kernel error: the
+     * site keeps working without the integration and the reason goes to the log.
      */
     private function subscribe(SubscriptionRegistry $registry, Container $app): void
     {
@@ -152,7 +275,8 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
                 return;
             }
 
-            // One consumer per active or degraded connection is registered here from EF05 on.
+            $consumers = new Consumers($app->make(Settings::class), static fn (): InvoiceDelivery => $app->make(InvoiceDelivery::class));
+            $consumers->register($registry, $app['config'], $app->make(EfakturaConnections::class)->all());
         } catch (\Throwable $e) {
             self::report($app, 'aFinaEfaktura: registration skipped: ' . get_class($e), $e);
         }

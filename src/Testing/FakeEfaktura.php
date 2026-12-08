@@ -75,6 +75,14 @@ final class FakeEfaktura
      * - `exemption_reason_required` (A.6): whether a 0 % item with a treatment of `exemption_reason_treatments`
      *   (comma-separated, the package's default tokens for exempt and reverse charge) needs `exemption_reason`.
      * - `recipient_scope` (A.18): the scope `GET /peppol/recipient` needs; null asks none.
+     * - `peppol_settle_seconds` (A.15): seconds from a send until `peppol/status` answers `SENT` (or `ERROR`).
+     * - `peppol_inactive_status`, `peppol_network_status` (A.63): the HTTP status of the send refused for an
+     *   inactive Peppol account or the other Peppol network (known only by their messages).
+     * - `receiver_not_registered_on` (A.19): where a recipient outside Peppol shows: `send` (422
+     *   `RECEIVER_NOT_REGISTERED`) or `status` (`ERROR` with that message).
+     * - `payment_date_field` (A.36): the name of the payment's date field.
+     * - `payment_idempotency` (A.36): whether `POST invoices/{id}/payments` honours `Idempotency-Key`.
+     * - `invoice_payments_listed` (A.36): whether `GET invoices/{id}` lists the invoice's `payments`.
      */
     public const SWITCHES = [
         'idempotency_ttl_hours' => 24,
@@ -99,6 +107,14 @@ final class FakeEfaktura
         'exemption_reason_treatments' => 'exempt,reverse_charge',
         // The scope `GET /peppol/recipient` needs (not published); null asks none.
         'recipient_scope' => null,
+        // EF05: the Peppol send, its status and payments (A.13–A.15, A.19, A.36, A.63).
+        'peppol_settle_seconds' => 0,
+        'peppol_inactive_status' => 422,
+        'peppol_network_status' => 422,
+        'receiver_not_registered_on' => 'send',
+        'payment_date_field' => 'payment_date',
+        'payment_idempotency' => false,
+        'invoice_payments_listed' => true,
     ];
 
     /** Keys of `customer` and of its address the fake accepts while `customer_address_strict` is on. */
@@ -814,14 +830,60 @@ final class FakeEfaktura
         return $this->state->organizations[$org]['invoices'][$id] ?? null;
     }
 
-    /** Marks an invoice as sent through Peppol (`SENT`, the AS4 receipt), until EF05 adds the send endpoint. */
+    /** Marks an invoice as sent through Peppol (`SENT`, the AS4 receipt) without a send call. */
     public function markSent(string $id, string $org = self::ORG): self
+    {
+        $this->changeInvoice($id, $org, ['peppol_status' => 'SENT', 'peppol_sent_at' => $this->now()->getTimestamp()]);
+
+        return $this;
+    }
+
+    /** The organisation's Peppol credits; each send takes one, none left answers 402. Null: no limit (the default). */
+    public function credits(string $org, ?int $credits): self
+    {
+        $this->organization($org);
+        $this->state->organizations[$org]['credits'] = $credits;
+
+        return $this;
+    }
+
+    /** Overrides dates of the invoice as efaktura.sk gives them; null leaves a date out (a test of missing legal dates). */
+    public function invoiceDates(string $id, array $dates, string $org = self::ORG): self
+    {
+        return $this->changeInvoice($id, $org, array_intersect_key($dates, array_flip(['issue_date', 'delivery_date', 'due_date'])));
+    }
+
+    /** The `repair` codes `POST invoices/{id}/preflight` answers (`send_ready` is false while there are any). */
+    public function preflightRepair(string $id, array $codes, string $org = self::ORG): self
+    {
+        return $this->changeInvoice($id, $org, ['preflight_repair' => array_values($codes)]);
+    }
+
+    /** The send of the invoice ends in `ERROR` with this message (a queued one at its next status read). */
+    public function peppolError(string $id, string $message, string $org = self::ORG): self
+    {
+        return $this->changeInvoice($id, $org, ['peppol_error' => $message]);
+    }
+
+    /** Moves every queued send whose `peppol_settle_seconds` passed on to `SENT` or `ERROR`. */
+    public function settleSends(string $org = self::ORG): self
+    {
+        $api = new FakeApi($this);
+
+        foreach (array_keys($this->state->organizations[$org]['invoices'] ?? []) as $id) {
+            $api->settle($org, (string) $id);
+        }
+
+        return $this;
+    }
+
+    private function changeInvoice(string $id, string $org, array $fields): self
     {
         if (!isset($this->state->organizations[$org]['invoices'][$id])) {
             throw new \InvalidArgumentException('Unknown invoice.');
         }
 
-        $this->state->organizations[$org]['invoices'][$id]['peppol_status'] = 'SENT';
+        $this->state->organizations[$org]['invoices'][$id] = array_replace($this->state->organizations[$org]['invoices'][$id], $fields);
 
         return $this;
     }
@@ -896,6 +958,7 @@ final class FakeEfaktura
                 'monthly_limit' => null,
                 'calls_month' => null,
                 'calls' => 0,
+                'credits' => null,
             ];
         }
 

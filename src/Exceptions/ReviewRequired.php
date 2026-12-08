@@ -17,10 +17,41 @@ final class ReviewRequired extends EfakturaException
     public const PEPPOL_ELIGIBILITY_UNKNOWN = 'PEPPOL_ELIGIBILITY_UNKNOWN';
     public const PEPPOL_LOOKUP_UNAVAILABLE = 'PEPPOL_LOOKUP_UNAVAILABLE';
 
+    // Issuing, sending and payments (EF05).
+    public const IN_DOUBT_AMBIGUOUS = 'IN_DOUBT_AMBIGUOUS';
+    public const IN_DOUBT_PAYLOAD_CHANGED = 'IN_DOUBT_PAYLOAD_CHANGED';
+    public const ORDER_CHANGED_AFTER_ISSUE = 'ORDER_CHANGED_AFTER_ISSUE';
+    public const LEGAL_DOCUMENT_MISSING = 'LEGAL_DOCUMENT_MISSING';
+    public const ISSUED_RECIPIENT_UNKNOWN = 'ISSUED_RECIPIENT_UNKNOWN';
+    public const INVOICE_DATE_UNKNOWN = 'INVOICE_DATE_UNKNOWN';
+    public const ROUTE_PIN_CONFLICT = 'ROUTE_PIN_CONFLICT';
+    public const PEPPOL_NO_RECIPIENT = 'PEPPOL_NO_RECIPIENT';
+    public const PEPPOL_PREFLIGHT_FAILED = 'PEPPOL_PREFLIGHT_FAILED';
+    public const PEPPOL_NO_CREDIT = 'PEPPOL_NO_CREDIT';
+    public const PEPPOL_SEND_FAILED = 'PEPPOL_SEND_FAILED';
+    public const SEND_DAY_MISSED = 'SEND_DAY_MISSED';
+    public const ISSUE_DATE_TOO_OLD = 'ISSUE_DATE_TOO_OLD';
+    public const ORIGINAL_MISSING = 'ORIGINAL_MISSING';
+    public const ALREADY_PAID = 'ALREADY_PAID';
+    public const DOCUMENT_CHANGED_AFTER_ISSUE = 'DOCUMENT_CHANGED_AFTER_ISSUE';
+
     /**
      * @param array<string, mixed> $details
      * @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn
      */
+    /**
+     * efaktura.sk did not give a legal date of the invoice (`$fields`: issue_date, delivery_date): the invoice is not
+     * recorded, sent or paid on a guessed date; parked on the order.
+     *
+     * @param array{source: string, entity_type: string, entity_id: string} $orderSubject
+     * @param list<string> $fields
+     */
+    public static function invoiceDateUnknown(string $subjectKey, array $orderSubject, string $invoiceId, string $label, array $fields): self
+    {
+        return new self(self::INVOICE_DATE_UNKNOWN, "efaktura.sk gives no " . implode(', ', $fields) . " of invoice {$label}; it is not recorded, sent or paid on a guessed date.",
+            $subjectKey, ['order_id' => $orderSubject['entity_id'], 'invoice_id' => $invoiceId, 'fields' => $fields], true, [$orderSubject]);
+    }
+
     public function __construct(
         string $errorCode,
         string $message,

@@ -514,7 +514,7 @@ function efakturaLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
 }
 
 /**
- * An order snapshot of the suite's source. Keys: source, localId, environment, currency, lang, domain, customer
+ * An order snapshot of the suite's source. Keys: source, localId, revision, status, deleted, environment, currency, lang, domain, customer
  * (OrderCustomer|null), billing (PostalAddress|null), lines, paymentMethod, total (minor units), totals
  * (OrderTotals|null), deliveryRequired, reference, shipping, createdAt.
  */
@@ -526,20 +526,20 @@ function efakturaOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
         $o['source'] ?? EFAKTURA_TEST_SOURCE,
         (string) ($o['localId'] ?? '1001'),
         null,
-        1,
+        $o['revision'] ?? 1,
         $o['environment'] ?? 'test',
         '42',
         null,
         [],
         $o['shipping'] ?? [],
-        1,
+        $o['status'] ?? 1,
         1,
         $o['createdAt'] ?? '2026-12-08T09:00:00Z',
         '2026-12-08T09:00:00Z',
         $currency,
         new \Elcreator\aFina\Events\Money($o['total'] ?? 12300, $currency),
         $o['lines'] ?? [efakturaLine()],
-        false,
+        $o['deleted'] ?? false,
         array_key_exists('reference', $o) ? $o['reference'] : 'DEMO-1001',
         $o['totals'] ?? null,
         array_key_exists('customer', $o) ? $o['customer'] : efakturaCustomer(),
@@ -573,4 +573,189 @@ function efakturaBareConnection(string $organization, string $environment = 'tes
     return $repo->upsert(new \Elcreator\aFina\Connections\ConnectionChange('efaktura', 'invoicing', $environment, $account ?? $organization, $status,
         $config + ['label' => 'Shop ' . $organization, 'auth_mode' => 'api_key', 'organization_id' => $organization, 'seller_dic' => EFAKTURA_DIC, 'vat_payer' => 'yes'],
         configKey: $configKey));
+}
+
+// ---- Issuing, sending and payments (EF05) ---------------------------------------------------------------------
+
+/** An order port over an array of snapshots, keyed by local id. */
+final class EfakturaTestOrders implements \Elcreator\aFina\Commerce\OrderProviderInterface
+{
+    /** @var array<string, \Elcreator\aFina\Commerce\OrderSnapshot> */
+    public array $orders = [];
+
+    public function put(\Elcreator\aFina\Commerce\OrderSnapshot $order): \Elcreator\aFina\Commerce\OrderSnapshot
+    {
+        return $this->orders[$order->localId] = $order;
+    }
+
+    public function get(string $localId): \Elcreator\aFina\Commerce\OrderSnapshot
+    {
+        return $this->orders[$localId] ?? throw new \Elcreator\aFina\Commerce\NotFoundException("Order {$localId} not found.");
+    }
+}
+
+/**
+ * Everything EF05 needs on the current container (efakturaBoot() first): the connection services, the kernel's
+ * documents on temporary disks, its outbox, task queue and operations, an order port, and the package's exporter,
+ * delivery and original job with the fake's clock. `financeHolder['finance']` replaces the order's Finance payments
+ * (null: more than could be read).
+ *
+ * @return array<string, mixed>
+ */
+function efakturaExport(FakeEfaktura $fake, array $package = [], array $connectionConfig = [], string $environment = 'test'): array
+{
+    $app = Container::getInstance();
+    $s = efakturaServices($fake, $package);
+    $account = $environment === 'live' ? FakeEfaktura::ORG_LIVE : FakeEfaktura::ORG;
+    $s['connection'] = $s['repo']->find('efaktura', $account, $environment) ?? efakturaKeyConnection($s, $connectionConfig, null, $environment);
+    $s['client'] = $s['clients']->forConnection($s['connection']);
+
+    $root = efakturaTempDir('disks');
+    $app['config']->set('filesystems.disks', [
+        'storage' => ['driver' => 'local', 'root' => $root . '/storage'],
+        'public' => ['driver' => 'local', 'root' => $root . '/public', 'visibility' => 'public', 'url' => '/assets'],
+    ]);
+    $app->instance('filesystem', new \Illuminate\Filesystem\FilesystemManager($app));
+    $documents = (require EFAKTURA_AFINA_PATH . '/config/aFina.php')['documents'];
+    $s['subscriptions'] = new \Elcreator\aFina\Events\SubscriptionRegistry();
+    $s['publisher'] = new \Elcreator\aFina\Outbox\OutboxPublisher($s['subscriptions'], 'local');
+    $s['files'] = \Elcreator\aFina\Documents\DocumentFiles::fromSettings($documents);
+    $s['queries'] = new \Elcreator\aFina\Documents\DocumentQueries();
+    $s['registry'] = new \Elcreator\aFina\Documents\DocumentRegistry($s['publisher'], \Elcreator\aFina\Documents\DocumentRetention::fromSettings($documents), $s['queries']);
+    $s['jobs'] = new \Elcreator\aFina\Jobs\JobHandlerRegistry();
+    $s['queue'] = new \Elcreator\aFina\Jobs\DatabaseTaskQueue($s['jobs']);
+    $s['orders'] = new EfakturaTestOrders();
+    $s['clock'] = $s['quota']->clock();
+    $s['references'] = new \Elcreator\aFina\References\ExternalReferenceRepository();
+    $s['runner'] = new \Elcreator\aFina\Operations\DatabaseOperationRunner();
+    $s['reviews'] = new \Elcreator\aFinaEfaktura\Review\ReviewQueue(null, new \Elcreator\aFina\Delivery\Parking());
+    $s['intents'] = new \Elcreator\aFinaEfaktura\Payments\PaymentIntents();
+    $s['createIntents'] = new \Elcreator\aFinaEfaktura\Invoice\CreateIntents();
+    $s['holds'] = new \Elcreator\aFinaEfaktura\Documents\HoldDeadlines();
+    $s['firstTries'] = new \Elcreator\aFinaEfaktura\Peppol\FirstTries();
+    $s['orderRefs'] = new \Elcreator\aFinaEfaktura\Export\OrderReferences($s['references']);
+    $s['transport'] = new \Elcreator\aFinaEfaktura\Peppol\EfakturaTransport($s['clients']);
+    $s['window'] = new \Elcreator\aFinaEfaktura\Peppol\SendWindow($s['settings'], $s['clock']);
+    $mappings = new \Elcreator\aFinaEfaktura\Mappings\EfakturaMappings(new \Elcreator\aFina\Mappings\MappingRepository(), $s['settings']);
+    $tax = new \Elcreator\aFinaEfaktura\Tax\TaxResolver($mappings, $s['settings']);
+    $s['buyers'] = new \Elcreator\aFinaEfaktura\Buyers\BuyerPayload($s['settings']);
+    $s['eligibility'] = new \Elcreator\aFinaEfaktura\Peppol\Eligibility($s['settings'], $s['buyers'], $tax);
+    $s['builder'] = new \Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder($tax, $mappings, $s['buyers'], new \Elcreator\aFinaEfaktura\Items\LineItems($mappings, $s['settings']), $s['eligibility'], $s['settings']);
+    $s['lookup'] = new \Elcreator\aFinaEfaktura\Peppol\RecipientLookup($s['clients'], $s['settings'], null, $s['clock']);
+    $s['router'] = new \Elcreator\aFinaEfaktura\Routing\Router($s['connections'], $s['references'], $s['settings']);
+    $s['recorder'] = new \Elcreator\aFinaEfaktura\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['transport'], $s['holds'], $s['settings'], $s['clock']);
+    $s['issuer'] = new \Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer($s['runner'], $s['createIntents'], $s['settings'], $s['clock'], $s['reviews']);
+    $s['sender'] = new \Elcreator\aFinaEfaktura\Peppol\PeppolSender($s['runner'], $s['transport'], $s['window'], $s['recorder'], $s['quota'], $s['reviews'], $s['settings'], $s['clock']);
+    $s['poster'] = new \Elcreator\aFinaEfaktura\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock']);
+    $s['reader'] = new \Elcreator\aFinaEfaktura\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);
+    $holder = new \ArrayObject(['finance' => []]);
+    $s['financeHolder'] = $holder;
+    $s['exporter'] = new \Elcreator\aFinaEfaktura\Export\InvoiceExporter($s['router'], $s['orderRefs'], $s['buyers'], $s['eligibility'], $s['lookup'], $s['firstTries'],
+        $s['window'], $s['builder'], $s['issuer'], $s['recorder'], $s['holds'], $s['sender'], $s['poster'], $s['settings'], $s['clock'],
+        static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance']);
+    $s['delivery'] = new \Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
+        new \Elcreator\aFinaEfaktura\Http\OutcomeMapper(), $s['reviews'], $s['settings']);
+    $s['originalJob'] = new \Elcreator\aFinaEfaktura\Documents\OriginalFetchJob($s['repo'], $s['queries'], $s['registry'], $s['recorder'], $s['orderRefs'],
+        $s['transport'], $s['reviews'], $s['settings'], $s['clock']);
+    $s['jobs']->register(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB, $s['originalJob']);
+
+    return $s;
+}
+
+/**
+ * A PaymentCaptured as aFina delivers it to `payments.v1` (the package's allowlist applied). Keys: source,
+ * entityId, orderId, orderSource, amount (minor), currency, ledgerKind, provider, providerRef, factId, methodCode,
+ * capturedAt, occurredAt, allocations (list of [source, id, amount|null]), environment, eventId.
+ */
+function efakturaCaptured(array $o = []): \Elcreator\aFina\Events\IntegrationEvent
+{
+    $amount = $o['amount'] ?? 12300;
+    $allocations = array_map(static fn (array $a) => array_filter(['commerce_source' => $a[0], 'order_local_id' => $a[1], 'amount_minor' => $a[2] ?? null], static fn ($v) => $v !== null),
+        $o['allocations'] ?? [[$o['orderSource'] ?? EFAKTURA_TEST_SOURCE, $o['orderId'] ?? '1001', $amount]]);
+    $payload = array_filter([
+        'amount_minor' => $amount,
+        'currency' => $o['currency'] ?? 'EUR',
+        'ledger_kind' => $o['ledgerKind'] ?? 'final',
+        'provider' => $o['provider'] ?? 'card',
+        'provider_ref' => array_key_exists('providerRef', $o) ? $o['providerRef'] : 'ch_' . substr(md5((string) ($o['factId'] ?? $o['eventId'] ?? $amount)), 0, 10),
+        'fact_id' => array_key_exists('factId', $o) ? $o['factId'] : 'fact-' . substr(md5((string) ($o['eventId'] ?? $amount)), 0, 12),
+        'method_code' => $o['methodCode'] ?? 'card',
+        'captured_at' => $o['capturedAt'] ?? '2026-12-08T09:30:00.000Z',
+        'environment' => $o['environment'] ?? 'test',
+        'allocations' => $allocations,
+    ], static fn ($v) => $v !== null);
+
+    return new \Elcreator\aFina\Events\IntegrationEvent(
+        $o['eventId'] ?? \Illuminate\Support\Str::uuid()->toString(),
+        'PaymentCaptured',
+        1,
+        $o['source'] ?? 'afina',
+        'payment',
+        $o['entityId'] ?? '0192a4f0-7c1e-7d3a-9b1e-' . str_pad(substr(md5((string) ($o['factId'] ?? $amount)), 0, 12), 12, '0'),
+        null,
+        $o['occurredAt'] ?? '2026-12-08T09:30:00.000Z',
+        '2026-12-08T09:30:00.000Z',
+        \Illuminate\Support\Str::uuid()->toString(),
+        null,
+        $o['payload'] ?? $payload,
+    );
+}
+
+/** A Finance payment record of the suite's order. */
+function efakturaFinancePayment(int $captured, string $id, string $provider = 'card', string $currency = 'EUR', string $orderId = '1001', int $refunded = 0,
+    string $type = 'order'): \Elcreator\aFina\Finance\Payments\PaymentRecord
+{
+    return new \Elcreator\aFina\Finance\Payments\PaymentRecord($id, '', $provider, 'test', EFAKTURA_TEST_SOURCE, $type, $orderId, $captured, $currency,
+        $refunded > 0 ? 'partially_refunded' : 'captured', $captured, $refunded, null);
+}
+
+/** A job runtime at attempt `$attempt`. */
+function efakturaRuntime(int $attempt = 1): \Elcreator\aFina\Jobs\JobRuntime
+{
+    return new class ($attempt) implements \Elcreator\aFina\Jobs\JobRuntime {
+        public function __construct(private readonly int $attempt)
+        {
+        }
+
+        public function jobId(): \Elcreator\aFina\Jobs\JobId
+        {
+            return new \Elcreator\aFina\Jobs\JobId(1);
+        }
+
+        public function attempt(): int
+        {
+            return $this->attempt;
+        }
+
+        public function cancellationRequested(): bool
+        {
+            return false;
+        }
+
+        public function heartbeat(): bool
+        {
+            return true;
+        }
+
+        public function progress(string $message, ?int $percent = null): bool
+        {
+            return true;
+        }
+    };
+}
+
+/** Runs the queued `efaktura.original` job of the suite's connection once, as attempt `$attempt`; null when none is queued. */
+function efakturaRunOriginalJob(array $s, int $attempt = 1): ?\Elcreator\aFina\Jobs\JobOutcome
+{
+    $row = \Illuminate\Support\Facades\DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->orderByDesc('created_at')->orderByDesc('id')->first();
+
+    if ($row === null) {
+        return null;
+    }
+
+    $request = new \Elcreator\aFina\Jobs\JobRequest(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB, 1, json_decode($row->payload, true),
+        new \Elcreator\aFina\Jobs\ExecutionContext('afinaefaktura', $s['connection']->id(), $s['connection']->environment()), '', '',
+        new \Elcreator\aFina\Jobs\RetryPolicy(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_ATTEMPTS, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_DELAY_SECONDS, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_MAX_DELAY_SECONDS));
+
+    return $s['originalJob']->execute($request, efakturaRuntime($attempt));
 }

@@ -57,6 +57,13 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | `exemption_reason_required` | on | Whether a 0 % item with an exempt or reverse charge `tax_treatment` needs the document's `exemption_reason` | On: 400 on `exemption_reason` without it, for the tokens of `exemption_reason_treatments`. Off: accepted |
 | `exemption_reason_treatments` | `exempt,reverse_charge` | Which `tax_treatment` tokens need a reason (the tokens are not published; these are the package's defaults in `tax.treatments`) | A comma-separated list. Any other token at 0 %, such as `standard`, needs none |
 | `recipient_scope` | `null` | The scope `GET /peppol/recipient` needs (not published) | A scope name: a key without it gets 403 `FORBIDDEN` "does not have scope". `null`: no scope asked |
+| `peppol_settle_seconds` | 0 | How long a queued send takes to reach `SENT` (A.15) | A send stays `QUEUED` for that many seconds of the fake's clock, then becomes `SENT` (or `ERROR` with the message set by `peppolError()`) on the next read |
+| `peppol_inactive_status` | 422 | The HTTP status of "Peppol účet nie je aktívny" on a send (spec question V-8) | The status the send answers for an organisation whose Peppol state is not `enrolled` or `send_only` |
+| `peppol_network_status` | 422 | The HTTP status of "registrovaná v inej Peppol sieti" | The status the send answers when the organisation's Peppol network is not the key's |
+| `receiver_not_registered_on` | `send` | When efaktura.sk tells that the buyer is not in Peppol (A.19) | `send`: 422 `RECEIVER_NOT_REGISTERED` from the send. `status`: the send is queued and its status becomes `ERROR` with a `RECEIVER_NOT_REGISTERED: …` message |
+| `payment_date_field` | `payment_date` | The date field of `POST /invoices/{id}/payments` (A.36) | The body must carry `amount` and this field, else 422 `VALIDATION_ERROR` |
+| `payment_idempotency` | off | Whether the payment endpoint honours `Idempotency-Key` (A.36) | On: the same key and body replay the stored answer. Off: every call records a payment. The package recovers either way by reading the invoice's payments |
+| `invoice_payments_listed` | on | Whether `GET /invoices/{id}` lists `payments` (A.36) | Off: no `payments` key. A payment whose answer was lost then becomes a review (`IN_DOUBT_AMBIGUOUS`) instead of a guess |
 
 ## Assumptions without a switch
 
@@ -79,7 +86,13 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | `exchange_rate` | Stored as sent, a decimal string. The package sends `currency.fixed[<ISO>]` as it is configured | Whether it means euros per unit of the currency or the reverse is not documented. Check with the sandbox before configuring a rate |
 | Recipient lookup | `GET /peppol/recipient?peppolId=<scheme>:<value>` answers 200 `{"data": {peppol_id, found, sml_state, pd_state?, lookup_unavailable?, held_by?{provider, ap_host, cert_org}}}` also when not found. Found: the organisations' own enrolled participants and the registered list (seeded `9915:2099000001`, `0245:2099000001`). On test `0245:` stands for `9915:`. A participant enrolled with `…beef` answers `held_by.provider: "other"`. A malformed id gets 400 on `peppolId` | The answer shape and the alias are from the owner's docs (A.18, A.65, A.66). The states' values and the 400 are assumed |
 | UBL | One Peppol BIS 3 skeleton (`fixtures/ubl-invoice.xml`). `X-Efaktura-Ubl-Source` is `archive` after `SENT`, otherwise `preview` | The header is documented (V from the docs, U in the sandbox). The content is a stub |
-| Send-day rule | `FakeEfaktura::sendDayRefusal()`: from 2027-01-01 the issue date must be today in Bratislava (422 `INVOICE_ISSUE_DATE_NOT_SEND_DATE`). Until then, a live invoice older than 10 days is refused (422 `INVOICE_ISSUE_DATE_TOO_OLD`) | Documented. The send endpoint that applies it comes with EF05 |
+| Send-day rule | `FakeEfaktura::sendDayRefusal()`: from 2027-01-01 the issue date must be today in Bratislava (422 `INVOICE_ISSUE_DATE_NOT_SEND_DATE`). Until then, a live invoice older than 10 days is refused (422 `INVOICE_ISSUE_DATE_TOO_OLD`). `POST /peppol/send/{id}` applies it | Documented |
+| Preflight | `POST /invoices/{id}/preflight` answers `{send_ready, repair: [codes]}`; repairs are set with `FakeEfaktura::preflightRepair()`. The package sends only on an explicit `send_ready: true` without repairs | The endpoint is from the owner's docs (A.14). The answer shape and the code format are assumed |
+| Send | `POST /peppol/send/{id}` answers 202 `{id, status: "QUEUED"}`, spends one credit when credits are set, and answers 409 `ALREADY_SENT` once the invoice has any Peppol state | The endpoint is from the owner's docs (A.13). The 202, the body and `ALREADY_SENT` are assumed |
+| Send status | `GET /peppol/status/{id}` answers `{id, status, error_message?, updated_at?}` with `not_sent`, `QUEUED`, `SENT` or `ERROR` | The states are from the owner's docs (A.15); the field names are assumed. efaktura.sk reports no buyer receipt |
+| Refusal codes | `RECEIVER_NOT_REGISTERED`, `ALREADY_SENT` and `ALREADY_PAID` come as the `error.code` of a 4xx and are read as refusals with their own code | The codes are assumed. Matching the code keeps them apart from a validation error |
+| Payments | `POST /invoices/{id}/payments` with `{amount: "123.00", <payment_date_field>: "YYYY-MM-DD"}` answers 201 `{id, amount, <date field>, created_at}` and moves the invoice to `partially_paid` or `paid`; a payment past the total gets 422 `ALREADY_PAID`. Payment ids are strings | The endpoint is from the owner's docs (A.36). Field names, statuses and the over-payment code are assumed (switches above) |
+| Archived UBL as the original | After `SENT` the package keeps `GET /invoices/{id}/xml` with `X-Efaktura-Ubl-Source: archive` as the legal original of a Peppol invoice, read before the payment is posted | That the archive is the AS4-sent document is from the owner's docs (A.16) |
 | Enroll | Sandbox tokens: `000000000000dead` → 400, `000000000000beef` → `send_only` with reception held by another provider (unless a `migrationCode` is sent), any other hex → `enrolled` as `9915:<DIČ>`. Live: any hex → `0245:<DIČ>` | From the owner's docs. Status codes and answer bodies are assumed |
 | Bearer tokens | A token acts for the companies the user chose; the first is its `org_id`, and `X-Organization-Id` picks another. Another company gets 403 "Token je viazaný na inú organizáciu". An expired token gets 401 `invalid_token`. A revoked one gets 401 with `WWW-Authenticate: …error_description="connection_revoked"` | From the owner's OAuth docs. The package always sends `X-Organization-Id`, though the docs say the first company needs none |
 | Key and token together | 400 `BAD_REQUEST` | Undocumented. The client never sends both |
@@ -101,7 +114,6 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 
 Later cards add these:
 
-- `POST /peppol/send/{id}` and its states, EF05;
 - webhooks and their signatures, EF06;
 - `PATCH`, cancellation and credit notes, EF09 and later.
 
@@ -120,6 +132,9 @@ These endpoints have no authentication and are not journaled. Use them locally a
 - `POST /__fake/switches`;
 - `POST /__fake/mark-sent` with `{invoice, organization}`;
 - `POST /__fake/participants` with `{register: [...], unregister: [...], unavailable: true|false}`;
+- `POST /__fake/credits` with `{organization, credits}` (`null` for unlimited);
+- `POST /__fake/preflight` with `{invoice, repair: [codes], organization}`;
+- `POST /__fake/peppol-error` with `{invoice, message, organization}`: the next settle of a queued send ends in `ERROR`;
 - `GET /__fake/records?organization=`.
 
 To start it:
