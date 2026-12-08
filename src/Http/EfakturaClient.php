@@ -257,11 +257,22 @@ final class EfakturaClient
             $this->guard?->before($method, $fullPath);
             $token = $this->tokens?->token();
             $response = $this->answer($method, $fullPath, $query, $json, $headers, $token, $stream);
+            // A streamed body cannot be read twice: whatever is read for the 401 check is kept for the error.
+            $errorBody = null;
 
-            if ($response->status() === 401 && $this->tokens !== null && !self::revoked($response)) {
-                $this->tokens->invalidate();
-                $token = $this->tokens->token();
-                $response = $this->answer($method, $fullPath, $query, $json, $headers, $token, $stream);
+            if ($response->status() === 401 && $this->tokens !== null) {
+                $errorBody = self::read($response, self::ERROR_BODY_BYTES);
+
+                if (!self::revoked($response, $errorBody)) {
+                    // The retry is a new request: it counts against the window and passes the guard again.
+                    $this->remember($response);
+                    $this->tokens->invalidate();
+                    $this->gate();
+                    $this->guard?->before($method, $fullPath);
+                    $token = $this->tokens->token();
+                    $response = $this->answer($method, $fullPath, $query, $json, $headers, $token, $stream);
+                    $errorBody = null;
+                }
             }
 
             $status = $response->status();
@@ -271,7 +282,7 @@ final class EfakturaClient
 
             if ($status < 200 || $status >= 300) {
                 $headers = ['www-authenticate' => (string) $response->header('WWW-Authenticate'), 'x-request-id' => (string) $requestId];
-                $error = $this->errors->failure($status, self::read($response, self::ERROR_BODY_BYTES), $rate, $headers, $this->secrets($token));
+                $error = $this->errors->failure($status, $errorBody ?? self::read($response, self::ERROR_BODY_BYTES), $rate, $headers, $this->secrets($token));
 
                 throw $this->refused($fullPath, $error);
             }
@@ -352,12 +363,9 @@ final class EfakturaClient
 
     private function remember(Response $response): RateLimitHeaders
     {
-        $rate = RateLimitHeaders::parse(
-            $response->header('X-RateLimit-Limit') ?: null,
-            $response->header('X-RateLimit-Remaining') ?: null,
-            $response->header('X-RateLimit-Reset') ?: null,
-            $response->header('Retry-After') ?: null,
-        );
+        // Not `?:`: the header "0" (an exhausted window) is falsy.
+        $header = static fn (string $name): ?string => $response->header($name) === '' ? null : $response->header($name);
+        $rate = RateLimitHeaders::parse($header('X-RateLimit-Limit'), $header('X-RateLimit-Remaining'), $header('X-RateLimit-Reset'), $header('Retry-After'));
 
         if ($rate->known()) {
             $this->lastRate = $rate;
@@ -450,9 +458,9 @@ final class EfakturaClient
         return $bytes;
     }
 
-    private static function revoked(Response $response): bool
+    private static function revoked(Response $response, string $body): bool
     {
-        return str_contains(strtolower($response->header('WWW-Authenticate') . ' ' . self::read($response, 4096)), 'connection_revoked');
+        return str_contains(strtolower($response->header('WWW-Authenticate') . ' ' . $body), 'connection_revoked');
     }
 
     private static function requestIdOf(Response $response): ?string

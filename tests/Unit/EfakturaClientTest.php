@@ -361,3 +361,71 @@ it('builds paths below /v1/agent and keeps absolute ones', function () {
         ->and(EfakturaClient::fullPath('/v1/agent/organizations'))->toBe('/v1/agent/organizations')
         ->and(EfakturaClient::fullPath('invoices?x=1'))->toBe('/v1/agent/invoices');
 });
+
+it('records an exhausted window: X-RateLimit-Remaining 0 makes the next request wait for the reset', function () {
+    $fake = FakeEfaktura::seeded()->freeze('2026-12-08T09:00:00Z');
+    $reset = (string) ($fake->now()->getTimestamp() + 5);
+    $requests = [];
+    $c = efakturaClient($fake, efakturaRecordingHttp($requests, 200, '{"data":[]}', ['X-RateLimit-Limit' => '100', 'X-RateLimit-Remaining' => '0', 'X-RateLimit-Reset' => $reset]));
+
+    $c['client']->get('invoices');
+    $c['client']->get('invoices');
+
+    expect($c['client']->lastRateLimit()?->remaining)->toBe(0)
+        ->and($c['sleeper']->slept)->toBe([5]);
+});
+
+it('runs the window gate and the request guard again before the retry with a renewed token', function () {
+    $fake = FakeEfaktura::seeded()->freeze('2026-12-08T09:00:00Z');
+    $reset = (string) ($fake->now()->getTimestamp() + 4);
+    $http = new Factory();
+    $answers = [
+        Factory::response('{"error":{"code":"UNAUTHORIZED","message":"invalid_token"}}', 401, ['Content-Type' => 'application/json', 'WWW-Authenticate' => 'Bearer error="invalid_token"', 'X-RateLimit-Remaining' => '0', 'X-RateLimit-Reset' => $reset]),
+        Factory::response('{"data":[]}', 200, ['Content-Type' => 'application/json']),
+    ];
+    $http->fake(function () use (&$answers) {
+        return array_shift($answers);
+    });
+    $guard = new class () implements \Elcreator\aFinaEfaktura\Http\RequestGuard {
+        public array $before = [];
+
+        public function before(string $method, string $path): void
+        {
+            $this->before[] = $method . ' ' . $path;
+        }
+
+        public function answered(string $path, int $status): void
+        {
+        }
+
+        public function failed(string $path, \Elcreator\aFinaEfaktura\Exceptions\EfakturaException $error): void
+        {
+        }
+    };
+    $sleeper = efakturaSleeper($fake);
+    $tokens = new StaticTokenProvider('fake-oauth-expired-0001', 'fake-oauth-access-0002');
+    $config = ClientConfig::fromArray(efakturaPackage(), ['auth_mode' => 'oauth'], 'test');
+    $client = new EfakturaClient($config, $http, $tokens, null, new \Elcreator\aFinaEfaktura\Support\Clock(fn () => $fake->now()), $sleeper, $guard);
+
+    $client->get('invoices');
+
+    expect($tokens->invalidations)->toBe(1)
+        ->and($guard->before)->toBe(['GET /v1/agent/invoices', 'GET /v1/agent/invoices'])
+        ->and($sleeper->slept)->toBe([4]);
+});
+
+it('keeps a streamed 401 body for the error, so connection_revoked in the body is not lost', function () {
+    $http = new Factory();
+    $http->fake(fn () => \GuzzleHttp\Promise\Create::promiseFor(new \GuzzleHttp\Psr7\Response(401, ['Content-Type' => 'application/json'],
+        new \GuzzleHttp\Psr7\NoSeekStream(\GuzzleHttp\Psr7\Utils::streamFor('{"error":{"code":"UNAUTHORIZED","message":"connection_revoked"}}')))));
+    $tokens = new StaticTokenProvider('fake-oauth-access-0001');
+    $config = ClientConfig::fromArray(efakturaPackage(), ['auth_mode' => 'oauth'], 'test');
+    $client = new EfakturaClient($config, $http, $tokens);
+
+    $error = efakturaCatch(fn () => $client->download('invoices/x/pdf', 'application/pdf'));
+
+    expect($error)->toBeInstanceOf(\Elcreator\aFinaEfaktura\Exceptions\AuthFailed::class)
+        ->and($error->revoked)->toBeTrue()
+        ->and($error->apiCode)->toBe('UNAUTHORIZED')
+        ->and($tokens->invalidations)->toBe(0);
+});
