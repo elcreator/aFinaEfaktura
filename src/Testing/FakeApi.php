@@ -5,8 +5,8 @@
 namespace Elcreator\aFinaEfaktura\Testing;
 
 /**
- * The endpoints of FakeEfaktura that EF01 and EF02 need (spec §28.1): organisations (list, one), Peppol enrolment
- * with the sandbox test tokens, invoices (create with `dry_run` and `Idempotency-Key`, one, list) and their PDF and
+ * The endpoints of FakeEfaktura that EF01 and EF02 need (spec §28.1): organisations (list, one), the webhook list,
+ * Peppol enrolment with the sandbox test tokens, invoices (create with `dry_run` and `Idempotency-Key`, one, list) and their PDF and
  * XML. Business rules: no drafts (a created invoice is `issued` and numbered from the organisation's series at
  * once), `made_up_details` for invented buyer ids in the sandbox, the per-organisation limits.
  *
@@ -27,6 +27,7 @@ final class FakeApi
         $this->fake
             ->route('GET', '/organizations', $this->organizations(...), false)
             ->route('GET', '/organizations/{id}', $this->organization(...), false)
+            ->route('GET', '/webhooks', $this->webhooks(...))
             ->route('POST', '/peppol/enroll', $this->enroll(...))
             ->route('POST', '/invoices', $this->createInvoice(...), true, 'invoice:create')
             ->route('GET', '/invoices', $this->listInvoices(...), true, 'invoice:read')
@@ -44,7 +45,7 @@ final class FakeApi
 
         foreach ($request->principal['organizations'] as $id) {
             if (isset($this->fake->state()->organizations[$id])) {
-                $rows[] = $this->fake->state()->organizations[$id]['organization'];
+                $rows[] = $this->fields($this->fake->state()->organizations[$id]['organization']);
             }
         }
 
@@ -61,8 +62,31 @@ final class FakeApi
         }
 
         $org = $this->fake->organization($id);
+        $peppol = $this->fake->switchValue('peppol_status_field') && $org['peppol_status'] !== null ? ['peppol_status' => $org['peppol_status']] : [];
 
-        return FakeResponse::json(200, $org['organization'] + ['peppol_status' => $org['peppol_status']]);
+        return FakeResponse::json(200, $this->fields($org['organization']) + $peppol);
+    }
+
+    /** The organisation record with the fields the `organization_fields` switch lets through. */
+    private function fields(array $record): array
+    {
+        $keep = match ($this->fake->switchValue('organization_fields')) {
+            'none' => ['id', 'name'],
+            'basic' => ['id', 'name', 'ico', 'dic'],
+            default => ['id', 'name', 'ico', 'dic', 'ic_dph', 'country', 'plan'],
+        };
+
+        return array_intersect_key($record, array_flip($keep));
+    }
+
+    /** `GET /v1/agent/webhooks`: the organisation's endpoints, without their secrets (list path unverified: U). */
+    private function webhooks(FakeRequest $request): FakeResponse
+    {
+        if (!$this->fake->switchValue('webhooks_list')) {
+            return FakeResponse::error(404, 'NOT_FOUND', 'FakeEfaktura does not serve this path.');
+        }
+
+        return FakeResponse::json(200, ['data' => array_values($this->fake->organization((string) $request->organization)['webhooks'] ?? [])]);
     }
 
     /**

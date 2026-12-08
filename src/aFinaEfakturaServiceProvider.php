@@ -5,16 +5,28 @@
 namespace Elcreator\aFinaEfaktura;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
+use Elcreator\aFinaEfaktura\Connections\EfakturaConnections;
+use Elcreator\aFinaEfaktura\Connections\EfakturaConnectionSource;
+use Elcreator\aFinaEfaktura\Console\DoctorCommand;
+use Elcreator\aFinaEfaktura\Console\OrganizationsCommand;
+use Elcreator\aFinaEfaktura\Http\EfakturaClients;
+use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
+use Elcreator\aFinaEfaktura\Quota\QuotaBudget;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\KernelSupport;
 use Elcreator\aFinaEfaktura\Support\Settings;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Http\Client\Factory;
 
 /**
  * Registers aFinaEfaktura with Evolution CMS. The package works only through the aFina kernel: it boots without
  * Finance, without eMCP and without an order source, and does no network or database work while registering.
- * The connection kind and the consumers come in later steps (EF02 on).
+ * The connection kind is added to the kernel's sources when they are built (only on an aFina that has the APIs it
+ * implements); consumers come in later steps.
  */
 class aFinaEfakturaServiceProvider extends ServiceProvider
 {
@@ -34,7 +46,29 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
 
         // Built lazily: nothing here touches the network or the database while the site boots.
         $this->app->singleton(Settings::class, static fn ($app) => Settings::fromConfig($app));
+        $this->app->singleton(ConnectionFlags::class, static fn () => new ConnectionFlags());
+        $this->app->singleton(QuotaBudget::class, static fn ($app) => new QuotaBudget($app->make(Settings::class), $app->make(ConnectionFlags::class)));
+        $this->app->singleton(OrganizationSnapshots::class, static fn ($app) => new OrganizationSnapshots($app->make(ConnectionRepository::class), $app->make(ConnectionFlags::class)));
+        $this->app->singleton(ReviewQueue::class, static fn () => new ReviewQueue());
+        $this->app->singleton(EfakturaConnections::class, static fn ($app) => new EfakturaConnections($app->make(ConnectionRepository::class)));
+        $this->app->singleton(EfakturaClients::class, static fn ($app) => new EfakturaClients(
+            $app->make(ConnectionRepository::class),
+            $app->make(Factory::class),
+            $app->make(Settings::class),
+            $app->make(QuotaBudget::class),
+            $app->make(OrganizationSnapshots::class),
+            $app->bound('log') ? $app->make('log') : null,
+            null,
+            $app->make(ReviewQueue::class),
+            is_numeric($max = $app['config']->get('cms.settings.aFina.documents.max_bytes')) ? (int) $max : null,
+        ));
 
+        // The efaktura.sk kind in aFina's Connections tab (with Connect), `afina:connection:*` commands and agent tools.
+        $this->whenResolved(ConnectionSources::class, static function (ConnectionSources $sources, Container $app): void {
+            if (KernelSupport::of($app)->supported()) {
+                $sources->add(new EfakturaConnectionSource(static fn () => $app->make(EfakturaClients::class), static fn (): string => self::siteName()));
+            }
+        });
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
     }
 
@@ -42,6 +76,17 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
+        $this->commands([OrganizationsCommand::class, DoctorCommand::class]);
+    }
+
+    /** The shop's name for the OAuth client name; empty when the CMS cannot tell. */
+    public static function siteName(): string
+    {
+        try {
+            return function_exists('evo') ? trim((string) evo()->getConfig('site_name', '')) : '';
+        } catch (\Throwable) {
+            return '';
+        }
     }
 
     /** Runs $callback on the kernel singleton now if it exists, else as soon as it is first built. */

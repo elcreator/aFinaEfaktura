@@ -9,9 +9,11 @@ use Elcreator\aFina\Security\SecretMask;
 use Elcreator\aFinaEfaktura\Exceptions\AccountBlocked;
 use Elcreator\aFinaEfaktura\Exceptions\AuthFailed;
 use Elcreator\aFinaEfaktura\Exceptions\Conflict;
+use Elcreator\aFinaEfaktura\Exceptions\ConnectionInactive;
 use Elcreator\aFinaEfaktura\Exceptions\CreditExhausted;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
+use Elcreator\aFinaEfaktura\Exceptions\NotConnected;
 use Elcreator\aFinaEfaktura\Exceptions\QuotaExhausted;
 use Elcreator\aFinaEfaktura\Exceptions\RateLimited;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
@@ -21,8 +23,8 @@ use Elcreator\aFinaEfaktura\Exceptions\Transient;
  *
  * - RateLimited: a deferred wait until the window resets (no attempt spent);
  * - QuotaExhausted: a deferred wait until the 1st of the next month, 00:05 in Bratislava;
- * - AuthFailed, AccountBlocked, CreditExhausted: an inactive wait (no attempt spent; the consumer pauses until the
- *   connection or the account is fixed);
+ * - AuthFailed, AccountBlocked, CreditExhausted, ConnectionInactive, NotConnected: an inactive wait (no attempt
+ *   spent; the consumer pauses until the connection or the account is fixed);
  * - Transient: a plain retry. Only when it looks like an outage and the probe (a cheap `GET /v1/agent/organizations`)
  *   fails too is the service treated as unavailable: an inactive wait, what the kernel makes of a
  *   ServiceUnavailableException. One bad answer never pauses the consumer;
@@ -50,7 +52,8 @@ final class OutcomeMapper
         return match (true) {
             $error instanceof RateLimited => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, max(1, $error->retryAfterSeconds)),
             $error instanceof QuotaExhausted => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, max(1, $error->retryAfterSeconds)),
-            $error instanceof AuthFailed, $error instanceof AccountBlocked, $error instanceof CreditExhausted => DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, $reason),
+            $error instanceof AuthFailed, $error instanceof AccountBlocked, $error instanceof CreditExhausted,
+            $error instanceof ConnectionInactive, $error instanceof NotConnected =>DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, $reason),
             $error instanceof Transient => $error->suggestsOutage() && $probe !== null && !self::answers($probe)
                 ? DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, self::SERVICE_UNAVAILABLE . ': efaktura.sk does not answer even a cheap read. ' . $reason)
                 : DeliveryOutcome::retry($reason),

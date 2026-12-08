@@ -8,10 +8,12 @@ use Elcreator\aFinaEfaktura\Exceptions\AuthFailed;
 use Elcreator\aFinaEfaktura\Exceptions\ClientError;
 use Elcreator\aFinaEfaktura\Exceptions\ConfigurationError;
 use Elcreator\aFinaEfaktura\Exceptions\Conflict;
+use Elcreator\aFinaEfaktura\Exceptions\ConnectionInactive;
 use Elcreator\aFinaEfaktura\Exceptions\CreditExhausted;
 use Elcreator\aFinaEfaktura\Exceptions\DownloadTooLarge;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
+use Elcreator\aFinaEfaktura\Exceptions\NotConnected;
 use Elcreator\aFinaEfaktura\Exceptions\NotFound;
 use Elcreator\aFinaEfaktura\Exceptions\PaginationLimit;
 use Elcreator\aFinaEfaktura\Exceptions\PolicyRefused;
@@ -194,7 +196,8 @@ it('has an English message for every error code the client raises, and only Engl
         'PAGINATION_LIMIT', 'DOWNLOAD_TOO_LARGE', 'SCOPE_MISSING', 'FORBIDDEN', 'PEPPOL_INACTIVE', 'PEPPOL_NETWORK_MISMATCH', 'POLICY_REFUSED',
         'HTTP_413', ...ErrorMap::PLAN_CODES,
         ConfigurationError::CREDENTIALS, ConfigurationError::ORGANIZATION, ConfigurationError::KEY_ENVIRONMENT_MISMATCH,
-        ConfigurationError::BASE_URL, ConfigurationError::APP_NAME, ConfigurationError::AUTH_MODE, ConfigurationError::ENVIRONMENT];
+        ConfigurationError::BASE_URL, ConfigurationError::APP_NAME, ConfigurationError::AUTH_MODE, ConfigurationError::ENVIRONMENT,
+        ConfigurationError::REFRESH_IN_TRANSACTION, ConnectionInactive::CODE, NotConnected::CODE];
     $missing = array_values(array_filter($codes, static fn (string $c) => !Lang::has('error_' . strtolower($c))));
 
     expect($missing)->toBe([])
