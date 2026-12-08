@@ -12,6 +12,7 @@ use Elcreator\aFinaEfaktura\Exceptions\ClientError;
 use Elcreator\aFinaEfaktura\Exceptions\NotFound;
 use Elcreator\aFinaEfaktura\Http\EfakturaClient;
 use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The organisation snapshot of a connection (spec §5.4): what `GET /v1/agent/organizations` (a list in `data`,
@@ -29,6 +30,9 @@ use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
 final class OrganizationSnapshots
 {
     public const SETTING = 'organization';
+
+    /** The lock rows of a bind (environment, organisation). */
+    public const LOCKS = 'efaktura_organization_locks';
 
     /** Snapshot key => names the answer may use for it. */
     public const FIELDS = [
@@ -177,11 +181,43 @@ final class OrganizationSnapshots
      * field bound after connect). One write under the row lock, and none when nothing changed. An organisation
      * stored already is never replaced here.
      *
+     * The organisation's lock row is held first, and the other connections are looked at again under it: of two
+     * checks at once, the second finds the first's organisation and stores nothing.
+     *
      * @param array<string, mixed> $snapshot
+     *
+     * @throws OrganizationTaken when another connection of the environment has the organisation
      */
     public function store(Connection $connection, array $snapshot, ?string $bind = null): Connection
     {
-        $stored = $this->connections->withLock($connection->id(), function (Connection $current) use ($snapshot, $bind): Connection {
+        $organization = EfakturaConnections::organizationId($this->connections->get($connection->id())) ?? $bind;
+        $write = fn (): Connection => $this->write($connection, $snapshot, $bind);
+
+        $stored = $organization === null ? $write() : DB::connection()->transaction(function () use ($connection, $organization, $write): Connection {
+            // Locking reads only before the look at the others: under REPEATABLE READ a plain read would fix the snapshot.
+            $key = ['environment' => $connection->environment(), 'organization_id' => $organization];
+            DB::table(self::LOCKS)->insertOrIgnore($key);
+            DB::table(self::LOCKS)->where($key)->lockForUpdate()->first();
+
+            return $write();
+        });
+
+        $this->flags->set($connection->id(), ConnectionFlags::ORGANIZATION_SYNCED);
+
+        return $stored;
+    }
+
+    /** @param array<string, mixed> $snapshot */
+    private function write(Connection $connection, array $snapshot, ?string $bind): Connection
+    {
+        return $this->connections->withLock($connection->id(), function (Connection $current) use ($snapshot, $bind): Connection {
+            $organization = EfakturaConnections::organizationId($current) ?? $bind;
+            $others = $organization === null ? [] : (new EfakturaConnections($this->connections))->sharing($current, $organization);
+
+            if ($others !== []) {
+                throw new OrganizationTaken($organization, $others[0]->id());
+            }
+
             $config = $current->config();
 
             if (($config[self::SETTING] ?? null) !== $snapshot) {
@@ -207,10 +243,6 @@ final class OrganizationSnapshots
                 $current->configKey(),
             ));
         });
-
-        $this->flags->set($connection->id(), ConnectionFlags::ORGANIZATION_SYNCED);
-
-        return $stored;
     }
 
     public function syncedAt(Connection $connection): ?\DateTimeImmutable

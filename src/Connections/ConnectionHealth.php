@@ -7,6 +7,7 @@ namespace Elcreator\aFinaEfaktura\Connections;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionCheck;
 use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
+use Elcreator\aFinaEfaktura\Account\OrganizationTaken;
 use Elcreator\aFinaEfaktura\Auth\KernelTokenProvider;
 use Elcreator\aFinaEfaktura\Auth\OAuthProfiles;
 use Elcreator\aFinaEfaktura\Exceptions\AuthFailed;
@@ -155,7 +156,7 @@ final class ConnectionHealth
         $others = $this->connections->sharing($connection, $organization);
 
         if ($others !== []) {
-            return ConnectionCheck::failed(self::ORGANIZATION_TAKEN . ': ' . Lang::get('check_organization_taken', ['id' => $others[0]->id()]), $checks + ['error' => self::ORGANIZATION_TAKEN]);
+            return $this->taken($others[0]->id(), $checks);
         }
 
         // Step 4: the snapshot, read for that organisation; a detail read that fails keeps what the list said.
@@ -175,13 +176,22 @@ final class ConnectionHealth
         if ($dic !== null && $seller !== '' && $dic !== $seller) {
             // Never bound to a company whose DIČ is not the seller's: a Connect with the right company still works.
             if ($bind === null) {
-                $this->clients->snapshots()->store($connection, $snapshot);
+                try {
+                    $this->clients->snapshots()->store($connection, $snapshot);
+                } catch (OrganizationTaken $e) {
+                    return $this->taken($e->connectionId, $checks);
+                }
             }
 
             return ConnectionCheck::failed(self::SELLER_MISMATCH . ': ' . Lang::get('check_seller_mismatch', ['dic' => $dic, 'seller' => $seller]), $checks + ['error' => self::SELLER_MISMATCH]);
         }
 
-        $current = $this->clients->snapshots()->store($connection, $snapshot, $bind);
+        try {
+            $current = $this->clients->snapshots()->store($connection, $snapshot, $bind);
+        } catch (OrganizationTaken $e) {
+            // Another connection's check bound it since the look above.
+            return $this->taken($e->connectionId, $checks);
+        }
 
         $codes = [];
 
@@ -259,6 +269,12 @@ final class ConnectionHealth
         }
 
         return is_array($rows) && array_is_list($rows) ? $rows !== [] : null;
+    }
+
+    /** @param array<string, scalar|null> $checks */
+    private function taken(string $other, array $checks): ConnectionCheck
+    {
+        return ConnectionCheck::failed(self::ORGANIZATION_TAKEN . ': ' . Lang::get('check_organization_taken', ['id' => $other]), $checks + ['error' => self::ORGANIZATION_TAKEN]);
     }
 
     /** @param array<string, scalar|null> $checks */

@@ -38,10 +38,11 @@ function efakturaReview(array $override = []): array
     ];
 }
 
-it('ships the §22 migration and the connection flags one, and the first creates the four §22 tables', function () {
+it('ships the §22 migration, the connection flags and the organisation locks ones, and the first creates the four §22 tables', function () {
     expect(array_map('basename', efakturaMigrations()))->toBe([
         '2026_12_08_200001_create_efaktura_tables.php',
         '2026_12_08_200002_create_efaktura_connection_flags.php',
+        '2026_12_08_200003_create_efaktura_organization_locks.php',
     ]);
 
     ($this->migration)()->up();
@@ -146,5 +147,22 @@ it('creates the connection flags table with one row per connection and flag, har
     $flags->down();
 
     expect(Schema::hasTable('efaktura_connection_flags'))->toBeFalse()
+        ->and(Schema::hasTable('afina_connections'))->toBeTrue();
+});
+
+it('creates the organisation locks table with one row per environment and organisation, harmless twice and reversible', function () {
+    $locks = require efakturaPath('database/migrations/2026_12_08_200003_create_efaktura_organization_locks.php');
+    $locks->up();
+    $locks->up();
+    $row = ['environment' => 'live', 'organization_id' => 'org_live_demo'];
+    DB::table('efaktura_organization_locks')->insert($row);
+    DB::table('efaktura_organization_locks')->insert(['environment' => 'test'] + $row);
+
+    expect(Schema::getColumnListing('efaktura_organization_locks'))->toEqualCanonicalizing(['id', 'environment', 'organization_id'])
+        ->and(fn () => DB::table('efaktura_organization_locks')->insert($row))->toThrow(QueryException::class);
+
+    $locks->down();
+
+    expect(Schema::hasTable('efaktura_organization_locks'))->toBeFalse()
         ->and(Schema::hasTable('afina_connections'))->toBeTrue();
 });

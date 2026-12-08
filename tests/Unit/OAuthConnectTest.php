@@ -11,12 +11,15 @@ use Elcreator\aFina\Connections\ConnectionConfigSync;
 use Elcreator\aFina\Connections\OAuth\OAuthConnect;
 use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
 use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
+use Elcreator\aFinaEfaktura\Account\OrganizationTaken;
 use Elcreator\aFinaEfaktura\Auth\KernelTokenProvider;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnections;
 use Elcreator\aFinaEfaktura\Exceptions\AuthFailed;
 use Elcreator\aFinaEfaktura\Exceptions\ConfigurationError;
 use Elcreator\aFinaEfaktura\Exceptions\ConnectionInactive;
 use Elcreator\aFinaEfaktura\Exceptions\PolicyRefused;
+use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
+use Elcreator\aFinaEfaktura\Support\Lang;
 use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
 use Elcreator\aFinaEfaktura\Testing\FakeOAuth;
 
@@ -323,4 +326,50 @@ it('keeps the snapshot when the owner saves the form, and on a denied Connect st
 
     expect($denied->outcome)->not->toBe(OAuthConnect::CONNECTED)
         ->and(efakturaFresh($this->s, $connection)->status())->toBe('active');
+});
+
+it('binds an organisation to one connection only when two Connects check it at once', function () {
+    $first = efakturaOAuthConnection($this->s);
+    $second = efakturaOAuthConnection($this->s, ['label' => 'Second shop'], 'second-shop');
+    $raced = false;
+    // The first connection's check binds the organisation while the second's is past its look at the others.
+    $this->s['http']->globalRequestMiddleware(function ($request) use ($first, &$raced) {
+        if (!$raced && str_ends_with($request->getUri()->getPath(), '/v1/agent/organizations/' . FakeEfaktura::ORG_LIVE)) {
+            $raced = true;
+            $this->s['snapshots']->store(efakturaFresh($this->s, $first), ['id' => FakeEfaktura::ORG_LIVE], FakeEfaktura::ORG_LIVE);
+        }
+
+        return $request;
+    });
+
+    efakturaConnect($this->s, $this->fake, $second, [FakeEfaktura::ORG_LIVE]);
+    $stored = efakturaFresh($this->s, $second);
+
+    expect($raced)->toBeTrue()
+        ->and(EfakturaConnections::organizationId(efakturaFresh($this->s, $first)))->toBe(FakeEfaktura::ORG_LIVE)
+        ->and(EfakturaConnections::organizationId($stored))->toBeNull()
+        ->and(OrganizationSnapshots::stored($stored))->toBeNull()
+        // Still without an organisation, so the kernel keeps it pending_auth and puts "Missing: ..." first.
+        ->and($stored->status())->toBe('pending_auth')
+        ->and($this->s['repo']->lastCheck($second->id())['message'])->toContain('organization_taken: ' . Lang::get('check_organization_taken', ['id' => $first->id()]));
+});
+
+it('refuses a second bind of a bound organisation in the same environment, and leaves the loser as it was', function () {
+    $first = efakturaOAuthConnection($this->s);
+    $second = efakturaOAuthConnection($this->s, ['label' => 'Second shop'], 'second-shop');
+    $snapshot = ['id' => FakeEfaktura::ORG_LIVE];
+
+    $this->s['snapshots']->store($first, $snapshot, FakeEfaktura::ORG_LIVE);
+    $e = efakturaCatch(fn () => $this->s['snapshots']->store($second, $snapshot, FakeEfaktura::ORG_LIVE));
+    $loser = efakturaFresh($this->s, $second);
+
+    expect($e)->toBeInstanceOf(OrganizationTaken::class)
+        ->and($e->connectionId)->toBe($first->id())
+        ->and(EfakturaConnections::organizationId($loser))->toBeNull()
+        ->and($loser->configRevision())->toBe($second->configRevision())
+        ->and($this->s['flags']->at($second->id(), ConnectionFlags::ORGANIZATION_SYNCED))->toBeNull();
+
+    // The winner stores again without trouble.
+    expect(EfakturaConnections::organizationId($this->s['snapshots']->store(efakturaFresh($this->s, $first), $snapshot + ['name' => 'Live'], FakeEfaktura::ORG_LIVE)))
+        ->toBe(FakeEfaktura::ORG_LIVE);
 });
