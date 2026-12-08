@@ -593,6 +593,49 @@ it('issues when two captures of one Finance payment cover the order together', f
         ->and(($this->invoices)())->toHaveCount(1);
 });
 
+it('counts an external capture that is also a Finance record once, never on top of it', function (string $paymentId) {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(6150, '0192a4f0-7c1e-7d3a-9b1e-00000000e001')];
+
+    $outcome = ($this->deliver)(['source' => 'shop', 'amount' => 6150, 'providerRef' => $paymentId]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and(($this->invoices)())->toBe([]);
+})->with([
+    'matched by the Finance uuid it names' => '0192a4f0-7c1e-7d3a-9b1e-00000000e001',
+    'unmatched, same provider' => 'ch_external_1',
+]);
+
+it('counts per provider the larger of Finance and an unmatched capture, never both', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(6150, '0192a4f0-7c1e-7d3a-9b1e-00000000e002')];
+
+    $outcome = ($this->deliver)(['source' => 'shop', 'amount' => 8000, 'providerRef' => 'ch_external_2']);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('adds an external capture of a provider Finance holds nothing from to the Finance records', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(6150, '0192a4f0-7c1e-7d3a-9b1e-00000000e003')];
+
+    $outcome = ($this->deliver)(['source' => 'shop', 'amount' => 6150, 'provider' => 'bank_transfer', 'providerRef' => 'bt_external_3']);
+
+    expect($outcome->code)->toBe('AWAITING_SENT')
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('counts an external capture in full when Finance holds no record of the order', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [];
+
+    $outcome = ($this->deliver)(['source' => 'shop', 'amount' => 12300, 'providerRef' => 'ch_external_4']);
+
+    expect($outcome->code)->toBe('AWAITING_SENT')
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
 it('ignores a Finance record of another order', function () {
     ($this->order)();
     $this->s['financeHolder']['finance'] = [efakturaFinancePayment(12300, '0192a4f0-7c1e-7d3a-9b1e-00000000c003', orderId: '1002')];

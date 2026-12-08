@@ -562,7 +562,12 @@ final class InvoiceExporter
             [self::orderSubject($order)]);
     }
 
-    /** The captured sum of the order less refunds, by other providers than efaktura.sk, in its currency; null: not known. */
+    /**
+     * The captured sum of the order less refunds, by other providers than efaktura.sk, in its currency; null: not known.
+     * Never more than can be proven: a capture that is one of the Finance records counts once, as that record; one that
+     * matches none may still be among the records of its provider, so that provider counts the larger of the two, never
+     * their sum; a capture of a provider Finance has no record of counts in full.
+     */
     private function covered(OrderSnapshot $order, Capture $capture): ?int
     {
         $all = ($this->financePayments)($order);
@@ -574,14 +579,31 @@ final class InvoiceExporter
         // A Finance record names exactly one order (aFina 0.1.7): only this order's records count, each in full.
         $records = array_values(array_filter($all, static fn (PaymentRecord $p) => $p->provider !== 'efaktura' && $p->currency === $order->currency
             && $p->commerceSource === $order->source && $p->orderLocalId === $order->localId));
-        $sum = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $records));
-        $listed = $capture->financePaymentId !== null && in_array($capture->financePaymentId, array_map(static fn (PaymentRecord $p) => $p->id, $records), true);
+        $net = static fn (PaymentRecord $p): int => max(0, $p->capturedMinor - $p->refundedMinor);
+        $sum = array_sum(array_map($net, $records));
 
-        if (!$listed && $capture->money->currency === $order->currency) {
-            $sum += $capture->money->amount_minor;
+        if ($capture->money->currency !== $order->currency) {
+            return $sum;
         }
 
-        return $sum;
+        // Finance records carry no provider reference: the Finance uuid the event names is the only exact match.
+        $keys = array_values(array_filter([$capture->financePaymentId, $capture->paymentId], static fn (?string $k) => $k !== null && $k !== ''));
+
+        foreach ($records as $p) {
+            if (in_array($p->id, $keys, true)) {
+                return $sum;
+            }
+        }
+
+        $sameProvider = array_values(array_filter($records, static fn (PaymentRecord $p) => $p->provider === $capture->provider));
+
+        if ($sameProvider === []) {
+            return $sum + $capture->money->amount_minor;
+        }
+
+        $provider = array_sum(array_map($net, $sameProvider));
+
+        return $sum - $provider + max($provider, $capture->money->amount_minor);
     }
 
     /** @return array{source: string, entity_type: string, entity_id: string} */
