@@ -7,8 +7,9 @@ namespace Elcreator\aFinaEfaktura\Testing;
 /**
  * The endpoints of FakeEfaktura that EF01 and EF02 need (spec §28.1): organisations (list, one), the webhook list,
  * Peppol enrolment with the sandbox test tokens, invoices (create with `dry_run` and `Idempotency-Key`, one, list) and their PDF and
- * XML. Business rules: no drafts (a created invoice is `issued` and numbered from the organisation's series at
- * once), `made_up_details` for invented buyer ids in the sandbox, the per-organisation limits.
+ * XML, the Peppol send with its status and preflight, and payments (EF05). Business rules: no drafts (a created
+ * invoice is `issued` and numbered from the organisation's series at once), `made_up_details` for invented buyer ids
+ * in the sandbox, the per-organisation limits, the send-day rule and Peppol credits.
  *
  * Shapes follow Appendix A; field names the documentation does not publish (organisation fields, invoice totals)
  * are the fake's assumption, listed in docs/efaktura-api-notes.md. Later cards add Peppol send and status, the
@@ -34,7 +35,11 @@ final class FakeApi
             ->route('GET', '/invoices', $this->listInvoices(...), true, 'invoice:read')
             ->route('GET', '/invoices/{id}', fn (FakeRequest $r) => $this->wrapped(200, $this->present($this->find($r))), true, 'invoice:read')
             ->route('GET', '/invoices/{id}/pdf', $this->pdf(...), true, 'invoice:download')
-            ->route('GET', '/invoices/{id}/xml', $this->xml(...), true, 'invoice:download');
+            ->route('GET', '/invoices/{id}/xml', $this->xml(...), true, 'invoice:download')
+            ->route('POST', '/invoices/{id}/preflight', $this->preflight(...), true, 'invoice:send')
+            ->route('POST', '/invoices/{id}/payments', $this->payment(...), true, 'invoice:update')
+            ->route('POST', '/peppol/send/{id}', $this->send(...), true, 'invoice:send')
+            ->route('GET', '/peppol/status/{id}', $this->status(...), true, 'invoice:read');
     }
 
     // ---- Organisations and Peppol ---------------------------------------------------------------------------
@@ -153,7 +158,25 @@ final class FakeApi
             return FakeResponse::json(200, ['data' => ['peppol_id' => $id, 'found' => false, 'lookup_unavailable' => true]]);
         }
 
-        $test = $request->environment() === 'test';
+        [$found, $heldBy] = $this->participant($id, $request->environment() === 'test');
+
+        return FakeResponse::json(200, ['data' => array_filter([
+            'peppol_id' => $id,
+            'found' => $found,
+            'sml_state' => $found ? 'registered' : 'not_registered',
+            'pd_state' => $found ? 'listed' : null,
+            'held_by' => $heldBy,
+        ], static fn ($v) => $v !== null)]);
+    }
+
+    /**
+     * Whether a participant is registered (the organisations' own and the registered list) and who holds its
+     * reception. In the sandbox `0245:` stands for `9915:` (A.66).
+     *
+     * @return array{0: bool, 1: ?array<string, ?string>}
+     */
+    private function participant(string $id, bool $test): array
+    {
         $normalize = static fn (string $p): string => $test && str_starts_with($p, '0245:') ? '9915:' . substr($p, 5) : $p;
         $lookup = $normalize($id);
         $heldBy = null;
@@ -169,13 +192,7 @@ final class FakeApi
             }
         }
 
-        return FakeResponse::json(200, ['data' => array_filter([
-            'peppol_id' => $id,
-            'found' => $found,
-            'sml_state' => $found ? 'registered' : 'not_registered',
-            'pd_state' => $found ? 'listed' : null,
-            'held_by' => $heldBy,
-        ], static fn ($v) => $v !== null)]);
+        return [$found, $heldBy];
     }
 
     // ---- Invoices -------------------------------------------------------------------------------------------
@@ -450,6 +467,7 @@ final class FakeApi
             'items' => array_values(is_array($input['items'] ?? null) ? $input['items'] : []),
             'peppol_status' => 'not_sent',
             'created_at' => $this->fake->now()->format('Y-m-d\TH:i:s\Z'),
+            'payments' => [],
         ];
     }
 
@@ -599,6 +617,171 @@ final class FakeApi
         ]);
     }
 
+    // ---- Peppol send and payments (EF05) ---------------------------------------------------------------------
+
+    /**
+     * `POST invoices/{id}/preflight` (A.14): `send_ready` and the `repair` codes the fake was told to answer
+     * (preflightRepair()). The answer's shape is not published; the fields are the spec's names.
+     */
+    private function preflight(FakeRequest $request): FakeResponse
+    {
+        $invoice = $this->find($request);
+        $repair = array_values(array_map('strval', (array) ($invoice['preflight_repair'] ?? [])));
+
+        return $this->wrapped(200, ['send_ready' => $repair === [], 'repair' => $repair]);
+    }
+
+    /**
+     * `POST peppol/send/{id}` (A.13): 202 `QUEUED`. Refusals in the order the fake assumes: an invoice already sent
+     * (409 `ALREADY_SENT`), an inactive Peppol account and the other Peppol network (the messages of the
+     * owner-supplied docs, status by switch), the send-day rule (A.26), credits (402 flat, A.27) and, by
+     * `receiver_not_registered_on`, a recipient outside Peppol.
+     */
+    private function send(FakeRequest $request): FakeResponse
+    {
+        $invoice = $this->find($request);
+        $org = (string) $request->organization;
+        $record = $this->fake->organization($org);
+        $peppol = is_array($record['peppol_status'] ?? null) ? $record['peppol_status'] : ['status' => (string) ($record['peppol_status'] ?? '')];
+
+        if ($invoice['peppol_status'] !== 'not_sent') {
+            return FakeResponse::error(409, 'ALREADY_SENT', 'Faktúra už bola odoslaná cez Peppol.');
+        }
+
+        if (!in_array($peppol['status'] ?? null, ['enrolled', 'send_only'], true)) {
+            return FakeResponse::error((int) $this->fake->switchValue('peppol_inactive_status'), 'PEPPOL_NOT_ACTIVE', 'Peppol účet nie je aktívny.');
+        }
+
+        if (isset($peppol['network']) && $peppol['network'] !== $request->environment()) {
+            return FakeResponse::error((int) $this->fake->switchValue('peppol_network_status'), 'PEPPOL_NETWORK',
+                'Organizácia je registrovaná v inej Peppol sieti, ako zodpovedá API kľúču.');
+        }
+
+        if (($refusal = $this->fake->sendDayRefusal($invoice, $request->environment())) !== null) {
+            return $refusal;
+        }
+
+        $credits = $record['credits'] ?? null;
+
+        if ($credits !== null && (int) $credits <= 0) {
+            return FakeResponse::flat(402, 'INSUFFICIENT_CREDIT', 'Nedostatok kreditov na odoslanie cez Peppol.');
+        }
+
+        $registered = $this->receiverRegistered($invoice, $request->environment() === 'test');
+
+        if (!$registered && $this->fake->switchValue('receiver_not_registered_on') === 'send') {
+            return FakeResponse::error(422, 'RECEIVER_NOT_REGISTERED', 'Príjemca nie je registrovaný v sieti Peppol.');
+        }
+
+        if ($credits !== null) {
+            $this->fake->state()->organizations[$org]['credits'] = (int) $credits - 1;
+        }
+
+        $stored = &$this->fake->state()->organizations[$org]['invoices'][$invoice['id']];
+        $stored['peppol_status'] = 'QUEUED';
+        $stored['peppol_sent_at'] = $this->fake->now()->getTimestamp();
+
+        if (!$registered) {
+            $stored['peppol_error'] ??= 'RECEIVER_NOT_REGISTERED: Príjemca nie je registrovaný v sieti Peppol.';
+        }
+
+        return $this->wrapped(202, ['id' => $invoice['id'], 'status' => 'QUEUED']);
+    }
+
+    /**
+     * `GET peppol/status/{id}` (A.15): `not_sent`, `QUEUED`, then `SENT` (or `ERROR` with `error_message`)
+     * `peppol_settle_seconds` after the send. DELIVERED is never answered (A.15).
+     */
+    private function status(FakeRequest $request): FakeResponse
+    {
+        $invoice = $this->find($request);
+
+        return $this->wrapped(200, array_filter([
+            'id' => $invoice['id'],
+            'status' => $invoice['peppol_status'],
+            'error_message' => $invoice['peppol_status'] === 'ERROR' ? (string) ($invoice['peppol_error'] ?? '') : null,
+            'updated_at' => isset($invoice['peppol_sent_at']) ? gmdate('Y-m-d\TH:i:s\Z', (int) $invoice['peppol_sent_at']) : null,
+        ], static fn ($v) => $v !== null));
+    }
+
+    /**
+     * `POST invoices/{id}/payments` (A.36; fields unpublished): `amount` (decimal) and the date field named by
+     * `payment_date_field`. A fully paid invoice answers 422 `ALREADY_PAID` (code assumed). With
+     * `payment_idempotency` on, an `Idempotency-Key` answers the stored answer again.
+     */
+    private function payment(FakeRequest $request): FakeResponse
+    {
+        $invoice = $this->find($request);
+        $org = (string) $request->organization;
+        $input = $request->input();
+        $field = (string) $this->fake->switchValue('payment_date_field');
+        $key = $this->fake->switchValue('payment_idempotency') ? ($request->headers['idempotency-key'] ?? null) : null;
+        $hash = hash('sha256', (string) json_encode(self::canonical($input)));
+
+        if ($key !== null && ($replay = $this->replay($org, 'payment:' . $key, $hash)) !== null) {
+            return $replay;
+        }
+
+        $amount = is_numeric($input['amount'] ?? null) ? (int) round((float) $input['amount'] * 100) : 0;
+        $date = is_string($input[$field] ?? null) && preg_match('~^\d{4}-\d{2}-\d{2}$~', $input[$field]) === 1 ? $input[$field] : null;
+
+        if ($amount <= 0 || $date === null) {
+            return FakeResponse::error(422, 'VALIDATION_ERROR', 'Neplatná platba.', array_values(array_filter([
+                $amount <= 0 ? ['field' => 'amount', 'message' => 'Suma musí byť kladná.'] : null,
+                $date === null ? ['field' => $field, 'message' => 'Dátum je povinný.'] : null,
+            ])));
+        }
+
+        $total = (int) round($invoice['total'] * 100);
+        $paid = array_sum(array_column($invoice['payments'] ?? [], 'amount_minor'));
+
+        if ($paid >= $total) {
+            return FakeResponse::error(422, 'ALREADY_PAID', 'Faktúra je už uhradená.');
+        }
+
+        $payment = ['id' => sprintf('9a7b0c1d-0000-4000-a000-%012d', $this->fake->nextSequence()), 'amount' => round($amount / 100, 2),
+            $field => $date, 'created_at' => $this->fake->now()->format('Y-m-d\TH:i:s\Z'), 'amount_minor' => $amount];
+        $stored = &$this->fake->state()->organizations[$org]['invoices'][$invoice['id']];
+        $stored['payments'][] = $payment;
+        $stored['status'] = $paid + $amount >= $total ? 'paid' : 'partially_paid';
+        $response = $this->wrapped(201, array_diff_key($payment, ['amount_minor' => true]));
+
+        if ($key !== null) {
+            $this->fake->state()->idempotency[$org]['payment:' . $key] = ['hash' => $hash, 'status' => $response->status, 'body' => $response->body, 'at' => $this->fake->now()->getTimestamp()];
+        }
+
+        return $response;
+    }
+
+    /** The buyer's `0245:<DIČ>` participant is registered (A.66: `9915:` in the sandbox). */
+    private function receiverRegistered(array $invoice, bool $test): bool
+    {
+        $dic = (string) ($invoice['customer']['dic'] ?? '');
+
+        return $dic !== '' && $this->participant('0245:' . $dic, $test)[0];
+    }
+
+    /**
+     * Moves a queued send on to `SENT` or `ERROR` once `peppol_settle_seconds` passed, and returns the record.
+     *
+     * @internal also used by FakeEfaktura::settleSends()
+     */
+    public function settle(string $org, string $id): ?array
+    {
+        if (!isset($this->fake->state()->organizations[$org]['invoices'][$id])) {
+            return null;
+        }
+
+        $stored = &$this->fake->state()->organizations[$org]['invoices'][$id];
+
+        if ($stored['peppol_status'] === 'QUEUED'
+            && (int) ($stored['peppol_sent_at'] ?? 0) + (int) $this->fake->switchValue('peppol_settle_seconds') <= $this->fake->now()->getTimestamp()) {
+            $stored['peppol_status'] = isset($stored['peppol_error']) ? 'ERROR' : 'SENT';
+        }
+
+        return $stored;
+    }
+
     // ---- Helpers --------------------------------------------------------------------------------------------
 
     /** A minimal valid invoice body with invented, sandbox-flagged buyer details. */
@@ -617,14 +800,28 @@ final class FakeApi
 
     private function find(FakeRequest $request): array
     {
-        return $this->fake->invoice($request->params['id'], (string) $request->organization)
-            ?? throw new FakeRejection(FakeResponse::error(404, 'NOT_FOUND', 'Faktúra neexistuje.'));
+        $org = (string) $request->organization;
+
+        if ($this->fake->invoice($request->params['id'], $org) === null) {
+            throw new FakeRejection(FakeResponse::error(404, 'NOT_FOUND', 'Faktúra neexistuje.'));
+        }
+
+        return $this->settle($org, $request->params['id']) ?? throw new FakeRejection(FakeResponse::error(404, 'NOT_FOUND', 'Faktúra neexistuje.'));
     }
 
     /** The record as the API shows it (without the fake's own fields). */
     private function present(array $invoice): array
     {
-        unset($invoice['organization_id']);
+        if (isset($invoice['id'], $invoice['organization_id'])) {
+            $invoice = $this->settle((string) $invoice['organization_id'], (string) $invoice['id']) ?? $invoice;
+        }
+
+        unset($invoice['organization_id'], $invoice['peppol_sent_at'], $invoice['peppol_error'], $invoice['preflight_repair']);
+        $invoice['payments'] = array_map(static fn (array $p) => array_diff_key($p, ['amount_minor' => true]), $invoice['payments'] ?? []);
+
+        if (!$this->fake->switchValue('invoice_payments_listed')) {
+            unset($invoice['payments']);
+        }
 
         return $invoice;
     }

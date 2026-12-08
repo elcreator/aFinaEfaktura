@@ -128,6 +128,18 @@ final class FakeHttpServer
                     $fake->markSent((string) ($input['invoice'] ?? ''), (string) ($input['organization'] ?? FakeEfaktura::ORG));
 
                     return FakeResponse::json(200, ['ok' => true]);
+                case $method === 'POST' && $action === 'credits':
+                    $fake->credits((string) ($input['organization'] ?? FakeEfaktura::ORG), isset($input['credits']) ? (int) $input['credits'] : null);
+
+                    return FakeResponse::json(200, ['ok' => true]);
+                case $method === 'POST' && $action === 'preflight':
+                    $fake->preflightRepair((string) ($input['invoice'] ?? ''), array_map('strval', (array) ($input['repair'] ?? [])), (string) ($input['organization'] ?? FakeEfaktura::ORG));
+
+                    return FakeResponse::json(200, ['ok' => true]);
+                case $method === 'POST' && $action === 'peppol-error':
+                    $fake->peppolError((string) ($input['invoice'] ?? ''), (string) ($input['message'] ?? 'ERROR'), (string) ($input['organization'] ?? FakeEfaktura::ORG));
+
+                    return FakeResponse::json(200, ['ok' => true]);
                 case $method === 'POST' && $action === 'participants':
                     // {"register": ["9915:2099000002"], "unregister": [...], "unavailable": true}
                     $fake->registerParticipant(...array_map('strval', (array) ($input['register'] ?? [])));
