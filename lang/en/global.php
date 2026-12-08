@@ -241,7 +241,7 @@ return [
     'error_awaiting_full_payment' => 'The invoice waits until the order is paid in full.',
     'error_awaiting_sent' => 'The payment waits until efaktura.sk confirms the Peppol send.',
     'error_awaiting_original' => 'The payment waits until the legal original of the invoice is kept.',
-    'error_send_cutoff' => 'It is after the send cut-off; the Peppol invoice is issued after midnight.',
+    'error_send_cutoff' => 'It is after the send cut-off or before 00:05; the Peppol invoice is issued at 00:05.',
     'remedy_order_source_missing' => 'Install and enable the shop package that provides the aFina order port, then redeliver.',
     'remedy_order_not_found' => 'Check that the order exists in the shop, then redeliver; or ignore the delivery.',
     'remedy_order_deleted' => 'Nothing to do; restore the order in the shop and redeliver if it was deleted by mistake.',

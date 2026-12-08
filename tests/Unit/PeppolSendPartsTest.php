@@ -58,6 +58,22 @@ it('defers after the cut-off until 00:05 the next day in Bratislava, and finds a
         ->and(fn () => $window->beforeCreate($connection))->not->toThrow(SendDeferred::class);
 });
 
+it('defers a new Peppol invoice between 00:00 and 00:05 in Bratislava to 00:05, and lets it through at 00:06', function () {
+    efakturaBoot();
+    $fake = FakeEfaktura::seeded();
+    efakturaFreeze($fake, '2026-12-08T23:02:00Z'); // 00:02 on 9 December in Bratislava
+    $s = efakturaServices($fake);
+    $connection = efakturaKeyConnection($s);
+    $window = new SendWindow($s['settings'], $s['quota']->clock());
+
+    $early = efakturaCatch(fn () => $window->beforeCreate($connection));
+    efakturaFreeze($fake, '2026-12-08T23:06:00Z');
+
+    expect($early)->toBeInstanceOf(SendDeferred::class)
+        ->and($early->retryAfterSeconds)->toBe(3 * 60)
+        ->and(fn () => $window->beforeCreate($connection))->not->toThrow(SendDeferred::class);
+});
+
 it('reads a Peppol status in any case, and finds a recipient outside Peppol only in an ERROR', function () {
     $queued = PeppolStatus::fromApi(['status' => 'queued']);
     $error = PeppolStatus::fromApi(['status' => 'ERROR', 'error_message' => 'Príjemca nie je registrovaný v sieti Peppol.']);
