@@ -24,7 +24,18 @@ final readonly class CreateIntent
         public string $commerceSource = '',
         public string $orderLocalId = '',
         public string $documentType = 'invoice',
+        /** @var array{paid_at?: ?string, trigger_at?: ?string, trigger?: string, method?: ?string} the attempt's build context */
+        public array $buildContext = [],
+        public ?string $heldFingerprint = null,
+        public ?string $acceptedFingerprint = null,
+        public ?int $holdReviewId = null,
     ) {
+    }
+
+    /** Whether a difference of the order is held and not accepted by a closed review. */
+    public function held(): bool
+    {
+        return $this->heldFingerprint !== null && $this->heldFingerprint !== $this->acceptedFingerprint;
     }
 
     public static function fromRow(object $row): self
@@ -37,7 +48,11 @@ final readonly class CreateIntent
             ($row->order_number ?? null) === null ? null : (string) $row->order_number,
             array_values(array_filter(explode(',', (string) ($row->changed_fields ?? '')), static fn (string $f) => $f !== '')),
             ($row->peppol_expected ?? null) === null ? null : (bool) $row->peppol_expected,
-            (string) ($row->commerce_source ?? ''), (string) ($row->order_local_id ?? ''), (string) ($row->document_type ?? 'invoice'));
+            (string) ($row->commerce_source ?? ''), (string) ($row->order_local_id ?? ''), (string) ($row->document_type ?? 'invoice'),
+            is_string($row->build_context ?? null) ? (array) json_decode($row->build_context, true) : [],
+            ($row->held_fingerprint ?? null) === null ? null : (string) $row->held_fingerprint,
+            ($row->accepted_fingerprint ?? null) === null ? null : (string) $row->accepted_fingerprint,
+            ($row->hold_review_id ?? null) === null ? null : (int) $row->hold_review_id);
     }
 
     /** The `Idempotency-Key` of the attempt: the operation key for the first, `/a<n>` after it (efaktura.sk takes 255). */

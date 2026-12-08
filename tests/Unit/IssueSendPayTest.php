@@ -211,7 +211,7 @@ it('keeps the hold of an adopted invoice when its review cannot be stored after 
     $invoice = ($this->invoices)()[0];
 
     expect($crashed->kind)->toBe(DeliveryOutcome::RETRY)
-        ->and([$intent->status, $intent->changed_fields])->toBe(['created', 'payload'])
+        ->and($intent->status)->toBe('created')
         ->and($operation)->toBe('succeeded')
         ->and([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
         ->and(DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->value('status'))->toBe('open')
@@ -932,6 +932,72 @@ it('gives the normal build error once a lost create whose order no longer builds
         ->and(DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->count())->toBe(0)
         ->and(($this->invoices)())->toBe([])
         ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
+});
+
+it('holds a cached create success whose order changed before its reference was attached, sending nothing', function () {
+    $order = ($this->order)();
+    $context = ['paid_at' => '2026-12-08T09:30:00+00:00', 'trigger_at' => '2026-12-08T09:30:00+00:00', 'trigger' => 'on_payment', 'method' => 'card'];
+    $build = (fn ($connection, $order, $context) => $this->draft($connection, $order, $context))->call($this->s['exporter'], $this->s['connection'], $order, $context);
+    // The create succeeds and the process dies before the exporter attaches the order's reference.
+    $this->s['issuer']->issue($this->s['connection'], $order, $build, $this->s['client'], 'invoice', null, true, $context);
+    $before = $this->s['orderRefs']->invoice($this->s['connection'], $order);
+    ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
+
+    $held = ($this->deliver)(['amount' => 24600]);
+    $invoice = ($this->invoices)()[0];
+    $intent = DB::table('efaktura_create_intents')->first();
+
+    expect($before)->toBeNull()
+        ->and([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and([$intent->status, $intent->changed_fields, $intent->hold_review_id !== null])->toBe(['created', 'payload', true])
+        ->and($this->s['orderRefs']->invoice($this->s['connection'], efakturaOrder())?->id)->toBe($invoice['id'])
+        ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent')
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1)
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('sends and posts a freshly issued invoice whose order did not change, through the same gate', function () {
+    ($this->order)();
+
+    ($this->deliver)();
+    efakturaRunOriginalJob($this->s);
+    $paid = ($this->deliver)();
+    $intent = DB::table('efaktura_create_intents')->first();
+    $invoice = $this->fake->invoice(($this->invoices)()[0]['id']);
+
+    expect($paid->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($invoice['peppol_status'])->toBe('SENT')
+        ->and($invoice['payments'])->toHaveCount(1)
+        ->and([$intent->held_fingerprint, $intent->hold_review_id])->toBe([null, null])
+        ->and(json_decode((string) $intent->build_context, true))->toMatchArray(['trigger' => 'on_payment'])
+        ->and(DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->count())->toBe(0);
+});
+
+it('accepts a difference with its closed review, and holds a later other change on a new review', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
+
+    $first = ($this->deliver)(['amount' => 24600]);
+    $review = DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->first();
+    $this->s['reviews']->resolve((int) $review->id, 'operator-1', 'The invoice stands as issued.');
+    $accepted = ($this->deliver)(['amount' => 24600]);
+    $again = ($this->deliver)(['amount' => 24600]);
+    ($this->order)(['lines' => [efakturaLine(['unit' => 30000])], 'total' => 36900]);
+    $second = ($this->deliver)(['amount' => 36900]);
+    $reviews = DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->orderBy('id')->get();
+    $invoice = $this->fake->invoice(($this->invoices)()[0]['id']);
+
+    expect([$first->kind, $first->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and($accepted->code)->toBe('AWAITING_SENT')
+        ->and($again->code)->toBe('AWAITING_SENT')
+        ->and([$second->kind, $second->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and($reviews->pluck('status')->all())->toBe(['resolved', 'open'])
+        ->and((int) DB::table('efaktura_create_intents')->value('hold_review_id'))->toBe((int) $reviews[1]->id)
+        ->and($invoice['payments'])->toBe([])
+        ->and(($this->invoices)())->toHaveCount(1);
 });
 
 it('leaves an order pinned to another connection to that connection, issuing nothing', function () {

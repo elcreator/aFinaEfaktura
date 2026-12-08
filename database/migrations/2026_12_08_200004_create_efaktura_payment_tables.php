@@ -81,11 +81,22 @@ return new class () extends Migration {
                 $table->boolean('peppol_expected')->nullable();
             });
         }
+
+        // The hold gate before every send and payment: the attempt's build context, so the order can be rebuilt as it
+        // was issued and compared with payload_hash, and the difference held, its review and the one accepted.
+        if (!Schema::hasColumn('efaktura_create_intents', 'build_context')) {
+            Schema::table('efaktura_create_intents', function (Blueprint $table) {
+                $table->string('build_context', 255)->nullable();
+                $table->char('held_fingerprint', 64)->nullable();
+                $table->char('accepted_fingerprint', 64)->nullable();
+                $table->unsignedBigInteger('hold_review_id')->nullable();
+            });
+        }
     }
 
     public function down(): void
     {
-        foreach (['peppol_expected', 'changed_fields', 'order_number'] as $column) {
+        foreach (['build_context', 'held_fingerprint', 'accepted_fingerprint', 'hold_review_id', 'peppol_expected', 'changed_fields', 'order_number'] as $column) {
             if (Schema::hasColumn('efaktura_create_intents', $column)) {
                 Schema::table('efaktura_create_intents', function (Blueprint $table) use ($column) {
                     $table->dropColumn($column);

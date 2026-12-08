@@ -40,7 +40,7 @@ final class CreateIntents
 
     /** Records the first attempt unless one exists, and answers the stored intent. */
     public function open(Connection $connection, string $operationKey, OrderSnapshot $order, string $documentType, string $issueDate, string $payloadHash, \DateTimeImmutable $at,
-        ?string $orderNumber = null, ?bool $peppolExpected = null): CreateIntent
+        ?string $orderNumber = null, ?bool $peppolExpected = null, array $context = []): CreateIntent
     {
         $now = Carbon::instance($at);
         $this->db()->table(self::TABLE)->insertOrIgnore([
@@ -55,6 +55,7 @@ final class CreateIntents
             'payload_hash' => $payloadHash,
             'order_number' => $orderNumber,
             'peppol_expected' => $peppolExpected,
+            'build_context' => self::context($context),
             'status' => self::PENDING,
             'attempt' => 1,
             'attempt_at' => $now,
@@ -67,7 +68,7 @@ final class CreateIntents
 
     /** A new attempt after a proven unsent one: another date, revision and hash, under the next key. */
     public function redate(CreateIntent $intent, OrderSnapshot $order, string $issueDate, string $payloadHash, \DateTimeImmutable $at, ?string $orderNumber = null,
-        ?bool $peppolExpected = null): CreateIntent
+        ?bool $peppolExpected = null, array $context = []): CreateIntent
     {
         $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::FAILED)->update([
             'issue_date' => $issueDate,
@@ -75,6 +76,7 @@ final class CreateIntents
             'payload_hash' => $payloadHash,
             'order_number' => $orderNumber,
             'peppol_expected' => $peppolExpected,
+            'build_context' => self::context($context),
             'status' => self::PENDING,
             'attempt' => $intent->attempt + 1,
             'attempt_at' => Carbon::instance($at),
@@ -90,20 +92,28 @@ final class CreateIntents
         $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'updated_at' => Carbon::now()]);
     }
 
-    /** @param list<string> $changedFields what changed in the order since the attempt, when recovery adopted its invoice */
-    public function created(CreateIntent $intent, string $invoiceId, array $changedFields = []): void
+    public function created(CreateIntent $intent, string $invoiceId): void
     {
-        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['status' => self::CREATED, 'invoice_id' => $invoiceId, 'updated_at' => Carbon::now()]
-            + ($changedFields === [] ? [] : ['changed_fields' => implode(',', $changedFields)]));
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['status' => self::CREATED, 'invoice_id' => $invoiceId, 'updated_at' => Carbon::now()]);
     }
 
-    /** @param list<string> $fields more reasons to hold the adopted invoice, such as `cancelled` */
-    public function addChanged(CreateIntent $intent, array $fields): CreateIntent
+    /** @param list<string> $fields the difference held (for people), `$fingerprint` its identity, under review `$reviewId` */
+    public function hold(CreateIntent $intent, array $fields, string $fingerprint, int $reviewId): void
     {
-        $merged = array_values(array_unique([...$this->reload($intent)->changedFields, ...$fields]));
-        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['changed_fields' => implode(',', $merged), 'updated_at' => Carbon::now()]);
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['changed_fields' => mb_strcut(implode(',', $fields), 0, 191, 'UTF-8'),
+            'held_fingerprint' => $fingerprint, 'hold_review_id' => $reviewId, 'updated_at' => Carbon::now()]);
+    }
 
-        return $this->reload($intent);
+    /** A closed review accepted the difference `$fingerprint`: the gate does not raise it again. */
+    public function accept(CreateIntent $intent, string $fingerprint): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['accepted_fingerprint' => $fingerprint, 'updated_at' => Carbon::now()]);
+    }
+
+    /** @param array<string, ?string> $context */
+    private static function context(array $context): ?string
+    {
+        return $context === [] ? null : json_encode($context, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
     public function reload(CreateIntent $intent): CreateIntent

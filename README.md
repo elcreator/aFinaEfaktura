@@ -321,6 +321,10 @@ each order:
    This recovery also runs for an order cancelled or deleted since the request; such an invoice is held the same way.
    If the order cannot be read at all, or no longer builds an invoice (lines, mappings, tax, buyer), the invoice is
    looked up by the stored order number and held; it is recorded in K44 once the order can be used again.
+   Before every send and every payment, whatever path issued the invoice, the order is rebuilt as it was issued and
+   compared with what was stored then. A difference, a cancelled or deleted order, or an order that no longer builds
+   is held on `ORDER_CHANGED_AFTER_ISSUE`. Closing the review accepts that difference; a later other change opens a
+   new review.
 4. The invoice is recorded in aFina's legal documents (K44) before the send, with the recipient, the variable
    symbol and the `issue_by` deadline.
 5. The invoice is sent through Peppol after a preflight (`peppol.preflight`). Missing credits, a send day that has

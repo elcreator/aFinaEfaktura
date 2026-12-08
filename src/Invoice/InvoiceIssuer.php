@@ -35,10 +35,10 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * - the create intent (CreateIntents) is committed before anything is sent: issue date, order revision, payload hash;
  * - an attempt that may have landed is sent again only with the same key and the same body, rebuilt with the
  *   intent's issue date. An order changed meanwhile (revision or payload hash) is never sent while the attempt is
- *   uncertain: it is recovered at once by the intent's stored order number. Found, the invoice is adopted and the
- *   review ORDER_CHANGED_AFTER_ISSUE names the change and holds the send and the payments (changeHold). What changed
- *   is written on the intent with the adoption, before the operation counts as done, so the hold survives a crash;
- *   proven absent, the changed order is created anew;
+ *   uncertain: it is recovered at once by the intent's stored order number. Found, the invoice is adopted; proven
+ *   absent, the changed order is created anew. Whatever path produced the invoice, the hold gate (holdGate, before
+ *   every send and payment) compares the order with what the intent stored and holds a difference on
+ *   ORDER_CHANGED_AFTER_ISSUE;
  * - an attempt proven not sent (a refusal, a failure before sending, a proven absence) is built anew with today's
  *   date under the next key, as efaktura.sk refuses a key with another body;
  * - an answer lost after sending leaves the operation unknown. Its recovery decides nothing until the last send is
@@ -87,7 +87,7 @@ final class InvoiceIssuer
      * @throws EfakturaException ReviewRequired, InDoubt, Transient or efaktura.sk's refusal
      */
     public function issue(Connection $connection, OrderSnapshot $order, \Closure $build, EfakturaClient $client, string $documentType = 'invoice', ?\Closure $beforeNewAttempt = null,
-        ?bool $peppolExpected = null): array
+        ?bool $peppolExpected = null, array $context = []): array
     {
         $key = self::key($connection, $order);
         $intent = $this->intents->find($connection, $key);
@@ -96,7 +96,7 @@ final class InvoiceIssuer
             $beforeNewAttempt?->__invoke();
             $draft = $build($this->clock->now());
             $intent = $this->intents->open($connection, $key, $order, $documentType, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(),
-                self::orderNumber($draft), $peppolExpected);
+                self::orderNumber($draft), $peppolExpected, $context);
         }
 
         $request = self::request($connection, $key, $order->source, $order->localId, $documentType);
@@ -119,7 +119,7 @@ final class InvoiceIssuer
         ]));
         $result = $this->runner->run(
             $request,
-            function () use ($connection, $order, $build, $client, $intent, $beforeNewAttempt, $peppolExpected, &$refused, &$sent): array {
+            function () use ($connection, $order, $build, $client, $intent, $beforeNewAttempt, $peppolExpected, $context, &$refused, &$sent): array {
                 $intent = $this->intents->reload($intent);
 
                 if ($intent->status === CreateIntents::FAILED) {
@@ -133,7 +133,7 @@ final class InvoiceIssuer
 
                     $draft = $build($this->clock->now());
                     $intent = $this->intents->redate($intent, $order, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(), self::orderNumber($draft),
-                        $peppolExpected);
+                        $peppolExpected, $context);
                 } else {
                     $draft = $build($this->dated($connection, $intent->issueDate));
 
@@ -215,24 +215,71 @@ final class InvoiceIssuer
         return $intent !== null && $intent->status !== CreateIntents::FAILED ? $intent : null;
     }
 
-    /** @param list<string> $fields more reasons to hold an adopted invoice (`cancelled`, `deleted`); kept on its intent */
-    public function holdFor(Connection $connection, OrderSnapshot $order, array $fields): void
+    /** The order's create intent in any state, null when none was recorded. */
+    public function intent(Connection $connection, OrderSnapshot $order): ?CreateIntent
     {
-        $intent = $this->intents->find($connection, self::key($connection, $order));
+        return $this->intents->find($connection, self::key($connection, $order));
+    }
 
-        if ($intent !== null && $fields !== []) {
-            $this->intents->addChanged($intent, $fields);
+    /**
+     * The hold gate, before every send and every payment post whatever path produced the invoice (a fresh create, a
+     * recovery, a cached success): `$fields` is how the order now differs from what the intent stored at issue time
+     * (none: no difference), `$identity` that difference exactly. A difference no closed review accepted is kept on the
+     * intent (changed fields, fingerprint, review) and answered as the parking review ORDER_CHANGED_AFTER_ISSUE; a
+     * review closed on that same difference accepts it, and a later other difference raises a new review. A hold
+     * whose review is still open stays, even when the difference went away.
+     *
+     * @param list<string> $fields
+     */
+    public function holdGate(Connection $connection, CreateIntent $intent, array $fields, string $identity, string $invoiceId, ?string $code = null): ?ReviewRequired
+    {
+        $intent = $this->intents->reload($intent);
+        $review = $intent->holdReviewId === null ? null : $this->reviews->find($intent->holdReviewId);
+        $open = $review !== null && $review->status === ReviewItem::OPEN;
+
+        if ($fields === []) {
+            return $open && $intent->held() ? $this->hold($intent, $review->details) : null;
         }
+
+        $fingerprint = hash('sha256', $identity);
+
+        if ($fingerprint === $intent->acceptedFingerprint) {
+            return null;
+        }
+
+        if ($review !== null && !$open && $fingerprint === $intent->heldFingerprint) {
+            $this->intents->accept($intent, $fingerprint);
+
+            return null;
+        }
+
+        $details = array_filter(['order_id' => $intent->orderLocalId, 'invoice_id' => $invoiceId, 'fields' => $fields, 'code' => $code, 'attempts' => $intent->attempt],
+            static fn ($v) => $v !== null);
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::ORDER_CHANGED_AFTER_ISSUE,
+            BuyerPayload::subjectKeyFor($intent->commerceSource, $intent->orderLocalId), $details);
+        $this->intents->hold($intent, $fields, $fingerprint, $item->id);
+
+        return $this->hold($intent, $details);
+    }
+
+    /** @param array<string, mixed> $details */
+    private function hold(CreateIntent $intent, array $details): ReviewRequired
+    {
+        return new ReviewRequired(ReviewRequired::ORDER_CHANGED_AFTER_ISSUE,
+            "Order {$intent->orderLocalId} differs from the one its invoice was issued from (" . implode(', ', (array) ($details['fields'] ?? [])) . '); the invoice is not sent'
+            . ' and no payment is posted until the review is closed.',
+            BuyerPayload::subjectKeyFor($intent->commerceSource, $intent->orderLocalId), $details, true,
+            [['source' => $intent->commerceSource, 'entity_type' => 'order', 'entity_id' => $intent->orderLocalId]]);
     }
 
     /**
      * The recovery of an attempt whose order cannot be read or built: from the intent alone, by its stored order
-     * number, never sending anything. Found, the invoice is adopted with `$reason` (`unreadable`, `unbuildable`) as
-     * the changed field (its hold); null when it is not known (yet) or proven absent (the intent is then failed).
+     * number, never sending anything. Found, the invoice is adopted (the caller holds it through holdGate); null when
+     * it is not known (yet) or proven absent (the intent is then failed).
      *
      * @throws ReviewRequired IN_DOUBT_AMBIGUOUS
      */
-    public function recoverStored(Connection $connection, CreateIntent $intent, EfakturaClient $client, string $reason = 'unreadable'): ?IssuedInvoice
+    public function recoverStored(Connection $connection, CreateIntent $intent, EfakturaClient $client): ?IssuedInvoice
     {
         if ($intent->orderNumber === null) {
             return null; // nothing to look it up by
@@ -242,8 +289,8 @@ final class InvoiceIssuer
         $result = $this->runner->run(
             self::request($connection, $intent->operationKey, $intent->commerceSource, $intent->orderLocalId, $intent->documentType),
             static fn (): array => throw new OperationNotSentException('The order cannot be read; nothing is sent.'),
-            function (OperationContext $context) use ($connection, $client, $intent, $reason, &$doubt): Recovery {
-                return $this->recover($connection, $client, $intent, (string) $intent->orderNumber, $intent->documentType, $context, [$reason], $doubt);
+            function (OperationContext $context) use ($connection, $client, $intent, &$doubt): Recovery {
+                return $this->recover($connection, $client, $intent, (string) $intent->orderNumber, $intent->documentType, $context, ['unreadable'], $doubt);
             },
         );
 
@@ -280,34 +327,6 @@ final class InvoiceIssuer
         return $number === '' ? null : $number;
     }
 
-    /**
-     * The hold of an invoice adopted for a changed order (the intent's changed fields): ORDER_CHANGED_AFTER_ISSUE, which
-     * parks the delivery until the review is closed (resolved or dismissed: the invoice accepted as it is). The review
-     * is raised here when none exists yet, so a crash between the adoption and the review cannot lose the hold.
-     *
-     * @param list<array<string, string>> $wakeOn
-     */
-    public function changeHold(Connection $connection, OrderSnapshot $order, array $wakeOn): ?ReviewRequired
-    {
-        $intent = $this->intents->find($connection, self::key($connection, $order));
-
-        if ($intent === null || $intent->changedFields === []) {
-            return null;
-        }
-
-        $subjectKey = BuyerPayload::subjectKey($order);
-        $item = $this->reviews->latest($connection->id(), ReviewRequired::ORDER_CHANGED_AFTER_ISSUE, $subjectKey);
-
-        if ($item !== null && $item->status !== ReviewItem::OPEN) {
-            return null;
-        }
-
-        return new ReviewRequired(ReviewRequired::ORDER_CHANGED_AFTER_ISSUE,
-            "Order {$order->localId} changed after its invoice was sent to efaktura.sk; the adopted invoice is not sent and no payment is posted until the review is closed.",
-            $subjectKey, $item?->details ?? ['order_id' => $order->localId, 'invoice_id' => $intent->invoiceId, 'fields' => $intent->changedFields, 'attempts' => $intent->attempt],
-            true, $wakeOn);
-    }
-
     /** The payload's SHA-256, independent of key order. */
     public static function hash(InvoiceDraft $draft): string
     {
@@ -315,14 +334,14 @@ final class InvoiceIssuer
     }
 
     /** A moment of the intent's issue date in the connection's time zone, so a rebuilt draft has the same date. */
-    private function dated(Connection $connection, string $issueDate): \DateTimeImmutable
+    public function dated(Connection $connection, string $issueDate): \DateTimeImmutable
     {
         return new \DateTimeImmutable($issueDate . ' 12:00:00', $this->settings->timeZone($connection));
     }
 
     /**
      * @param list<string> $changed what differs in the order from the attempt: its body cannot be sent again, so the
-     *        key is not tried; an adopted invoice keeps it on the intent as the mark of its hold
+     *        key is not tried
      * @param list<array<string, mixed>>|null $doubt set to the candidates when they cannot be told apart
      */
     private function recover(Connection $connection, EfakturaClient $client, CreateIntent $intent, string $orderNumber, string $type, OperationContext $context,
@@ -361,7 +380,7 @@ final class InvoiceIssuer
         $others = array_values(array_filter($found, static fn (array $r) => !in_array($r, $inWindow, true)));
 
         if (count($inWindow) === 1 && $others === []) {
-            $this->intents->created($intent, (string) $inWindow[0]['id'], $changed);
+            $this->intents->created($intent, (string) $inWindow[0]['id']);
 
             return Recovery::found(IssuedInvoice::fromApi($inWindow[0], (string) ($inWindow[0]['currency'] ?? ''), true)->toArray());
         }

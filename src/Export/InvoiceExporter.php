@@ -104,7 +104,6 @@ final class InvoiceExporter
         if ($earlier !== null) {
             // An attempt that may have landed is recovered first: the gates below hold back only a new create.
             [$invoice, $drift] = $this->recover($connection, $order, $client, $trigger, $capture, $triggerAt, $earlier);
-            $this->issuer->holdFor($connection, $order, $orderState);
             $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
         } else {
             $route = $this->router->route($order);
@@ -137,11 +136,8 @@ final class InvoiceExporter
             $this->recipient($connection, $order, $peppol), $check, $trigger === self::ON_PAYMENT ? $capture?->paidAt : null);
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->label(), 'document_id' => $documentId, 'peppol' => $peppol ? 'expected' : 'not_expected']
             + $receipt + array_filter(['adopted' => $invoice->adopted ?: null]);
-        $hold = $this->issuer->changeHold($connection, $order, [self::orderSubject($order)]);
-
-        if ($hold !== null) {
-            throw $hold; // recorded in K44 as issued; the send and the payments wait for the operator
-        }
+        // Recorded in K44 as issued; the send and the payments pass the hold gate first, whatever path issued it.
+        $this->gate($connection, $order, $invoice, $orderState);
 
         if ($peppol && ($meta['sent'] ?? false) !== true) {
             $receipt['sent'] = $this->sender->send($connection, $order, $invoice, $documentId)['status'];
@@ -216,8 +212,9 @@ final class InvoiceExporter
         // The send cut-off holds back every new create attempt; one that may have landed is still recovered.
         $beforeNewAttempt = $decision->expected() ? fn () => $this->window->beforeCreate($connection) : null;
 
-        [$invoice, $draft] = $this->issuer->issue($connection, $order, $this->draft($connection, $order, $trigger, $capture, $triggerAt), $client, self::DOCUMENT_TYPE,
-            $beforeNewAttempt, $decision->expected());
+        $context = self::context($trigger, $capture, $triggerAt);
+        [$invoice, $draft] = $this->issuer->issue($connection, $order, $this->draft($connection, $order, $context), $client, self::DOCUMENT_TYPE,
+            $beforeNewAttempt, $decision->expected(), $context);
 
         $this->references->attach($connection, $order, $invoice, ['peppol' => $decision->toArray()]);
         $drift = $draft !== null && $invoice->totalMinor !== null ? $invoice->totalMinor - $draft->total->amount_minor : null;
@@ -249,7 +246,9 @@ final class InvoiceExporter
         }
 
         try {
-            [$invoice, $draft] = $this->issuer->issue($connection, $order, $this->draft($connection, $order, $trigger, $capture, $triggerAt), $client, self::DOCUMENT_TYPE, $absent);
+            // Rebuilt with the attempt's own context, so an unchanged order gives the body that was sent.
+            $context = $earlier->buildContext !== [] ? $earlier->buildContext : self::context($trigger, $capture, $triggerAt);
+            [$invoice, $draft] = $this->issuer->issue($connection, $order, $this->draft($connection, $order, $context), $client, self::DOCUMENT_TYPE, $absent);
         } catch (Unbuildable $e) {
             $this->recoverFromIntent($connection, $earlier, $client, 'unbuildable', $e->errorCode);
             $absent();
@@ -262,14 +261,14 @@ final class InvoiceExporter
 
     /**
      * A create of the order that may have landed (pending) or was answered (created) without the order's invoice
-     * reference yet, or adopted with a hold mark (changed fields): it goes before every filter of the order
+     * reference yet, or held by the gate: it goes before every filter of the order
      * (cancelled, deleted, status), as the invoice exists or may exist and its hold is kept by the exporter.
      */
     public function recovering(Connection $connection, string $source, string $localId): ?CreateIntent
     {
         $intent = $this->issuer->unsettledFor($connection, $source, $localId);
 
-        return $intent !== null && ($intent->changedFields !== [] || !$this->references->existsFor($connection, $source, $localId)) ? $intent : null;
+        return $intent !== null && ($intent->held() || !$this->references->existsFor($connection, $source, $localId)) ? $intent : null;
     }
 
     /**
@@ -284,16 +283,11 @@ final class InvoiceExporter
      */
     public function recoverFromIntent(Connection $connection, CreateIntent $earlier, EfakturaClient $client, string $reason, ?string $code = null): void
     {
-        $invoice = $this->issuer->recoverStored($connection, $earlier, $client, $reason);
+        $invoice = $this->issuer->recoverStored($connection, $earlier, $client);
 
         if ($invoice !== null) {
-            throw new ReviewRequired(ReviewRequired::ORDER_CHANGED_AFTER_ISSUE, "Order {$earlier->orderLocalId} cannot be " . ($reason === 'unreadable' ? 'read' : 'built into an invoice')
-                . ($code === null ? '' : " ({$code})") . "; its invoice {$invoice->label()} exists in efaktura.sk and is held: it is recorded once the order can be used again,"
-                . ' and sent only after the review is closed.',
-                BuyerPayload::subjectKeyFor($earlier->commerceSource, $earlier->orderLocalId),
-                array_filter(['order_id' => $earlier->orderLocalId, 'invoice_id' => $invoice->id, 'fields' => [$reason], 'code' => $code, 'attempts' => $earlier->attempt],
-                    static fn ($v) => $v !== null), true,
-                [['source' => $earlier->commerceSource, 'entity_type' => 'order', 'entity_id' => $earlier->orderLocalId]]);
+            throw $this->issuer->holdGate($connection, $earlier, [$reason], $reason . ':' . $code, $invoice->id, $code)
+                ?? new Transient(Transient::UNKNOWN, "Order {$earlier->orderLocalId} cannot be used now; its invoice {$invoice->label()} is recorded and sent once it can.", null, false);
         }
 
         if ($this->issuer->unsettledFor($connection, $earlier->commerceSource, $earlier->orderLocalId) === null) {
@@ -303,15 +297,80 @@ final class InvoiceExporter
         throw new InDoubt("Whether efaktura.sk issued the invoice of order {$earlier->orderLocalId} is not known yet; it is recovered before anything else.");
     }
 
-    /** @return \Closure(\DateTimeImmutable): InvoiceDraft */
-    private function draft(Connection $connection, OrderSnapshot $order, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt): \Closure
+    /**
+     * The hold gate before the send and the payments: the order rebuilt with the context and on the issue date the
+     * intent stored, compared with its payload hash and order number, plus a state that bars the invoice (`cancelled`,
+     * `deleted`) and a build that fails (`unbuildable`). InvoiceIssuer::holdGate holds what no closed review accepted.
+     *
+     * @param list<string> $orderState
+     * @throws ReviewRequired ORDER_CHANGED_AFTER_ISSUE
+     */
+    private function gate(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, array $orderState): void
     {
+        $intent = $this->issuer->intent($connection, $order);
+
+        if ($intent === null) {
+            return; // nothing stored to compare with
+        }
+
+        $fields = [];
+        $code = null;
+
+        try {
+            $current = $intent->buildContext === [] ? null : ($this->draft($connection, $order, $intent->buildContext))($this->issuer->dated($connection, $intent->issueDate));
+            $hash = $current === null ? $intent->payloadHash : InvoiceIssuer::hash($current);
+            $number = $current === null ? null : (string) ($current->payload['order_number'] ?? '');
+
+            if ($intent->orderNumber !== null && $number !== null && $number !== $intent->orderNumber) {
+                $fields[] = 'order_number';
+            }
+
+            if ($hash !== $intent->payloadHash) {
+                $fields[] = 'payload';
+            }
+
+            $identity = $hash;
+        } catch (EfakturaException $e) {
+            $fields[] = 'unbuildable';
+            $code = $e->errorCode;
+            $identity = 'unbuildable:' . $e->errorCode;
+        }
+
+        $hold = $this->issuer->holdGate($connection, $intent, [...$fields, ...$orderState], $identity . '|' . implode(',', $orderState), $invoice->id, $code);
+
+        if ($hold !== null) {
+            throw $hold;
+        }
+    }
+
+    /** @return array{paid_at: ?string, trigger_at: ?string, trigger: string, method: ?string} what the build takes besides the order */
+    private static function context(string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt): array
+    {
+        $at = $triggerAt ?? $capture?->paidAt;
+
+        return [
+            'paid_at' => $capture?->paidAt->format(\DateTimeInterface::ATOM),
+            'trigger_at' => $at?->format(\DateTimeInterface::ATOM),
+            'trigger' => $trigger,
+            'method' => $capture?->methodCode === null ? null : mb_substr($capture->methodCode, 0, 64),
+        ];
+    }
+
+    /**
+     * @param array{paid_at?: ?string, trigger_at?: ?string, trigger?: string, method?: ?string} $context
+     * @return \Closure(\DateTimeImmutable): InvoiceDraft
+     */
+    private function draft(Connection $connection, OrderSnapshot $order, array $context): \Closure
+    {
+        $paidAt = isset($context['paid_at']) ? new \DateTimeImmutable($context['paid_at']) : null;
+        $triggerAt = isset($context['trigger_at']) ? new \DateTimeImmutable($context['trigger_at']) : null;
+
         return fn (\DateTimeImmutable $now) => $this->builder->build($connection, $order, new InvoiceContext(
             now: $now,
-            paymentDate: $capture?->paidAt,
-            triggerDate: $triggerAt ?? $capture?->paidAt,
-            trigger: $trigger,
-            paymentMethodCode: $capture?->methodCode,
+            paymentDate: $paidAt,
+            triggerDate: $triggerAt,
+            trigger: (string) ($context['trigger'] ?? self::ON_PAYMENT),
+            paymentMethodCode: $context['method'] ?? null,
             documentType: self::DOCUMENT_TYPE,
         ));
     }

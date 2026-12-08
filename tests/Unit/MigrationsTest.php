@@ -187,7 +187,7 @@ it('creates the payment intents, the named locks and the lookup windows, adds th
         ->and(fn () => DB::table('efaktura_locks')->insert(['name' => 'afinaefaktura:finance-payment:p']))->toThrow(QueryException::class)
         ->and(fn () => DB::table('efaktura_first_tries')->insert(['connection_id' => EFAKTURA_CONNECTION, 'subject_key' => 'order:shop:813', 'first_tried_at' => '2026-12-08 11:00:00']))->toThrow(QueryException::class)
         ->and(DB::table('efaktura_payment_intents')->value('status'))->toBe('pending')
-        ->and(Schema::hasColumns('efaktura_create_intents', ['attempt', 'attempt_at', 'order_number', 'changed_fields', 'peppol_expected']))->toBeTrue();
+        ->and(Schema::hasColumns('efaktura_create_intents', ['attempt', 'attempt_at', 'order_number', 'changed_fields', 'peppol_expected', 'build_context', 'held_fingerprint', 'accepted_fingerprint', 'hold_review_id']))->toBeTrue();
 
     foreach (['efaktura_payment_intents', 'efaktura_locks', 'efaktura_first_tries'] as $table) {
         expect(preg_grep('~name$|email|phone|address|street|city|ico|dic|vat|customer|buyer~i', array_diff(Schema::getColumnListing($table), ['name'])))->toBe([]);
@@ -201,5 +201,7 @@ it('creates the payment intents, the named locks and the lookup windows, adds th
         ->and(Schema::hasColumn('efaktura_create_intents', 'order_number'))->toBeFalse()
         ->and(Schema::hasColumn('efaktura_create_intents', 'changed_fields'))->toBeFalse()
         ->and(Schema::hasColumn('efaktura_create_intents', 'peppol_expected'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'build_context'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'hold_review_id'))->toBeFalse()
         ->and(Schema::hasTable('efaktura_create_intents'))->toBeTrue();
 });
