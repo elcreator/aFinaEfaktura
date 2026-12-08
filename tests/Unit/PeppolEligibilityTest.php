@@ -69,6 +69,8 @@ it('decides the matrix: a definite no, a missing fact, or yes', function (array 
     'override says not a VAT payer' => [['seller' => new SellerFacts(true, 'SK')], ['peppol' => ['supplier_sk_vat_payer' => false]], false, ['seller_not_vat_payer']],
     'seller outside Slovakia' => [['seller' => new SellerFacts(true, 'CZ')], [], false, ['seller_not_sk']],
     'seller country unknown' => [['seller' => new SellerFacts(true, null)], [], 'unknown', ['seller_country_unknown']],
+    'seller outside Slovakia, VAT status unknown' => [['seller' => new SellerFacts(null, 'CZ')], [], false, ['seller_not_sk']],
+    'seller without VAT, country unknown' => [['seller' => new SellerFacts(false, null)], [], false, ['seller_not_vat_payer']],
     'a person' => [['buyer' => efakturaBuyer(['company' => false, 'ico' => null, 'dic' => null, 'icDph' => null])], [], false, ['buyer_person']],
     'a person with a DIČ' => [['buyer' => efakturaBuyer(['company' => false, 'ico' => null, 'icDph' => null])], [], 'unknown', ['buyer_type_unclear']],
     'a foreign company' => [['buyer' => efakturaBuyer(['country' => 'CZ', 'dic' => null])], [], false, ['buyer_foreign']],

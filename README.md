@@ -241,7 +241,9 @@ package computes no tax: it sends the rates the shop stored or the merchant mapp
 - **Price mode.** One invoice has one price mode: each line's flag, then the order totals', then
   `tax.prices_include_tax_default`. Unknown is `PRICE_MODE_UNKNOWN`, and lines that disagree are `PRICE_MODE_MIXED`.
   If an organisation refuses prices with VAT (`PRICES_INCLUDE_VAT_UNSUPPORTED`), set `tax.price_mode = net`.
-- **Discounts.** A line discount becomes a negative line at the line's rate. A discount on the whole order becomes
+- **Discounts.** A line discount becomes a negative line at the line's rate. It is read in the line's price mode
+  and converted when the invoice needs the other one (net only, or a seller without VAT); a discount whose mode or
+  rate is unknown is refused (`DISCOUNT_UNCONVERTIBLE`). A discount on the whole order becomes
   one negative line, only when all goods share one rate (`DISCOUNT_MIXED_RATES`). It is taken without VAT only on a
   standard invoice priced without VAT, and as charged otherwise.
 - **Shipping** is a line named by `shipping.line_name`, then the shop's shipping method, then "Shipping". There is no

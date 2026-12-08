@@ -150,6 +150,35 @@ it('takes the order discount as charged when prices include VAT', function () {
     expect(array_column($draft->payload['items'], 'unit_price_gross'))->toBe(['123.00', '-12.30']);
 });
 
+it('converts a line discount into the price mode of the invoice by the rate VAT was charged at', function () {
+    // Gross order, net invoice: 123.00 − 12.30 gross = 100.00 − 10.00 net, + 23 % = 110.70.
+    $gross = efakturaLine(['unit' => 12300, 'net' => 10000, 'discount' => 1230, 'pricesIncludeTax' => true]);
+    $net = ($this->build)(efakturaOrder(['lines' => [$gross], 'total' => 11070]), ['tax' => ['price_mode' => 'net']]);
+    // A seller without VAT bills what the buyer paid: 100.00 − 10.00 net at the shop's 23 % = 123.00 − 12.30.
+    $noVat = ($this->build)(efakturaOrder(['lines' => [efakturaLine(['unit' => 10000, 'gross' => 12300, 'discount' => 1000])], 'total' => 11070]),
+        connection: efakturaBareConnection(FakeEfaktura::ORG_NEW, config: ['vat_payer' => 'no']));
+    // Reverse charge: net prices, the gross discount without the shop's VAT.
+    efakturaMapping($this->connection, MappingDomains::TAX_TREATMENT, 'country:CZ', ['tax_treatment' => 'reverse_charge', 'exemption_reason' => 'RC']);
+    $reverse = ($this->build)(efakturaOrder(['lines' => [$gross], 'total' => 9000, 'billing' => efakturaAddress(['country' => 'CZ']),
+        'customer' => efakturaCustomer(['vatId' => 'CZ12345678', 'taxId' => null])]));
+
+    foreach ([$net, $noVat, $reverse] as $draft) {
+        efakturaBalanced($draft);
+        ($this->onFake)($draft);
+    }
+
+    expect(array_column($net->payload['items'], 'unit_price'))->toBe(['100.00', '-10.00'])
+        ->and(array_column($noVat->payload['items'], 'unit_price'))->toBe(['123.00', '-12.30'])
+        ->and(array_column($reverse->payload['items'], 'unit_price'))->toBe(['100.00', '-10.00'])
+        ->and($net->roundingMinor + $noVat->roundingMinor + $reverse->roundingMinor)->toBe(0);
+});
+
+it('refuses a line discount it cannot convert', function () {
+    $line = efakturaLine(['unit' => 10000, 'net' => 10000, 'discount' => 1000, 'pricesIncludeTax' => null]);
+
+    ($this->refused)(fn () => ($this->build)(efakturaOrder(['lines' => [$line], 'total' => 11070]), ['tax' => ['price_mode' => 'net']]), OrderRefused::DISCOUNT_UNCONVERTIBLE);
+});
+
 it('refuses an order discount over lines of several rates', function () {
     $order = efakturaOrder(['lines' => [efakturaLine(), efakturaLine(['lineKey' => 'l2', 'taxRate' => '5'])], 'totals' => efakturaTotals(['discountGross' => 500])]);
 

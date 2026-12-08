@@ -138,7 +138,7 @@ final class InvoiceBuilder
             $items[] = $described + [$key => $this->unitPrice($connection, $order, $line, $pricing)->toDecimalString()] + self::tax($rate, $treatment->token);
 
             if ($line->discountAmount !== null && $line->discountAmount->amount_minor !== 0) {
-                $price = self::money($line->discountAmount, $order->currency, "the discount of line {$line->lineKey}", true);
+                $price = $this->lineDiscount($connection, $order, $line, $pricing, $rate, $zero);
                 $items[] = $this->item($connection, $discount . ': ' . $described['description'], $unit, $key, $price, $rate, $treatment->token);
             }
         }
@@ -156,6 +156,41 @@ final class InvoiceBuilder
         $shipping = $this->shippingLine($connection, $order, $treatment, $pricing, $zero, $key, $unit);
 
         return $shipping === null ? $items : [...$items, $shipping];
+    }
+
+    /**
+     * A line discount (negative) in the invoice's price mode. It is stored in the line's own mode, like the unit
+     * price; where the invoice needs the other mode (net only, or a seller without VAT) it is converted with the rate
+     * the VAT was charged at: the invoice rate on a standard invoice, the shop's rate otherwise. A discount whose mode
+     * or rate is unknown is refused, never guessed; reconciliation checks the rounding.
+     *
+     * @throws OrderRefused DISCOUNT_UNCONVERTIBLE
+     */
+    private function lineDiscount(Connection $connection, OrderSnapshot $order, OrderLine $line, string $pricing, string $rate, bool $zero): Money
+    {
+        $amount = abs(self::money($line->discountAmount, $order->currency, "the discount of line {$line->lineKey}")->amount_minor);
+
+        // A standard invoice in the order's own mode: every line is in that mode already.
+        if ($pricing === self::GROSS || $pricing === self::NET) {
+            return new Money(-$amount, $order->currency);
+        }
+
+        $wantGross = $pricing === self::NO_VAT;
+        $mode = $this->tax->lineIncludesTax($connection, $order, $line);
+        $shopRate = MappingDomains::rate($line->taxRate);
+
+        if ($mode === $wantGross || $shopRate === '0') {
+            return new Money(-$amount, $order->currency);
+        }
+
+        $by = $zero ? $shopRate : $rate;
+
+        if ($mode === null || $by === null) {
+            throw new OrderRefused(OrderRefused::DISCOUNT_UNCONVERTIBLE, "The invoice needs line discounts " . ($wantGross ? 'with' : 'without')
+                . " VAT, but the discount of line {$line->lineKey} has " . ($mode === null ? 'no known price mode' : 'no VAT rate') . ' to convert it by.');
+        }
+
+        return new Money(-($wantGross ? $amount + Amounts::vat($amount, $by) : Amounts::netOf($amount, $by)), $order->currency);
     }
 
     /** The unit price of a goods line for the document's pricing (spec §9.2). */

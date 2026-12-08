@@ -113,13 +113,13 @@ final class Eligibility
             return $override ? [] : ['seller_not_vat_payer'];
         }
 
-        return match (true) {
-            $seller->vatPayer === null => ['seller_vat_status_unknown'],
-            $seller->vatPayer === false => ['seller_not_vat_payer'],
-            $seller->country === null => ['seller_country_unknown'],
-            $seller->country !== 'SK' => ['seller_not_sk'],
-            default => [],
-        };
+        // Every fact that applies; decide() lets a definite "no" win over a missing fact.
+        return array_values(array_filter([
+            $seller->vatPayer === false ? 'seller_not_vat_payer' : null,
+            $seller->country !== null && $seller->country !== 'SK' ? 'seller_not_sk' : null,
+            $seller->vatPayer === null ? 'seller_vat_status_unknown' : null,
+            $seller->country === null ? 'seller_country_unknown' : null,
+        ]));
     }
 
     /** @return list<string> */
