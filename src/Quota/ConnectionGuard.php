@@ -27,11 +27,12 @@ use Psr\Log\NullLogger;
  *
  * Before a request:
  * - a paused or disabled connection sends nothing at all (ConnectionInactive);
- * - the health reads of the connection check's client (`$checking`: organisations, one organisation, webhooks) pass
- *   in any other status, past the quota and the throttle, so the check works while the connection waits;
- * - every other request needs an active or degraded connection. A used-up monthly quota under
- *   `quota.on_exhausted=defer` throttles the connection until the next month and answers QuotaExhausted; under
- *   `continue` it is logged once a day. A throttled connection answers RateLimited until its window ends.
+ * - only a client built for the check (`$checking`) passes its GET health reads (organisations, one organisation,
+ *   webhooks) in any other status, past the quota and the throttle, so the check works while the connection waits;
+ * - every other request, the same paths from any other client included, needs an active or degraded connection. A
+ *   used-up monthly quota under `quota.on_exhausted=defer` throttles the connection until the next month and answers
+ *   QuotaExhausted; under `continue` it is logged once a day. A throttled
+ *   connection answers RateLimited until its window ends.
  *
  * After an answer: one call counted (a failure to count is logged, never thrown, so an accepted write is never
  * reported as failed). After an error:
@@ -82,18 +83,12 @@ final class ConnectionGuard implements RequestGuard
             throw new ConnectionInactive($current->status());
         }
 
-        $health = self::health($method, $path);
-
-        if ($health && $this->checking) {
+        if ($this->checking && self::health($method, $path)) {
             return;
         }
 
         if (!in_array($current->status(), self::USABLE, true)) {
             throw new ConnectionInactive($current->status());
-        }
-
-        if ($health) {
-            return;
         }
 
         $now = $this->quota->clock()->now();

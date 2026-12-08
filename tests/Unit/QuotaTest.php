@@ -260,3 +260,24 @@ it('sends nothing for a paused connection, not even a health read', function () 
         ->and($this->fake->calls())->toBe([])
         ->and(efakturaFresh($this->s, $this->connection)->status())->toBe('paused');
 });
+
+it('holds the organisation and webhook reads of a business client back too; only the check client passes', function () {
+    ($this->calls)(1000);
+
+    foreach (['/v1/agent/organizations', '/v1/agent/organizations/' . FakeEfaktura::ORG_LIVE, '/v1/agent/webhooks'] as $path) {
+        expect(efakturaCatch(fn () => ($this->client)()->get($path)))->toBeInstanceOf(QuotaExhausted::class);
+    }
+
+    expect($this->fake->calls())->toBe([]);
+
+    // Next month a throttle of its own (a long 429) still holds them back.
+    efakturaFreeze($this->fake, '2027-01-01T00:00:00Z');
+    $this->s['repo']->throttle($this->connection->id(), new DateTimeImmutable('2027-01-01T01:00:00Z'));
+
+    expect(efakturaCatch(fn () => ($this->client)()->get('/v1/agent/organizations')))->toBeInstanceOf(RateLimited::class)
+        ->and($this->fake->calls())->toBe([]);
+
+    $this->s['clients']->forConnection(efakturaFresh($this->s, $this->connection), checking: true)->get('/v1/agent/organizations');
+
+    expect($this->fake->calls('GET', '/v1/agent/organizations'))->toHaveCount(1);
+});
