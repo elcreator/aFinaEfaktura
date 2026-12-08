@@ -6,6 +6,7 @@ namespace Elcreator\aFinaEfaktura;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\References\ExternalReferenceRepository;
@@ -60,7 +61,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectionFlags::class, static fn () => new ConnectionFlags());
         $this->app->singleton(QuotaBudget::class, static fn ($app) => new QuotaBudget($app->make(Settings::class), $app->make(ConnectionFlags::class)));
         $this->app->singleton(OrganizationSnapshots::class, static fn ($app) => new OrganizationSnapshots($app->make(ConnectionRepository::class), $app->make(ConnectionFlags::class)));
-        $this->app->singleton(ReviewQueue::class, static fn () => new ReviewQueue());
+        $this->app->singleton(ReviewQueue::class, static fn ($app) => new ReviewQueue(null, $app->make(Parking::class)));
         $this->app->singleton(EfakturaConnections::class, static fn ($app) => new EfakturaConnections($app->make(ConnectionRepository::class)));
         $this->app->singleton(EfakturaClients::class, static fn ($app) => new EfakturaClients(
             $app->make(ConnectionRepository::class),

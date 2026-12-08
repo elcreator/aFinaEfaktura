@@ -8,6 +8,7 @@
  */
 
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Http\OutcomeMapper;
@@ -174,8 +175,40 @@ it('settles a review into a succeeded delivery with the item id, or a park when 
         ->and($done->receipt)->toBe(['review' => 'BUYER_IDS_MISMATCH', 'review_id' => $item->id])
         ->and($parked->kind)->toBe(DeliveryOutcome::PARKED)
         ->and($parked->code)->toBe('PEPPOL_NO_RECIPIENT')
-        ->and($parked->wakeOn)->toHaveCount(1)
+        ->and(array_map(static fn ($s) => $s->key(), $parked->wakeOn))->toBe(['afinaefaktura/review/1', 'afinaefaktura/review/' . $this->queue->findOpen($this->connection->id(), 'PEPPOL_NO_RECIPIENT', 'order:demo-shop:1002')->id])
         ->and($this->queue->pending($this->connection->id()))->toHaveCount(2);
+});
+
+it('wakes the delivery parked on a review when the review is resolved or dismissed, after the close commits, and nothing else', function () {
+    $park = function (string $order, string $id) {
+        $outcome = $this->queue->settle(new ReviewRequired('PEPPOL_NO_RECIPIENT', 'Not on Peppol.', "order:demo-shop:{$order}", [], true), $this->connection);
+        DB::table('afina_deliveries')->insert(['id' => $id, 'event_id' => "event-{$id}", 'consumer_id' => 'efaktura.test', 'status' => 'parked',
+            'next_at' => '2099-01-01 00:00:00.000', 'created_at' => '2026-12-08 10:00:00.000', 'updated_at' => '2026-12-08 10:00:00.000']);
+        Parking::remember(DB::connection(), $id, $outcome->wakeOn);
+
+        return $this->queue->findOpen($this->connection->id(), 'PEPPOL_NO_RECIPIENT', "order:demo-shop:{$order}");
+    };
+    $due = fn (string $id) => DB::table('afina_deliveries')->where('id', $id)->value('next_at') < '2099-01-01';
+    $a = $park('1', 'd-1');
+    $b = $park('2', 'd-2');
+    $c = $park('3', 'd-3');
+    $unrelated = ($this->raise)('BUYER_IDS_MISMATCH', 'order:demo-shop:9');
+
+    $this->queue->dismiss($unrelated->id, 'manager:7', 'Not needed.');
+    $untouched = [$due('d-1'), $due('d-2'), $due('d-3')];
+    $this->queue->resolve($a->id, 'manager:7', 'Buyer agreed to e-mail delivery.', ['action' => 'email_pdf']);
+    $this->queue->dismiss($b->id, 'manager:7', 'Order cancelled.');
+    $inTransaction = DB::transaction(function () use ($c, $due) {
+        $this->queue->resolve($c->id, 'manager:7', 'Done.');
+
+        return $due('d-3');
+    });
+
+    expect($untouched)->toBe([false, false, false])
+        ->and([$due('d-1'), $due('d-2')])->toBe([true, true])
+        ->and($inTransaction)->toBeFalse()
+        ->and($due('d-3'))->toBeTrue()
+        ->and(ReviewQueue::wakeSubject($a->id)->key())->toBe("afinaefaktura/review/{$a->id}");
 });
 
 it('maps a review without a queue to a permanent failure with its remedy', function () {

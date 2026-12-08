@@ -217,7 +217,7 @@ php artisan efaktura:mappings:import <connection> mappings.json [--dry-run]
 
 An order in `en_US` uses `en-us`, then `en`, then `*`. Keys written another way (`en_US`, `sk-SK`, `rate:20.0`) are
 refused with the form to use. The import checks the whole file first and writes nothing if one row is wrong, a
-malformed `source` included. aFina cannot list a site's order sources, so a well-formed source is not checked against
+malformed `source` included; a row whose `source` is absent, `null` or empty is connection-wide. aFina cannot list a site's order sources, so a well-formed source is not checked against
 them: the import warns about each source no mapping of the connection uses yet. Check it is the source your shop
 sends, or those mappings never apply. It leaves mappings managed by config alone and reports them.
 
@@ -227,6 +227,6 @@ When a person has to decide (the buyer's DIČ and IČ DPH disagree, the month's 
 an item in its review queue. There is one open item per connection, problem and order; the same problem again raises
 its count. An item holds only listed keys with ids, codes, counts and field names, never the buyer's data or free
 text. It is closed as resolved or dismissed, with
-who closed it and why. The manager page and agent tools for the queue come later.
+who closed it and why. Closing an item wakes the deliveries parked on it. The manager page and agent tools for the queue come later.
 
 Documentation lives in [docs/](docs/).

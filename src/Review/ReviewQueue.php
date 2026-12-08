@@ -6,6 +6,9 @@ namespace Elcreator\aFinaEfaktura\Review;
 
 use Elcreator\aFina\Connections\ConnectionInterface as AfinaConnection;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Http\Redactor;
 use Illuminate\Database\ConnectionInterface;
@@ -66,8 +69,17 @@ final class ReviewQueue
 
     private const FORMAT = 'Y-m-d H:i:s';
 
-    public function __construct(private readonly ?string $db = null)
+    /** Entity type of the subject a delivery parked on a review waits on (`afinaefaktura/review/<id>`). */
+    public const SUBJECT_TYPE = 'review';
+
+    public function __construct(private readonly ?string $db = null, private readonly ?Parking $parking = null)
     {
+    }
+
+    /** The subject deliveries parked on review item $id wait on; closing the item wakes them. */
+    public static function wakeSubject(int $id): Subject
+    {
+        return Subject::of(['source' => aFinaEfakturaServiceProvider::SOURCE, 'entity_type' => self::SUBJECT_TYPE, 'entity_id' => (string) $id]);
     }
 
     /**
@@ -134,7 +146,8 @@ final class ReviewQueue
         $item = $this->raise($connection->id(), $connection->environment(), $error->errorCode, $error->subjectKey, $error->details);
 
         return $error->parks
-            ? DeliveryOutcome::park($error->errorCode, $error->deliveryReason() . " (review {$item->id})", $error->wakeOn, null, $error->remedy())
+            ? DeliveryOutcome::park($error->errorCode, $error->deliveryReason() . " (review {$item->id})",
+                [...$error->wakeOn, self::wakeSubject($item->id)->toArray()], null, $error->remedy())
             : DeliveryOutcome::succeeded(['review' => $error->errorCode, 'review_id' => $item->id]);
     }
 
@@ -253,7 +266,31 @@ final class ReviewQueue
             throw new \RuntimeException("Review item {$id} does not exist or is not open.");
         }
 
+        $this->wakeAfterCommit($id);
+
         return $this->find($id) ?? throw new \RuntimeException("Review item {$id} disappeared.");
+    }
+
+    /**
+     * Wakes the deliveries parked on the item once its close is committed (now, outside a transaction). The subject
+     * is this package's own, so no other consumer's deliveries wait on it.
+     */
+    private function wakeAfterCommit(int $id): void
+    {
+        $wake = function () use ($id): void {
+            try {
+                ($this->parking ?? new Parking(connection: $this->db))->wake(self::wakeSubject($id));
+            } catch (\Throwable) {
+                // The close stands; parked deliveries are still rechecked by the kernel's safety timer.
+            }
+        };
+        $connection = $this->connection();
+
+        if ($connection->transactionLevel() > 0 && method_exists($connection, 'afterCommit')) {
+            $connection->afterCommit($wake);
+        } else {
+            $wake();
+        }
     }
 
     private static function hydrate(object $row): ReviewItem
