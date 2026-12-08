@@ -6,6 +6,7 @@ namespace Elcreator\aFinaEfaktura\Invoice;
 
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Documents\DocumentRecipient;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\OperationNotSentException;
@@ -68,6 +69,25 @@ final class InvoiceIssuer
     ) {
     }
 
+    /**
+     * The recipient of the draft sent, kept with its attempt for the K44 record: the participant only when the attempt
+     * was decided for Peppol (the draft's own decision when none was given).
+     *
+     * @return array<string, ?string>
+     */
+    private static function recipient(InvoiceDraft $draft, ?bool $peppolExpected): array
+    {
+        $r = $draft->recipient;
+
+        if ($peppolExpected === null) {
+            return $r->toArray();
+        }
+
+        $participant = $peppolExpected ? $draft->participant : null;
+
+        return (new DocumentRecipient($r->name, $r->country, $r->companyId, $r->taxId, $r->vatId, $participant?->scheme, $participant?->value))->toArray();
+    }
+
     public static function key(Connection $connection, OrderSnapshot $order): string
     {
         return self::keyFor($connection, $order->source, $order->localId);
@@ -96,7 +116,7 @@ final class InvoiceIssuer
             $beforeNewAttempt?->__invoke();
             $draft = $build($this->clock->now());
             $intent = $this->intents->open($connection, $key, $order, $documentType, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(),
-                self::orderNumber($draft), $peppolExpected, $context);
+                self::orderNumber($draft), $peppolExpected, $context, self::recipient($draft, $peppolExpected));
         }
 
         $request = self::request($connection, $key, $order->source, $order->localId, $documentType);
@@ -133,7 +153,7 @@ final class InvoiceIssuer
 
                     $draft = $build($this->clock->now());
                     $intent = $this->intents->redate($intent, $order, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(), self::orderNumber($draft),
-                        $peppolExpected, $context);
+                        $peppolExpected, $context, self::recipient($draft, $peppolExpected));
                 } else {
                     $draft = $build($this->dated($connection, $intent->issueDate));
 
@@ -213,6 +233,12 @@ final class InvoiceIssuer
         $intent = $this->intents->find($connection, self::keyFor($connection, $source, $localId));
 
         return $intent !== null && $intent->status !== CreateIntents::FAILED ? $intent : null;
+    }
+
+    /** K44 holds the order's issued invoice: its attempt keeps the buyer no longer. */
+    public function recorded(Connection $connection, OrderSnapshot $order): void
+    {
+        $this->intents->forgetRecipient($connection, self::key($connection, $order));
     }
 
     /** The order's create intent in any state, null when none was recorded. */

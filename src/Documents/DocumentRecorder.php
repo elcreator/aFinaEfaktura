@@ -94,10 +94,11 @@ final class DocumentRecorder
 
     /**
      * @param \DateTimeImmutable|null $paidAt the capture that issued the invoice (`dates.payment`)
+     * @param DocumentRecipient|null $recipient the buyer as issued; null (not known) records nothing new
      * @return string the K44 document id
-     * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE
+     * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE, ISSUED_RECIPIENT_UNKNOWN (parked)
      */
-    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, bool $peppol, DocumentRecipient $recipient,
+    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, bool $peppol, ?DocumentRecipient $recipient,
         ?RecipientCheck $check = null, ?\DateTimeImmutable $paidAt = null): string
     {
         $existing = $this->queries->findByExternal(aFinaEfakturaServiceProvider::PROVIDER, $connection->id(), $connection->environment(), $invoice->id);
@@ -110,6 +111,13 @@ final class DocumentRecorder
             }
 
             return $existing->id;
+        }
+
+        // The recipient comes only from the issue time; the order as it is now never stands in for it.
+        if ($recipient === null) {
+            throw new ReviewRequired(ReviewRequired::ISSUED_RECIPIENT_UNKNOWN, "The buyer efaktura.sk invoice {$invoice->label()} was issued to is not known here, so it is not recorded in"
+                . ' aFina; nothing is sent and no payment is posted.', BuyerPayload::subjectKey($order), ['order_id' => $order->localId, 'invoice_id' => $invoice->id], true,
+                [['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId]]);
         }
 
         $pdf = null;

@@ -42,11 +42,20 @@ class InvoiceCommand extends Command
         $connection = null;
 
         try {
-            $route = $router->route($orders->snapshot($localId));
+            $snapshot = $orders->snapshot($localId);
+            $route = $router->route($snapshot);
             $connection = $connections->get($route->connectionId);
-            $order = $orders->read($connection, $localId);
-            $this->log($localId, $connection->id(), $reason);
-            $receipt = $exporter->export($connection, $order, $clients->forConnection($connection), InvoiceExporter::MANUAL, null, $clock->now());
+            $client = $clients->forConnection($connection);
+
+            // An order with an invoice, or a create in doubt, goes around the order's filters, as deliveries do.
+            if ($exporter->invoiced($connection, $snapshot->source, $localId)) {
+                $this->log($localId, $connection->id(), $reason);
+                $receipt = $exporter->exportInvoiced($connection, $orders, $snapshot->source, $localId, $client, InvoiceExporter::MANUAL, null, $clock->now());
+            } else {
+                $order = $orders->read($connection, $localId);
+                $this->log($localId, $connection->id(), $reason);
+                $receipt = $exporter->export($connection, $order, $client, InvoiceExporter::MANUAL, null, $clock->now());
+            }
         } catch (ReviewRequired $e) {
             $connection !== null && $reviews->settle($e, $connection);
             $this->error(Lang::get('console_invoice_review', ['code' => $e->errorCode, 'message' => $e->getMessage()]));

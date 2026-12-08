@@ -831,6 +831,85 @@ it('recovers a lost create of an order since cancelled or deleted: adopted, reco
     'deleted' => [['deleted' => true], 'deleted'],
 ]);
 
+it('records a recovered invoice in K44 with the buyer it was issued to, not the buyer the order names now', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->order)(['customer' => efakturaCustomer(['company' => 'Other Buyer s.r.o.', 'companyId' => '99000002', 'taxId' => '2099000002', 'vatId' => 'SK2099000002'])]);
+
+    $held = ($this->deliver)();
+    $recipient = ($this->document)($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()))->recipient;
+    $invoice = ($this->invoices)()[0];
+
+    expect([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and([$recipient->name, $recipient->companyId, $recipient->taxId, $recipient->vatId, $recipient->peppolId])
+        ->toBe(['Example Buyer s.r.o.', EFAKTURA_BUYER_ICO, EFAKTURA_BUYER_DIC, EFAKTURA_BUYER_VAT, '2099000001'])
+        ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent')
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(0);
+});
+
+it('keeps the buyer on the create attempt only until K44 records the invoice', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    $kept = json_decode((string) DB::table('efaktura_create_intents')->value('recipient'), true);
+    efakturaTravel($this->fake, 600);
+
+    ($this->deliver)();
+    $recipient = ($this->document)($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()))->recipient;
+
+    expect($kept['name'] ?? null)->toBe('Example Buyer s.r.o.')
+        ->and(DB::table('efaktura_create_intents')->value('recipient'))->toBeNull()
+        ->and($recipient->name)->toBe('Example Buyer s.r.o.');
+});
+
+it('records nothing in K44 when the buyer an invoice was issued to is not known, and parks for a review', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    DB::table('efaktura_create_intents')->update(['recipient' => null]);
+
+    $held = ($this->deliver)();
+    $review = DB::table('efaktura_reviews')->where('code', 'ISSUED_RECIPIENT_UNKNOWN')->first();
+
+    expect([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ISSUED_RECIPIENT_UNKNOWN'])
+        ->and($review)->not->toBeNull()
+        ->and(DB::table('afina_documents')->count())->toBe(0)
+        ->and($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()))->toBeNull()
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(0);
+});
+
+it('recovers with efaktura:invoice a manual create in doubt of an order since cancelled or deleted: adopted, recorded, held', function (array $change, string $field) {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->order)();
+    $run = fn () => efakturaRun(new \Elcreator\aFinaEfaktura\Console\InvoiceCommand(), ['order' => '1001', '--reason' => 'Issued at the counter'], $this->s['reader'], $this->s['router'],
+        $this->s['repo'], $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    [$doubt] = $run();
+    efakturaTravel($this->fake, 600);
+    ($this->order)($change);
+
+    [$code, $out] = $run();
+    $invoice = ($this->invoices)()[0];
+    $documentId = $this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder());
+    $review = DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->first();
+
+    expect($doubt)->toBe(1)
+        ->and($code)->toBe(1)
+        ->and($out)->toContain('ORDER_CHANGED_AFTER_ISSUE')
+        ->and(DB::table('efaktura_create_intents')->value('status'))->toBe('created')
+        ->and(($this->document)($documentId)->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED)
+        ->and(json_decode($review->details, true)['fields'])->toBe([$field])
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(0)
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($invoice['payments'])->toBe([]);
+})->with([
+    'cancelled' => [['status' => 5], 'cancelled'],
+    'deleted' => [['deleted' => true], 'deleted'],
+]);
+
 it('recovers a lost on_status create of an order since cancelled before the status filters', function () {
     ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
     $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,

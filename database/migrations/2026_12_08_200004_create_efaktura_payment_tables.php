@@ -9,7 +9,8 @@ use Illuminate\Support\Facades\Schema;
 /**
  * EF05: the payments the package posts (recorded before they are sent), named row locks, the start of a delivery's
  * recipient lookup window, and the attempt of an invoice create (a new `Idempotency-Key` after a proven unsent one).
- * No personal data: orders, invoices and payments are referred to by id only.
+ * No personal data: orders, invoices and payments are referred to by id only. The one exception is a create
+ * attempt's `recipient`, kept only until K44 records the issued invoice (then cleared).
  */
 return new class () extends Migration {
     public function up(): void
@@ -92,11 +93,19 @@ return new class () extends Migration {
                 $table->unsignedBigInteger('hold_review_id')->nullable();
             });
         }
+
+        // The recipient the attempt was issued to, so its K44 record names them and never the order as it is later.
+        // Personal data, kept only until K44 records the invoice or the attempt is proven unsent.
+        if (!Schema::hasColumn('efaktura_create_intents', 'recipient')) {
+            Schema::table('efaktura_create_intents', function (Blueprint $table) {
+                $table->text('recipient')->nullable();
+            });
+        }
     }
 
     public function down(): void
     {
-        foreach (['build_context', 'held_fingerprint', 'accepted_fingerprint', 'hold_review_id', 'peppol_expected', 'changed_fields', 'order_number'] as $column) {
+        foreach (['recipient', 'build_context', 'held_fingerprint', 'accepted_fingerprint', 'hold_review_id', 'peppol_expected', 'changed_fields', 'order_number'] as $column) {
             if (Schema::hasColumn('efaktura_create_intents', $column)) {
                 Schema::table('efaktura_create_intents', function (Blueprint $table) use ($column) {
                     $table->dropColumn($column);

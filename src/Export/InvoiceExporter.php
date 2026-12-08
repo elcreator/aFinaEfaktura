@@ -28,6 +28,7 @@ use Elcreator\aFinaEfaktura\Invoice\CreateIntent;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceDraft;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
+use Elcreator\aFinaEfaktura\Orders\OrderReader;
 use Elcreator\aFinaEfaktura\Payments\PaymentPoster;
 use Elcreator\aFinaEfaktura\Peppol\Eligibility;
 use Elcreator\aFinaEfaktura\Peppol\FirstTries;
@@ -132,8 +133,8 @@ final class InvoiceExporter
 
         $meta = $this->references->metadata($connection, $order);
         $peppol = ($meta['peppol']['expected'] ?? false) === true;
-        $documentId = $this->references->documentId($connection, $order) ?? $this->documents->record($connection, $order, $invoice, $peppol,
-            $this->recipient($connection, $order, $peppol), $check, $trigger === self::ON_PAYMENT ? $capture?->paidAt : null);
+        $documentId = $this->references->documentId($connection, $order) ?? $this->recordIssued($connection, $order, $invoice, $peppol, $check);
+        $this->issuer->recorded($connection, $order);
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->label(), 'document_id' => $documentId, 'peppol' => $peppol ? 'expected' : 'not_expected']
             + $receipt + array_filter(['adopted' => $invoice->adopted ?: null]);
         $sending = $peppol && ($meta['sent'] ?? false) !== true;
@@ -274,6 +275,41 @@ final class InvoiceExporter
     public function invoiced(Connection $connection, string $source, string $localId): bool
     {
         return $this->earlierCreate($connection, $source, $localId) !== null || $this->references->existsFor($connection, $source, $localId);
+    }
+
+    /**
+     * Exports an order that invoiced() names, around the order's filters: read whatever its state, and the hold gate
+     * holds a cancelled or deleted order before any send or payment. An order that cannot be read is recovered from
+     * its create intent alone. Deliveries and efaktura:invoice both come this way.
+     *
+     * @return array<string, mixed>
+     * @throws OrderRefused the order's own refusal, when there is no invoice to keep
+     */
+    public function exportInvoiced(Connection $connection, OrderReader $orders, string $source, string $localId, EfakturaClient $client, string $trigger,
+        ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null): array
+    {
+        $earlier = $this->earlierCreate($connection, $source, $localId);
+
+        // Any refusal of the order (unknown, no source, another environment) is recovered from the intent alone.
+        try {
+            $order = $orders->readAny($connection, $localId);
+        } catch (OrderRefused $e) {
+            if ($earlier !== null) {
+                $this->recoverFromIntent($connection, $earlier, $client, 'unreadable', $e->errorCode); // returns only when proven absent
+            }
+
+            throw $e;
+        }
+
+        if ($order->source !== $source) {
+            if ($earlier !== null) {
+                $this->recoverFromIntent($connection, $earlier, $client, 'unreadable', OrderRefused::ORDER_NOT_FOUND);
+            }
+
+            return ['skipped' => 'other_source', 'order_local_id' => $localId];
+        }
+
+        return $this->export($connection, $order, $client, $trigger, $capture, $triggerAt, $orders->state($connection, $order));
     }
 
     /** The order's create intent, pending (may have landed) or created; null when there is none or it failed. */
@@ -424,11 +460,17 @@ final class InvoiceExporter
     }
 
     /** The recipient as K44 names it: the order's buyer, with the participant when Peppol is expected. */
-    private function recipient(Connection $connection, OrderSnapshot $order, bool $peppol): DocumentRecipient
+    /**
+     * Records the issued invoice in K44 as it was issued, never as the order is now: the recipient and the payment
+     * date its create attempt stored; number, totals, currency and dates come from efaktura.sk's invoice.
+     */
+    private function recordIssued(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, bool $peppol, ?RecipientCheck $check): string
     {
-        $buyer = $this->buyers->build($connection, $order);
+        $intent = $this->issuer->intent($connection, $order);
+        $context = $intent?->buildContext ?? [];
+        $paidAt = ($context['trigger'] ?? null) === self::ON_PAYMENT && is_string($context['paid_at'] ?? null) ? new \DateTimeImmutable($context['paid_at']) : null;
 
-        return ParticipantId::recipient($buyer, $peppol ? ParticipantId::forBuyer($buyer->ids->dic, $connection->environment()) : null);
+        return $this->documents->record($connection, $order, $invoice, $peppol, $intent?->recipient === null ? null : DocumentRecipient::fromArray($intent->recipient), $check, $paidAt);
     }
 
     /**

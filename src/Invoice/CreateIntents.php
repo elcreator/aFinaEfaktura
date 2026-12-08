@@ -40,7 +40,7 @@ final class CreateIntents
 
     /** Records the first attempt unless one exists, and answers the stored intent. */
     public function open(Connection $connection, string $operationKey, OrderSnapshot $order, string $documentType, string $issueDate, string $payloadHash, \DateTimeImmutable $at,
-        ?string $orderNumber = null, ?bool $peppolExpected = null, array $context = []): CreateIntent
+        ?string $orderNumber = null, ?bool $peppolExpected = null, array $context = [], ?array $recipient = null): CreateIntent
     {
         $now = Carbon::instance($at);
         $this->db()->table(self::TABLE)->insertOrIgnore([
@@ -56,6 +56,7 @@ final class CreateIntents
             'order_number' => $orderNumber,
             'peppol_expected' => $peppolExpected,
             'build_context' => self::context($context),
+            'recipient' => self::recipient($recipient),
             'status' => self::PENDING,
             'attempt' => 1,
             'attempt_at' => $now,
@@ -68,7 +69,7 @@ final class CreateIntents
 
     /** A new attempt after a proven unsent one: another date, revision and hash, under the next key. */
     public function redate(CreateIntent $intent, OrderSnapshot $order, string $issueDate, string $payloadHash, \DateTimeImmutable $at, ?string $orderNumber = null,
-        ?bool $peppolExpected = null, array $context = []): CreateIntent
+        ?bool $peppolExpected = null, array $context = [], ?array $recipient = null): CreateIntent
     {
         $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::FAILED)->update([
             'issue_date' => $issueDate,
@@ -77,6 +78,7 @@ final class CreateIntents
             'order_number' => $orderNumber,
             'peppol_expected' => $peppolExpected,
             'build_context' => self::context($context),
+            'recipient' => self::recipient($recipient),
             'status' => self::PENDING,
             'attempt' => $intent->attempt + 1,
             'attempt_at' => Carbon::instance($at),
@@ -89,7 +91,14 @@ final class CreateIntents
     /** The attempt was proven not to have been sent. */
     public function unsent(CreateIntent $intent): void
     {
-        $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'updated_at' => Carbon::now()]);
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'recipient' => null, 'updated_at' => Carbon::now()]);
+    }
+
+    /** The recipient snapshot is dropped once K44 holds the issued document: it is kept no longer than that. */
+    public function forgetRecipient(Connection $connection, string $operationKey): void
+    {
+        $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('operation_key', $operationKey)->whereNotNull('recipient')
+            ->update(['recipient' => null, 'updated_at' => Carbon::now()]);
     }
 
     public function created(CreateIntent $intent, string $invoiceId): void
@@ -108,6 +117,12 @@ final class CreateIntents
     public function accept(CreateIntent $intent, string $fingerprint): void
     {
         $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['accepted_fingerprint' => $fingerprint, 'updated_at' => Carbon::now()]);
+    }
+
+    /** @param array<string, ?string>|null $recipient */
+    private static function recipient(?array $recipient): ?string
+    {
+        return $recipient === null ? null : json_encode($recipient, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
     /** @param array<string, ?string> $context */

@@ -213,38 +213,12 @@ final class InvoiceDelivery
     }
 
     /**
-     * An order that has an invoice, or a create that may have landed, goes around the order's filters: read whatever
-     * its state, and the exporter's hold gate holds a cancelled or deleted order before any send or payment. An order
-     * that cannot be read is recovered from its create intent alone.
-     *
      * @return array<string, mixed>
-     * @throws OrderRefused the order's own refusal, when there is no invoice to keep
+     * @throws OrderRefused
      */
     private function invoicedOrder(Connection $connection, string $source, string $localId, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt): array
     {
-        $client = $this->clients->forConnection($connection);
-        $earlier = $this->exporter->earlierCreate($connection, $source, $localId);
-
-        // Any refusal of the order (unknown, no source, another environment) is recovered from the intent alone.
-        try {
-            $order = $this->orders->readAny($connection, $localId);
-        } catch (OrderRefused $e) {
-            if ($earlier !== null) {
-                $this->exporter->recoverFromIntent($connection, $earlier, $client, 'unreadable', $e->errorCode); // returns only when proven absent
-            }
-
-            throw $e;
-        }
-
-        if ($order->source !== $source) {
-            if ($earlier !== null) {
-                $this->exporter->recoverFromIntent($connection, $earlier, $client, 'unreadable', OrderRefused::ORDER_NOT_FOUND);
-            }
-
-            return ['skipped' => 'other_source', 'order_local_id' => $localId];
-        }
-
-        return $this->exporter->export($connection, $order, $client, $trigger, $capture, $triggerAt, $this->orders->state($connection, $order));
+        return $this->exporter->exportInvoiced($connection, $this->orders, $source, $localId, $this->clients->forConnection($connection), $trigger, $capture, $triggerAt);
     }
 
     private function ourSource(Connection $connection, string $source): bool

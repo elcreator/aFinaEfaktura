@@ -326,7 +326,10 @@ each order:
    is held on `ORDER_CHANGED_AFTER_ISSUE`. Closing the review accepts that difference; a later other change opens a
    new review. Every order that has an invoice goes through this check, whatever its status; the cancelled and
    deleted filters apply only to orders without one. If the invoice's legal document is missing in aFina, nothing
-   is sent or posted (`LEGAL_DOCUMENT_MISSING`).
+   is sent or posted (`LEGAL_DOCUMENT_MISSING`). `efaktura:invoice` takes the same route as deliveries.
+   The K44 record describes the invoice as it was issued: number, totals and dates come from efaktura.sk, and the
+   buyer from the create attempt, which keeps it only until K44 has recorded the invoice. If that buyer is not known,
+   nothing is recorded and the delivery waits for a review (`ISSUED_RECIPIENT_UNKNOWN`).
 4. The invoice is recorded in aFina's legal documents (K44) before the send, with the recipient, the variable
    symbol and the `issue_by` deadline.
 5. The invoice is sent through Peppol after a preflight (`peppol.preflight`). Missing credits, a send day that has
