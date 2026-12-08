@@ -172,6 +172,39 @@ it('parks a payment of two orders on the one held for Peppol, and resumes it whe
         ->and(json_decode($resumed->wake_on, true))->not->toContain($wake);
 });
 
+it('wakes a payment parked for the invoice when efaktura:invoice issues it, and posts it with no new order event', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'delivery_date' => 'trigger_date']]);
+    $this->s['orders']->put(efakturaOrder());
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new \Elcreator\aFina\Delivery\DeliveryWorker($this->s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+        new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+    $paymentId = '0192a4f0-7c1e-7d3a-9b1e-00000000d003';
+    $payment = \Elcreator\aFina\Events\Payments\PaymentEvents::captured('afina', $paymentId, '2026-12-08T09:30:00.000Z',
+        new \Elcreator\aFina\Events\Money(5000, 'EUR'), 'final', 'card', 'ch-partial', 'test', [new \Elcreator\aFina\Events\Payments\PaymentAllocation(EFAKTURA_TEST_SOURCE, '1001', 5000)],
+        [], 'card', 'fact-partial', [], false, ['captured_at' => '2026-12-08T09:30:00.000Z', 'payment_id' => $paymentId]);
+    $row = fn () => DB::table('afina_deliveries')->where('event_id', $payment->event_id)->first();
+
+    $this->s['publisher']->publish($payment);
+    $worker();
+    $waiting = $row();
+    [$code] = efakturaRun(new \Elcreator\aFinaEfaktura\Console\InvoiceCommand(), ['order' => '1001', '--reason' => 'Issued at the counter'], $this->s['reader'], $this->s['router'],
+        $this->s['repo'], $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+    $worker();
+    $woken = $row();
+    efakturaRunOriginalJob($this->s);
+    $worker();
+    $invoice = array_values($this->fake->invoices())[0];
+
+    expect([$waiting->status, $waiting->park_code])->toBe(['parked', 'AWAITING_INVOICE'])
+        ->and($code)->toBe(0)
+        // The K44 record of the invoice woke it (the kernel wakes the document's linked orders); then the original did.
+        ->and($woken->sends)->toBe($waiting->sends + 1)
+        ->and([$woken->status, $woken->park_code])->toBe(['parked', 'AWAITING_SENT'])
+        ->and($row()->status)->toBe('succeeded')
+        ->and(array_column($invoice['payments'], 'amount_minor'))->toBe([5000]);
+});
+
 it('wakes a parked deposit when the final payment records the invoice, and posts both once the send is confirmed', function () {
     $this->s['orders']->put(efakturaOrder());
     $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());

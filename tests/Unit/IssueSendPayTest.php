@@ -1000,6 +1000,30 @@ it('accepts a difference with its closed review, and holds a later other change 
         ->and(($this->invoices)())->toHaveCount(1);
 });
 
+it('keeps the hold of an open review when the order goes back to a difference accepted earlier', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
+    ($this->deliver)(['amount' => 24600]);
+    $this->s['reviews']->resolve((int) DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->value('id'), 'operator-1', 'The invoice stands as issued.');
+    $accepted = ($this->deliver)(['amount' => 24600]);
+    ($this->order)(['lines' => [efakturaLine(['unit' => 30000])], 'total' => 36900]);
+    ($this->deliver)(['amount' => 36900]);
+    ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
+    efakturaRunOriginalJob($this->s);
+
+    $reverted = ($this->deliver)(['amount' => 24600]);
+    $invoice = $this->fake->invoice(($this->invoices)()[0]['id']);
+
+    expect($accepted->code)->toBe('AWAITING_SENT')
+        ->and([$reverted->kind, $reverted->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and(DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->orderBy('id')->pluck('status')->all())->toBe(['resolved', 'open'])
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
+        ->and($invoice['payments'])->toBe([]);
+});
+
 it('holds the payment of an invoiced order cancelled since, instead of refusing the order', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
     ($this->order)();

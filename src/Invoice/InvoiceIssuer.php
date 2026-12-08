@@ -237,14 +237,11 @@ final class InvoiceIssuer
         $review = $intent->holdReviewId === null ? null : $this->reviews->find($intent->holdReviewId);
         $open = $review !== null && $review->status === ReviewItem::OPEN;
 
-        if ($fields === []) {
+        $fingerprint = $fields === [] ? null : hash('sha256', $identity);
+
+        // No difference, or one accepted earlier: an open review of a later difference still holds.
+        if ($fingerprint === null || $fingerprint === $intent->acceptedFingerprint) {
             return $open && $intent->held() ? $this->hold($intent, $review->details) : null;
-        }
-
-        $fingerprint = hash('sha256', $identity);
-
-        if ($fingerprint === $intent->acceptedFingerprint) {
-            return null;
         }
 
         if ($review !== null && !$open && $fingerprint === $intent->heldFingerprint) {
