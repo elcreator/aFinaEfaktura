@@ -14,11 +14,15 @@ All notable changes to this package are recorded here. The format follows
   K44, in the order of efaktura.sk's times, under the invoice's lock), participant events in the connection's health,
   `efaktura:poll` with the job `efaktura.poll` (status reads by the send's age, `PEPPOL_STATUS_UNKNOWN` after 14 days,
   the Peppol event list from 2027), the tables `efaktura_sent_documents` and `efaktura_inbound_facts`, the settings
-  `webhooks.*`, `poll.events_minutes`, `poll.events_from` and `evidence.fetch`, and the OAuth scope `settings:update`.
+  `webhooks.*`, `poll.events_minutes`, `poll.events_from`, `poll.events_continuation`, `evidence.fetch` and
+  `evidence.max_wait_hours`, the review `PEPPOL_EVENTS_STUCK`, and the OAuth scope `settings:update`.
+- `docs/legal-basis.md`: the legal basis of the 2027-01-01 date and of the tax authority report, by entry ID
+  (`LB-SK-EINV-*`, unverified so far, with the owner questions).
 - `FakeEfaktura`: webhook endpoints with signed deliveries, delivery and report events by its clock (`tick()`),
   participant events on enrolment, the Peppol event list and delivery evidence, and the switches
   `webhook_resign_retries`, `webhook_live_mode`, `webhook_test_flag_required`, `fs_report_event_style`,
-  `fs_report_outcome`, `events_invoice_field`, `evidence_available`, `peppol_deliver_seconds` and `fs_report_seconds`.
+  `fs_report_outcome`, `events_invoice_field`, `evidence_available`, `peppol_deliver_seconds`, `fs_report_seconds` and
+  `events_continuation`.
   A route registered later overrides an earlier one of the same method and path.
 - Issuing, sending and payments (EF05): the invoice of a fully paid order is issued once (create intents,
   recovery of a lost answer by key or by the order's invoices), recorded in K44 before the send, sent through

@@ -31,7 +31,12 @@ return new class () extends Migration {
                 $table->string('state', 16)->nullable(); // the last Peppol send state read
                 $table->timestamp('settled_at')->nullable(); // the send is SENT or ERROR: no more status reads
                 $table->string('reporting', 16)->nullable(); // the last report state applied
-                $table->string('evidence', 16)->nullable(); // sent|delivered: the evidence reads made
+                $table->string('evidence', 16)->nullable(); // sent|delivered (stored), sent_none|delivered_none (given up)
+                // The stage being read again after a missing answer: since, tries, next read.
+                $table->string('evidence_want', 16)->nullable();
+                $table->timestamp('evidence_since')->nullable();
+                $table->unsignedInteger('evidence_tries')->default(0);
+                $table->timestamp('evidence_next_at')->nullable();
                 $table->timestamp('status_unknown_at')->nullable(); // PEPPOL_STATUS_UNKNOWN raised
                 $table->unsignedInteger('revision')->default(0);
                 $table->timestamps();

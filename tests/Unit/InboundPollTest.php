@@ -148,24 +148,117 @@ it('takes a lost report webhook from the event list, counts events of other invo
         ->and($this->fake->calls('GET', 'peppol/events')[1]->query['from'] ?? null)->toBe('2027-01-04T08:50:00Z');
 });
 
-it('never moves the window past a truncated page: it goes on from the latest event read, or stays put without one', function () {
+it('goes on after a truncated page from its last event, without the overlap, and overlaps again after a complete one', function () {
     efakturaFreeze($this->fake, '2027-01-04T09:00:00Z');
-    $events = [['id' => 'e1', 'type' => 'fs_report.accepted', 'invoice_id' => 'x', 'occurred_at' => '2027-01-03T12:00:00Z']];
-    $this->fake->route('GET', '/peppol/events', function () use (&$events) {
-        return FakeResponse::json(200, ['data' => $events], ['X-Events-Truncated' => 'true']);
+    $pages = [
+        [[['id' => 'e2', 'type' => 'fs_report.accepted', 'invoice_id' => 'x', 'occurred_at' => '2027-01-03T12:00:05Z'],
+            ['id' => 'e1', 'type' => 'fs_report.accepted', 'invoice_id' => 'x', 'occurred_at' => '2027-01-03T12:00:00Z']], true],
+        [[], false],
+        [[], false],
+    ];
+    $this->fake->route('GET', '/peppol/events', function () use (&$pages) {
+        [$rows, $truncated] = array_shift($pages);
+
+        return FakeResponse::json(200, ['data' => $rows], $truncated ? ['X-Events-Truncated' => 'true'] : []);
     });
 
-    $first = ($this->poll)();
+    $first = $this->s['poller']->run($this->connection, true);
     $after = $this->s['checkpoints']->get(($this->scope)())->cursor;
-    $events = [];
-    $stuck = $this->s['poller']->run($this->connection, true);
-    $kept = $this->s['checkpoints']->get(($this->scope)())->cursor;
+    $this->s['poller']->run($this->connection);
+    $complete = $this->s['checkpoints']->get(($this->scope)())->cursor;
+    $this->s['poller']->run($this->connection, true);
+    $from = array_map(fn ($call) => $call->query['from'] ?? null, $this->fake->calls('GET', 'peppol/events'));
 
     expect($first['events_saved'])->toBeTrue()
-        ->and($after['since'])->toBe('2027-01-03 12:00:00')
-        ->and($stuck['events_stuck'])->toBeTrue()
-        ->and($kept['since'])->toBe('2027-01-03 12:00:00')
-        ->and($kept['next_at'])->toBe('2027-01-04 09:15:00');
+        ->and($after)->toMatchArray(['since' => '2027-01-03 12:00:05', 'after_id' => 'e2', 'truncated' => true, 'next_at' => '2027-01-04 09:00:00'])
+        ->and($complete)->toMatchArray(['since' => '2027-01-04 09:00:00', 'after_id' => null, 'truncated' => false])
+        ->and($from)->toBe(['2027-01-03T08:45:00Z', '2027-01-03T12:00:05Z', '2027-01-04T08:45:00Z']);
+});
+
+it('raises PEPPOL_EVENTS_STUCK once and keeps the cursor when a full page sits in the second it started at', function (string $fraction) {
+    efakturaFreeze($this->fake, '2027-01-04T09:00:00Z');
+    // The first read starts a day and 15 minutes back; later fractions of that second are no progress.
+    $rows = array_map(static fn (int $i) => ['id' => sprintf('e%04d', $i), 'type' => 'fs_report.accepted', 'invoice_id' => 'x',
+        'occurred_at' => '2027-01-03T08:45:00' . ($fraction === '' ? '' : '.' . sprintf('%03d', min(999, $i))) . 'Z'], range(1, 1000));
+    $this->fake->route('GET', '/peppol/events', fn () => FakeResponse::json(200, ['data' => $rows], ['X-Events-Truncated' => 'true']));
+
+    $first = $this->s['poller']->run($this->connection, true);
+    $kept = $this->s['checkpoints']->get(($this->scope)())->cursor;
+    $again = $this->s['poller']->run($this->connection, true);
+    $reviews = DB::table('efaktura_reviews')->where('code', ReviewRequired::PEPPOL_EVENTS_STUCK)->get();
+
+    expect($first)->toMatchArray(['events_stuck' => true, 'events_review' => ReviewRequired::PEPPOL_EVENTS_STUCK, 'events_saved' => true])
+        ->and($again['events_stuck'])->toBeTrue()
+        ->and($again)->not->toHaveKey('events_review')
+        ->and($kept)->toMatchArray(['since' => '2027-01-03 08:45:00', 'truncated' => true])
+        ->and($this->s['checkpoints']->get(($this->scope)())->cursor['since'])->toBe('2027-01-03 08:45:00')
+        ->and($this->fake->calls('GET', 'peppol/events')[1]->query['from'] ?? null)->toBe('2027-01-03T08:45:00Z')
+        ->and($reviews)->toHaveCount(1)
+        ->and((int) $reviews[0]->count)->toBe(1);
+})->with(['whole seconds' => [''], 'with milliseconds' => ['ms']]);
+
+it('pages more than a thousand events in the overlap: the cursor moves on, nothing is skipped, repeats apply once', function (?string $continuation, int $dense) {
+    efakturaFreeze($this->fake, '2027-01-04T09:00:00Z');
+    ($this->boot)(['poll' => ['minutes' => 5, 'events_minutes' => 60, 'events_from' => '2027-01-01', 'events_continuation' => $continuation]]);
+    $this->fake->switch('events_continuation', $continuation);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->poll)(300);
+    $since = $this->fake->now()->getTimestamp();
+    $events = &$this->fake->state()->organizations[FakeEfaktura::ORG]['events'];
+    $ids = [];
+
+    // `$dense` events in one second of the overlap, then 900 spread over its other seconds, and the invoice's report last.
+    for ($i = 0; $i < $dense + 900; $i++) {
+        $ids[] = $id = sprintf('ev-d%05d', $i);
+        $events[] = ['id' => $id, 'type' => 'fs_report.submitted', 'invoice_id' => 'not-ours', 'at' => $since - 800 + ($i < $dense ? 0 : intdiv($i - $dense, 2) + 1)];
+    }
+
+    $ids[] = 'ev-zz';
+    $events[] = ['id' => 'ev-zz', 'type' => 'fs_report.accepted', 'invoice_id' => $invoiceId, 'at' => $since - 1];
+    unset($events);
+    // Pages until the list is complete; the first read is forced, the next pages are due at once.
+    $drain = function (): array {
+        $this->fake->state()->servedEvents = [];
+        $receipts = [];
+
+        do {
+            $receipts[] = $this->s['poller']->run($this->connection, $receipts === []);
+            efakturaWork($this->s);
+        } while (($this->s['checkpoints']->get(($this->scope)())->cursor['truncated'] ?? false) && count($receipts) < 10);
+
+        return [$receipts, $this->fake->state()->servedEvents];
+    };
+
+    [$receipts, $served] = $drain();
+    [$again, $servedAgain] = $drain();
+
+    expect(count($receipts))->toBeGreaterThan(1)->toBeLessThan(10)
+        ->and(array_filter(array_column($receipts, 'events_stuck')))->toBe([])
+        ->and(array_values(array_unique($served)))->toEqualCanonicalizing($ids)
+        ->and(array_values(array_unique($servedAgain)))->toEqualCanonicalizing($ids)
+        ->and(array_sum(array_column($again, 'reports')))->toBeGreaterThanOrEqual(1)
+        ->and(DB::table(InboundFacts::TABLE)->where('source', InboundFacts::SOURCE_EVENTS)->count())->toBe(1)
+        ->and(($this->document)($documentId)->status(DocumentStatus::REPORTING))->toBe('reported')
+        ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::PEPPOL_EVENTS_STUCK)->count())->toBe(0);
+})->with([
+    'by time, 600 in one second' => [null, 600],
+    'after an id, 1200 in one second' => ['after_id', 1200],
+]);
+
+it('stops without a way to page a second of more than a thousand events, and raises the review instead of looping', function () {
+    efakturaFreeze($this->fake, '2027-01-04T09:00:00Z');
+    ($this->send)();
+    ($this->poll)(300);
+    $at = $this->fake->now()->getTimestamp() - 900;
+
+    for ($i = 0; $i < 1200; $i++) {
+        $this->fake->state()->organizations[FakeEfaktura::ORG]['events'][] = ['id' => sprintf('ev-d%05d', $i), 'type' => 'fs_report.submitted', 'invoice_id' => 'not-ours', 'at' => $at];
+    }
+
+    $receipt = $this->s['poller']->run($this->connection, true);
+
+    expect($receipt)->toMatchArray(['events' => 1000, 'events_stuck' => true, 'events_review' => ReviewRequired::PEPPOL_EVENTS_STUCK])
+        ->and($this->s['checkpoints']->get(($this->scope)())->cursor['since'])->toBe('2027-01-04 08:50:00');
 });
 
 it('does not save its window over one another run saved meanwhile', function () {
@@ -180,6 +273,84 @@ it('does not save its window over one another run saved meanwhile', function () 
 
     expect($receipt['events_saved'])->toBeFalse()
         ->and($this->s['checkpoints']->get(($this->scope)())->cursor['since'])->toBe('2027-01-04 08:59:00');
+});
+
+// ---- Evidence --------------------------------------------------------------------------------------------------
+
+it('marks an evidence stage done only once its file is stored, and has the poller read a missing one again with backoff', function () {
+    $this->fake->switch('evidence_available', false)->switch('peppol_deliver_seconds', null);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->poll)(300);
+    $missing = $this->s['sent']->find($this->connection->id(), $invoiceId);
+    $early = ($this->poll)(200);
+    $due = ($this->poll)(100);
+    $again = $this->s['sent']->find($this->connection->id(), $invoiceId);
+    $this->fake->switch('evidence_available', true);
+    $stored = ($this->poll)(600);
+    $row = $this->s['sent']->find($this->connection->id(), $invoiceId);
+    $files = array_filter(($this->document)($documentId)->files, static fn ($f) => $f->role === \Elcreator\aFina\Documents\DocumentFile::DELIVERY_EVIDENCE);
+
+    expect($missing->evidence)->toBeNull()
+        ->and($missing->evidence_want)->toBe(SentDocuments::EVIDENCE_SENT)
+        ->and((int) $missing->evidence_tries)->toBe(1)
+        ->and($missing->evidence_next_at)->toBe('2026-12-08 10:10:00')
+        ->and($early['evidence'] ?? [])->toBe([])
+        ->and($due['evidence'] ?? [])->toBe([$invoiceId])
+        ->and((int) $again->evidence_tries)->toBe(2)
+        ->and($again->evidence_next_at)->toBe('2026-12-08 10:20:00')
+        ->and($stored['evidence'] ?? [])->toBe([$invoiceId])
+        ->and($row->evidence)->toBe(SentDocuments::EVIDENCE_SENT)
+        ->and($row->evidence_want)->toBeNull()
+        ->and($row->evidence_next_at)->toBeNull()
+        ->and($files)->toHaveCount(1);
+});
+
+it('gives an evidence stage up after evidence.max_wait_hours, records it, and reads it no more', function () {
+    ($this->boot)(['evidence' => ['fetch' => true, 'max_wait_hours' => 1]]);
+    $this->fake->switch('evidence_available', false)->switch('peppol_deliver_seconds', null);
+    [$invoiceId] = ($this->send)();
+    ($this->poll)(300);
+
+    for ($i = 0; $i < 3; $i++) {
+        ($this->poll)(1800);
+    }
+
+    $row = $this->s['sent']->find($this->connection->id(), $invoiceId);
+    $reads = count($this->fake->calls('GET', "peppol/sent/{$invoiceId}/evidence"));
+    ($this->poll)(86400);
+
+    expect($row->evidence)->toBe(SentDocuments::EVIDENCE_SENT_NONE)
+        ->and($row->evidence_want)->toBeNull()
+        ->and($row->evidence_next_at)->toBeNull()
+        ->and($reads)->toBe(3)
+        ->and(count($this->fake->calls('GET', "peppol/sent/{$invoiceId}/evidence")))->toBe($reads)
+        ->and($this->s['sent']->evidenceDue($this->connection->id(), $this->fake->now(), 10))->toBe([]);
+});
+
+it('drops a pending evidence retry once evidence.fetch is switched off, so the poller stops queueing it', function () {
+    $this->fake->switch('evidence_available', false)->switch('peppol_deliver_seconds', null);
+    [$invoiceId] = ($this->send)();
+    ($this->poll)(300);
+    $pending = $this->s['sent']->find($this->connection->id(), $invoiceId);
+    ($this->boot)(['evidence' => ['fetch' => false, 'max_wait_hours' => 24]]);
+    $due = ($this->poll)(300);
+    $row = $this->s['sent']->find($this->connection->id(), $invoiceId);
+    $later = ($this->poll)(7200);
+
+    expect($pending->evidence_want)->toBe(SentDocuments::EVIDENCE_SENT)
+        ->and($due['evidence'] ?? [])->toBe([$invoiceId])
+        ->and($row->evidence_want)->toBeNull()
+        ->and($row->evidence_next_at)->toBeNull()
+        ->and($later['evidence'] ?? [])->toBe([]);
+});
+
+it('keeps a queued evidence read when a webhook hint joins it', function () {
+    $job = $this->s['inboundJob'];
+    $hint = ['kind' => InboundJob::KIND_DOCUMENT, 'connection_id' => 'c', 'invoice_id' => 'i'];
+
+    expect($job->mergePending($hint + ['evidence' => true], $hint))->toBe($hint + ['evidence' => true])
+        ->and($job->mergePending($hint, $hint + ['evidence' => true]))->toBe($hint + ['evidence' => true])
+        ->and($job->mergePending($hint, $hint))->toBe($hint);
 });
 
 // ---- Wiring ----------------------------------------------------------------------------------------------------

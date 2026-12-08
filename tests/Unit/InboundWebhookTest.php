@@ -493,3 +493,31 @@ it('sets the participant deactivated, and clears the flags on reception moved fo
         ->and($check->message)->toContain('peppol_inactive')
         ->and(array_filter(array_map(fn ($f) => $this->s['flags']->at($this->connection->id(), $f), ConnectionFlags::PARTICIPANT)))->toBe([]);
 });
+
+it('stores a review with the facts it comes from: a failed review leaves the fact to the retry, which raises it once', function () {
+    efakturaInstallWebhook($this->s);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    $connection = efakturaFresh($this->s, $this->connection);
+    $report = ($this->body)(['invoiceId' => $invoiceId], 'peppol.document.fs_report_rejected');
+    // The review cannot be stored while its table is away.
+    \Illuminate\Support\Facades\Schema::rename('efaktura_reviews', 'efaktura_reviews_away');
+
+    $this->s['intake']->handle($connection->publicId(), ($this->sign)($report, null, null, 'whd-r1'));
+    efakturaWork($this->s, 1);
+    $pending = DB::table(InboundFacts::TABLE)->whereNull('applied_at')->count();
+    $during = ($this->document)($documentId)->status(DocumentStatus::REPORTING);
+    \Illuminate\Support\Facades\Schema::rename('efaktura_reviews_away', 'efaktura_reviews');
+    efakturaTravel($this->fake, 3600);
+    efakturaWork($this->s);
+    efakturaTravel($this->fake, 3600);
+    efakturaWork($this->s);
+    $reviews = DB::table('efaktura_reviews')->where('code', ReviewRequired::REPORT_REJECTED)->get();
+
+    expect($pending)->toBe(1)
+        ->and($during)->not->toBe('rejected')
+        ->and($reviews)->toHaveCount(1)
+        ->and((int) $reviews[0]->count)->toBe(1)
+        ->and(($this->document)($documentId)->status(DocumentStatus::REPORTING))->toBe('rejected')
+        ->and(DB::table(InboundFacts::TABLE)->whereNull('applied_at')->count())->toBe(0);
+});

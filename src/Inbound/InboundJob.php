@@ -21,6 +21,7 @@ use Elcreator\aFina\Jobs\JobHandlerInterface;
 use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Jobs\JobRequest;
 use Elcreator\aFina\Jobs\JobRuntime;
+use Elcreator\aFina\Jobs\MergesPendingPayload;
 use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
@@ -52,18 +53,25 @@ use Illuminate\Support\Facades\DB;
  * - applies the recorded facts in the order of the provider's times: `delivered` (the buyer's access point received
  *   it; the only source is the webhook) with the Peppol message and transaction ids, a failed delivery, and the
  *   tax authority's report state (`REPORT_REJECTED` on a rejection);
- * - keeps the delivery evidence (A.16) after `SENT` and after the delivery ended, at most twice;
- * - all K44 writes under the invoice's named lock, no call to efaktura.sk inside the transaction.
+ * - keeps the delivery evidence (A.16) after `SENT` and after the delivery ended. A stage counts as done only once
+ *   its file is stored; a 404, an empty answer or a failure sets `evidence_next_at` with backoff
+ *   (EVIDENCE_FIRST_SECONDS doubling up to EVIDENCE_MAX_SECONDS), where the poller queues the read again (payload
+ *   `evidence`), until `evidence.max_wait_hours` after the first try; then the stage is recorded as given up
+ *   (`sent_none`, `delivered_none`);
+ * - all K44 writes, the facts marked applied and the reviews they raise commit together under the invoice's named
+ *   lock (a failed review leaves the facts to be applied again), no call to efaktura.sk inside the transaction.
  *
  * Kind `org`: the latest participant fact sets the connection's participant flags, then the connection is checked
  * again (its organisation snapshot and health).
  */
-final class InboundJob implements JobHandlerInterface
+final class InboundJob implements JobHandlerInterface, MergesPendingPayload
 {
     public const TYPE = 'efaktura.inbound';
     public const KIND_DOCUMENT = 'doc';
     public const KIND_ORGANIZATION = 'org';
     public const ATTEMPTS = 8;
+    public const EVIDENCE_FIRST_SECONDS = 300;
+    public const EVIDENCE_MAX_SECONDS = 21600;
 
     /**
      * @param (\Closure(Connection): void)|null $check runs the connection's check and records it (ConnectionManager::test)
@@ -116,7 +124,7 @@ final class InboundJob implements JobHandlerInterface
         }
 
         try {
-            return JobOutcome::succeeded($this->document($connection, $document, $invoiceId));
+            return JobOutcome::succeeded($this->document($connection, $document, $invoiceId, ($p['evidence'] ?? false) === true));
         } catch (RateLimited $e) {
             return JobOutcome::retry($e->getMessage(), max(1, $e->retryAfterSeconds));
         } catch (ConnectionInactive $e) {
@@ -131,7 +139,7 @@ final class InboundJob implements JobHandlerInterface
     }
 
     /** @return array<string, mixed> the receipt */
-    private function document(Connection $connection, LegalDocument $document, string $invoiceId): array
+    private function document(Connection $connection, LegalDocument $document, string $invoiceId, bool $evidenceDue): array
     {
         $order = $document->linksOf(DocumentLink::ORDER)[0] ?? null;
         $source = $order?->source ?? '';
@@ -164,27 +172,12 @@ final class InboundJob implements JobHandlerInterface
         $pending = $this->facts->pending($connection->id(), $invoiceId);
         $deliveryEnded = in_array($document->status(DocumentStatus::DELIVERY), [DocumentStatus::DELIVERED, DocumentStatus::FAILED], true)
             || array_filter($pending, static fn (object $f) => in_array($f->kind, [InboundFacts::DELIVERED, InboundFacts::DELIVERY_FAILED], true)) !== [];
-        $stage = $row?->evidence;
-        $want = match (true) {
-            !$accepted || !$peppol || !(bool) $this->settings->get($connection, 'evidence.fetch', true) => null,
-            $deliveryEnded && $stage !== SentDocuments::EVIDENCE_DELIVERED => SentDocuments::EVIDENCE_DELIVERED,
-            $stage === null => SentDocuments::EVIDENCE_SENT,
-            default => null,
-        };
-        $evidence = null;
-
-        if ($want !== null) {
-            try {
-                $evidence = $this->transport->evidence($connection, $invoiceId) ?? [];
-            } catch (EfakturaException) {
-                $want = null; // read again next time
-            }
-        }
+        [$want, $evidence, $evidenceRow] = $this->evidence($connection, $invoiceId, $row, $accepted && $peppol, $deliveryEnded, $evidenceDue, $now);
 
         $receipt = ['invoice_id' => $invoiceId];
         $reviews = [];
 
-        DB::connection()->transaction(function () use ($connection, $document, $invoice, $invoiceId, $subjectKey, $status, $ubl, $want, $evidence, $row, &$receipt, &$reviews): void {
+        DB::connection()->transaction(function () use ($connection, $document, $invoice, $invoiceId, $subjectKey, $status, $ubl, $want, $evidence, $evidenceRow, $row, &$receipt, &$reviews): void {
             DocumentRecorder::lock($connection->id(), $invoiceId);
 
             if ($status !== null) {
@@ -217,20 +210,25 @@ final class InboundJob implements JobHandlerInterface
 
             $this->facts->applied($applied);
 
-            if ($want !== null && is_array($evidence) && $evidence !== []) {
+            if ($want !== null && $evidence !== null) {
                 $this->keepEvidence($document->id, $invoice, $evidence);
-                $receipt['evidence'] = $want;
+            }
+
+            if ($evidenceRow !== []) {
+                $receipt['evidence'] = $evidenceRow['evidence'] ?? 'retry';
             }
 
             if ($row !== null) {
-                $this->remember($connection->id(), $invoiceId, $this->queries->find($document->id) ?? $document, $status, $want);
+                $this->remember($connection->id(), $invoiceId, $this->queries->find($document->id) ?? $document, $status, $evidenceRow);
+            }
+
+            // In the same transaction: a review that cannot be stored undoes the facts' application, and the retry
+            // raises it again.
+            foreach ($reviews as $review) {
+                $this->reviews->settle($review, $connection);
+                $receipt['reviews'][] = $review->errorCode;
             }
         });
-
-        foreach ($reviews as $review) {
-            $this->reviews->settle($review, $connection);
-            $receipt['reviews'][] = $review->errorCode;
-        }
 
         $current = $this->queries->find($document->id) ?? $document;
 
@@ -257,7 +255,8 @@ final class InboundJob implements JobHandlerInterface
      * Writes what the run saw to the invoice's watch row: a settled send is read no more. The poller moves
      * `next_poll_at` without the invoice's lock, so a change it made between is read again (revision check).
      */
-    private function remember(string $connectionId, string $invoiceId, LegalDocument $current, ?PeppolStatus $status, ?string $evidence): void
+    /** @param array<string, mixed> $evidence the evidence columns to write */
+    private function remember(string $connectionId, string $invoiceId, LegalDocument $current, ?PeppolStatus $status, array $evidence): void
     {
         $final = in_array($current->status(DocumentStatus::SUBMISSION), [DocumentStatus::ACCEPTED, DocumentStatus::FAILED], true)
             || $current->status(DocumentStatus::DELIVERY) === DocumentStatus::FAILED;
@@ -270,11 +269,71 @@ final class InboundJob implements JobHandlerInterface
                 'settled_at' => $final ? ($row->settled_at ?? SentDocuments::utc($this->clock->now())) : null,
                 'next_poll_at' => $final ? null : $row->next_poll_at,
                 'reporting' => $current->status(DocumentStatus::REPORTING) ?? $row->reporting,
-                'evidence' => $evidence ?? $row->evidence,
-            ])) {
+            ] + $evidence)) {
                 return;
             }
         }
+    }
+
+    /**
+     * The evidence stage this run wants and its read (outside any transaction): after `SENT` the stage `sent`, after
+     * the delivery ended `delivered`. After a missing answer it is read again only once its time has come or the
+     * poller queued the read (`$due`).
+     *
+     * @return array{0: ?string, 1: ?array<array-key, mixed>, 2: array<string, mixed>} the stage stored, its evidence,
+     *         and the row's evidence columns to write
+     */
+    private function evidence(Connection $connection, string $invoiceId, ?object $row, bool $sent, bool $deliveryEnded, bool $due, \DateTimeImmutable $now): array
+    {
+        $stage = $row?->evidence;
+        $want = match (true) {
+            $row === null || !$sent || !(bool) $this->settings->get($connection, 'evidence.fetch', true) => null,
+            $deliveryEnded && !in_array($stage, [SentDocuments::EVIDENCE_DELIVERED, SentDocuments::EVIDENCE_DELIVERED_NONE], true) => SentDocuments::EVIDENCE_DELIVERED,
+            $stage === null => SentDocuments::EVIDENCE_SENT,
+            default => null,
+        };
+
+        if ($want === null) {
+            // A retry left over (evidence.fetch switched off, the stage done another way) is dropped.
+            return [null, null, $row !== null && $row->evidence_want !== null
+                ? ['evidence_want' => null, 'evidence_since' => null, 'evidence_tries' => 0, 'evidence_next_at' => null] : []];
+        }
+
+        $same = $row->evidence_want === $want;
+        $next = $same ? SentDocuments::time($row->evidence_next_at) : null;
+
+        if (!$due && $next !== null && $next > $now) {
+            return [null, null, []];
+        }
+
+        try {
+            $evidence = $this->transport->evidence($connection, $invoiceId);
+        } catch (EfakturaException) {
+            $evidence = null;
+        }
+
+        if (is_array($evidence) && $evidence !== []) {
+            return [$want, $evidence, ['evidence' => $want, 'evidence_want' => null, 'evidence_since' => null, 'evidence_tries' => 0, 'evidence_next_at' => null]];
+        }
+
+        $since = ($same ? SentDocuments::time($row->evidence_since) : null) ?? $now;
+        $tries = ($same ? (int) $row->evidence_tries : 0) + 1;
+
+        if ($now->getTimestamp() - $since->getTimestamp() >= max(1, (int) $this->settings->get($connection, 'evidence.max_wait_hours', 24)) * 3600) {
+            // Given up, and recorded: the stage is not read again.
+            return [null, null, ['evidence' => $want === SentDocuments::EVIDENCE_SENT ? SentDocuments::EVIDENCE_SENT_NONE : SentDocuments::EVIDENCE_DELIVERED_NONE,
+                'evidence_want' => null, 'evidence_since' => null, 'evidence_tries' => $tries, 'evidence_next_at' => null]];
+        }
+
+        $next = $now->modify('+' . min(self::EVIDENCE_MAX_SECONDS, self::EVIDENCE_FIRST_SECONDS * 2 ** min(16, $tries - 1)) . ' seconds');
+
+        return [null, null, ['evidence_want' => $want, 'evidence_since' => SentDocuments::utc($since), 'evidence_tries' => $tries, 'evidence_next_at' => SentDocuments::utc($next)]];
+    }
+
+    /** A webhook's hint that joins a queued evidence read keeps the read. */
+    public function mergePending(array $older, array $newer): array
+    {
+        return array_replace($older, $newer) + (($older['evidence'] ?? false) === true ? ['evidence' => true] : []);
     }
 
     /**

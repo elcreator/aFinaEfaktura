@@ -92,9 +92,14 @@ final class FakeWebhooks
         }
 
         $field = (string) $this->fake->switchValue('events_invoice_field');
-        $rows = array_values(array_filter($this->fake->organization($org)['events'] ?? [], static fn (array $e) => $e['at'] >= $from && $e['at'] <= $to));
+        $param = $this->fake->switchValue('events_continuation');
+        $after = is_string($param) && is_string($request->query[$param] ?? null) ? $request->query[$param] : null;
+        $rows = array_values(array_filter($this->fake->organization($org)['events'] ?? [], static fn (array $e) => $e['at'] >= $from && $e['at'] <= $to
+            && ($after === null || $e['at'] > $from || strcmp((string) $e['id'], $after) > 0)));
         usort($rows, static fn (array $a, array $b) => [$a['at'], $a['id']] <=> [$b['at'], $b['id']]);
         $truncated = count($rows) > $limit;
+        // What was served, for a test to tell that paging skipped nothing.
+        array_push($this->fake->state()->servedEvents, ...array_column(array_slice($rows, 0, $limit), 'id'));
         $rows = array_map(static fn (array $e) => ['id' => $e['id'], 'type' => $e['type'], $field => $e['invoice_id'], 'occurred_at' => gmdate('Y-m-d\TH:i:s\Z', $e['at'])],
             array_slice($rows, 0, $limit));
 

@@ -16,6 +16,7 @@ use Elcreator\aFinaEfaktura\Http\EfakturaClients;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Clock;
 use Elcreator\aFinaEfaktura\Support\Settings;
+use Illuminate\Support\Facades\DB;
 
 /**
  * One poll of a connection (spec §16.2), queued by the scheduler tick as the job `efaktura.poll`:
@@ -23,11 +24,12 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * - the sent invoices whose next status read has come (SentDocuments: by the send's age) get the job
  *   `efaktura.inbound` of the invoice, the same job and key webhooks queue, so an overlap is one read; past 14 days
  *   the review PEPPOL_STATUS_UNKNOWN is raised once and the invoice is read no more;
- * - from `poll.events_from` on, the Peppol event list (`GET peppol/events`, A.17) insures against a lost report
+ * - from `poll.events_from` on (LB-SK-EINV-START), the Peppol event list (`GET peppol/events`, A.17) insures against a lost report
  *   webhook: every `poll.events_minutes` while a sent invoice younger than 30 days waits for a final report state,
- *   else once a day. The window starts 15 minutes before the last one ended (replays are harmless) and never moves
- *   past a truncated page; the cursor (`afinaefaktura/<conn>/poll`, `events`) is saved only while its revision is the
- *   one read, and no database lock is held during the call. An event of one of the package's invoices becomes a
+ *   else once a day. The cursor is the last event processed (time, id): after a complete page the window starts 15
+ *   minutes earlier (replays are harmless), after a truncated one exactly there (events()); it is saved
+ *   (`afinaefaktura/<conn>/poll`, `events`) only while its revision is the one read, and no database lock is held
+ *   during the call. An event of one of the package's invoices becomes a
  *   `reporting` fact and that invoice's job; one that names no invoice is only counted.
  */
 final class Poller
@@ -37,6 +39,7 @@ final class Poller
     public const FAILURE_MINUTES = 15;
     public const DAILY_MINUTES = 1440;
     public const EVENT_LIMIT = 1000;
+    public const EVIDENCE_LEASE_MINUTES = 60;
 
     public function __construct(
         private readonly EfakturaClients $clients,
@@ -74,10 +77,20 @@ final class Poller
             $next = SentDocuments::nextPoll(SentDocuments::time((string) $row->sent_at) ?? $now, $now, $minutes);
 
             if ($next === null) {
-                if ($row->status_unknown_at === null && $this->sent->update($row, ['next_poll_at' => null, 'status_unknown_at' => SentDocuments::utc($now)])) {
+                // The mark and its review commit together: a failed review leaves the row to be read again.
+                $raised = $row->status_unknown_at === null && DB::connection()->transaction(function () use ($row, $now, $connection): bool {
+                    if (!$this->sent->update($row, ['next_poll_at' => null, 'status_unknown_at' => SentDocuments::utc($now)])) {
+                        return false;
+                    }
+
                     $this->reviews->settle(new ReviewRequired(ReviewRequired::PEPPOL_STATUS_UNKNOWN, "efaktura.sk has not confirmed or refused the Peppol send of invoice {$row->invoice_id} within 14 days;"
                         . ' its status is read no more. Check it in efaktura.sk.', (string) ($row->subject_key ?: ReviewQueue::subject('document:' . $row->document_id)),
                         ['invoice_id' => (string) $row->invoice_id, 'document_id' => (string) $row->document_id]), $connection);
+
+                    return true;
+                });
+
+                if ($raised) {
                     $receipt['status_unknown'][] = (string) $row->invoice_id;
                 }
 
@@ -88,6 +101,14 @@ final class Poller
             if ($this->sent->update($row, ['next_poll_at' => SentDocuments::utc($next), 'polls' => (int) $row->polls + 1])) {
                 $this->queue->document($connection, (string) $row->invoice_id);
                 $receipt['queued'][] = (string) $row->invoice_id;
+            }
+        }
+
+        foreach ($this->sent->evidenceDue($connection->id(), $now, self::BATCH) as $row) {
+            // A lease: if the read is lost on the way, it is queued again after it; the job sets the real next time.
+            if ($this->sent->update($row, ['evidence_next_at' => SentDocuments::utc($now->modify('+' . self::EVIDENCE_LEASE_MINUTES . ' minutes'))])) {
+                $this->queue->document($connection, (string) $row->invoice_id, true);
+                $receipt['evidence'][] = (string) $row->invoice_id;
             }
         }
 
@@ -110,7 +131,18 @@ final class Poller
         return $next === null || $next <= $now;
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * One page of the event list. The cursor is the composite `(since, after_id)` of the last event processed:
+     *
+     * - after a complete page the next window starts `OVERLAP_SECONDS` before `since` (replays are harmless);
+     * - after a truncated page it starts exactly at `since`, without the overlap, and with `poll.events_continuation`
+     *   (U: a parameter efaktura.sk may offer) that parameter names `after_id`, so the page goes on inside one second;
+     * - without it, events of the second `since` come again on the next page and are applied idempotently. A
+     *   truncated page whose events all sit in the second it started at cannot move on: the review
+     *   PEPPOL_EVENTS_STUCK is raised once and the cursor stays (webhooks keep working).
+     *
+     * @return array<string, mixed>
+     */
     private function events(Connection $connection, \DateTimeImmutable $now, bool $force): array
     {
         if ($this->today($connection, $now) < (string) $this->settings->get($connection, 'poll.events_from', '2027-01-01')) {
@@ -129,72 +161,110 @@ final class Poller
 
         // A first read looks a day back.
         $since = SentDocuments::time(is_string($cursor['since'] ?? null) ? $cursor['since'] : null) ?? $now->modify('-1 day');
-        $from = $since->modify('-' . self::OVERLAP_SECONDS . ' seconds');
+        $afterId = is_string($cursor['after_id'] ?? null) && $cursor['after_id'] !== '' ? $cursor['after_id'] : null;
+        $continued = ($cursor['truncated'] ?? false) === true;
+        $from = $continued ? $since : $since->modify('-' . self::OVERLAP_SECONDS . ' seconds');
+        $continuation = $this->settings->get($connection, 'poll.events_continuation');
+        $continuation = is_string($continuation) && preg_match('~^[a-z][a-z0-9_]{0,31}$~', $continuation) === 1 ? $continuation : null;
         $interval = $this->sent->awaitingReport($connection->id(), $now) ? max(1, (int) $this->settings->get($connection, 'poll.events_minutes', 60)) : self::DAILY_MINUTES;
+        $query = ['from' => $from->format('Y-m-d\TH:i:s\Z'), 'to' => $now->format('Y-m-d\TH:i:s\Z'), 'direction' => 'sent', 'format' => 'json', 'limit' => self::EVENT_LIMIT];
+
+        if ($continued && $continuation !== null && $afterId !== null) {
+            $query[$continuation] = $afterId;
+        }
 
         try {
-            $response = $this->clients->forConnection($connection)->get('peppol/events', [
-                'from' => $from->format('Y-m-d\TH:i:s\Z'), 'to' => $now->format('Y-m-d\TH:i:s\Z'), 'direction' => 'sent', 'format' => 'json', 'limit' => self::EVENT_LIMIT,
-            ]);
+            $response = $this->clients->forConnection($connection)->get('peppol/events', $query);
         } catch (EfakturaException $e) {
-            $this->save($connection, $scope, $revision, ['since' => SentDocuments::utc($since), 'next_at' => SentDocuments::utc($now->modify('+' . self::FAILURE_MINUTES . ' minutes'))]);
+            $this->save($scope, $revision, ['next_at' => SentDocuments::utc($now->modify('+' . self::FAILURE_MINUTES . ' minutes'))] + $cursor);
 
             return ['events' => 'failed', 'events_error' => $e->errorCode];
         }
 
         $rows = array_is_list($response->data) ? $response->data : (is_array($response->data['events'] ?? null) ? $response->data['events'] : []);
         $truncated = in_array(strtolower(trim((string) ($response->headers['x-events-truncated'] ?? ''))), ['1', 'true', 'yes'], true);
-        $latest = null;
         $result = ['events' => count($rows), 'reports' => 0, 'unmatched' => 0];
+        $events = [];
 
         foreach ($rows as $row) {
-            if (!is_array($row)) {
-                continue;
+            if (is_array($row)) {
+                $at = ProviderTime::parse($row['occurred_at'] ?? ($row['timestamp'] ?? ($row['created_at'] ?? null)));
+                $events[] = [$at, is_scalar($row['id'] ?? null) ? (string) $row['id'] : '', $row];
             }
-
-            $at = ProviderTime::parse($row['occurred_at'] ?? ($row['timestamp'] ?? ($row['created_at'] ?? null)));
-            $latest = $at !== null && ($latest === null || $at > $latest) ? $at : $latest;
-            $type = is_string($row['type'] ?? null) ? $row['type'] : (is_string($row['event'] ?? null) ? $row['event'] : '');
-
-            if (!isset(WebhookEvents::REPORTS[$type])) {
-                continue;
-            }
-
-            $invoiceId = is_string($row['invoice_id'] ?? null) ? $row['invoice_id'] : (is_string($row['invoiceId'] ?? null) ? $row['invoiceId'] : null);
-
-            // An event that names no invoice of the package changes no document (spec V-2).
-            if ($at === null || $invoiceId === null || preg_match('~^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}$~D', $invoiceId) !== 1
-                || $this->documents->findByExternal(aFinaEfakturaServiceProvider::PROVIDER, $connection->id(), $connection->environment(), $invoiceId) === null) {
-                $result['unmatched']++;
-
-                continue;
-            }
-
-            $this->facts->record($connection, $invoiceId, InboundFacts::REPORTING, WebhookEvents::REPORTS[$type], $at, InboundFacts::SOURCE_EVENTS,
-                is_scalar($row['id'] ?? null) ? (string) $row['id'] : null);
-            $this->queue->document($connection, $invoiceId);
-            $result['reports']++;
         }
 
-        if ($truncated) {
-            // Never past what was read: the next read starts at the latest event seen (and replays its neighbours).
-            if ($latest === null || $latest <= $from) {
-                $result['events_stuck'] = true;
-                $cursor = ['since' => SentDocuments::utc($since), 'next_at' => SentDocuments::utc($now->modify('+' . self::FAILURE_MINUTES . ' minutes'))];
-            } else {
-                $cursor = ['since' => SentDocuments::utc($latest), 'next_at' => SentDocuments::utc($now)];
+        // By time, the list's own order kept within a second (a stable sort): its last event is where a truncated page
+        // goes on, whatever order of ids efaktura.sk uses.
+        usort($events, static fn (array $a, array $b) => ($a[0]?->getTimestamp() ?? 0) <=> ($b[0]?->getTimestamp() ?? 0));
+        $last = null;
+
+        foreach ($events as [$at, $id, $row]) {
+            if ($at !== null) {
+                $last = [$at, $id];
             }
+
+            $this->event($connection, $at, $id, $row, $result);
+        }
+
+        if (!$truncated) {
+            $cursor = ['since' => SentDocuments::utc($now), 'after_id' => null, 'truncated' => false, 'next_at' => SentDocuments::utc($now->modify("+{$interval} minutes"))];
+        } elseif ($last !== null && ($last[0]->getTimestamp() > $from->getTimestamp() || ($continuation !== null && $last[1] !== '' && $last[1] !== $afterId))) {
+            // Never past what was read: the next page starts at the last event processed. Progress is in whole
+            // seconds, as the cursor and the query keep them: a later fraction of the same second is none.
+            $cursor = ['since' => SentDocuments::utc($last[0]), 'after_id' => $last[1] !== '' ? $last[1] : null, 'truncated' => true, 'next_at' => SentDocuments::utc($now)];
         } else {
-            $cursor = ['since' => SentDocuments::utc($now), 'next_at' => SentDocuments::utc($now->modify("+{$interval} minutes"))];
+            // A full page inside one second, and no way to page within it.
+            $result['events_stuck'] = true;
+
+            if (($cursor['stuck_since'] ?? null) !== SentDocuments::utc($from)) {
+                $this->reviews->settle(new ReviewRequired(ReviewRequired::PEPPOL_EVENTS_STUCK, "efaktura.sk's Peppol event list holds more than " . self::EVENT_LIMIT
+                    . " events at {$from->format('Y-m-d H:i:s')} UTC and offers no way to page within that second; the report events after it are not read.",
+                    ReviewQueue::subject('events:' . $connection->id()), ['connection_id' => $connection->id(), 'count' => count($rows)]), $connection);
+                $result['events_review'] = ReviewRequired::PEPPOL_EVENTS_STUCK;
+            }
+
+            // It stays at that second: the next read starts there again.
+            $cursor = ['since' => SentDocuments::utc($from), 'after_id' => $afterId, 'truncated' => true, 'stuck_since' => SentDocuments::utc($from),
+                'next_at' => SentDocuments::utc($now->modify("+{$interval} minutes"))];
         }
 
-        $result['events_saved'] = $connection->pollsLocally() && $this->save($connection, $scope, $revision, $cursor);
+        $result['events_saved'] = $this->save($scope, $revision, $cursor);
 
         return $result;
     }
 
-    /** @param array<string, ?string> $cursor */
-    private function save(Connection $connection, CheckpointScope $scope, int $revision, array $cursor): bool
+    /**
+     * One event of the list: a report event of one of the package's invoices becomes a `reporting` fact and that
+     * invoice's job (idempotent: the fact is unique by its time and state); one that names no such invoice is counted.
+     *
+     * @param array<array-key, mixed> $row
+     * @param array<string, mixed> $result
+     */
+    private function event(Connection $connection, ?\DateTimeImmutable $at, string $id, array $row, array &$result): void
+    {
+        $type = is_string($row['type'] ?? null) ? $row['type'] : (is_string($row['event'] ?? null) ? $row['event'] : '');
+
+        if (!isset(WebhookEvents::REPORTS[$type])) {
+            return;
+        }
+
+        $invoiceId = is_string($row['invoice_id'] ?? null) ? $row['invoice_id'] : (is_string($row['invoiceId'] ?? null) ? $row['invoiceId'] : null);
+
+        // An event that names no invoice of the package changes no document (spec V-2).
+        if ($at === null || $invoiceId === null || preg_match('~^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}$~D', $invoiceId) !== 1
+            || $this->documents->findByExternal(aFinaEfakturaServiceProvider::PROVIDER, $connection->id(), $connection->environment(), $invoiceId) === null) {
+            $result['unmatched']++;
+
+            return;
+        }
+
+        $this->facts->record($connection, $invoiceId, InboundFacts::REPORTING, WebhookEvents::REPORTS[$type], $at, InboundFacts::SOURCE_EVENTS, $id !== '' ? $id : null);
+        $this->queue->document($connection, $invoiceId);
+        $result['reports']++;
+    }
+
+    /** @param array<string, mixed> $cursor */
+    private function save(CheckpointScope $scope, int $revision, array $cursor): bool
     {
         $saved = false;
         $this->checkpoints->locked($scope, static function (Checkpoint $current) use ($revision, $cursor, &$saved): ?array {

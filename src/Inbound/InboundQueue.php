@@ -25,12 +25,13 @@ final class InboundQueue
     }
 
     /** @return JobId the queued job, or the active one it was folded into */
-    public function document(Connection $connection, string $invoiceId): JobId
+    /** @param bool $evidence the poller's evidence read again: made even before its time */
+    public function document(Connection $connection, string $invoiceId, bool $evidence = false): JobId
     {
         return $this->jobs->enqueue(new JobRequest(
             InboundJob::TYPE,
             1,
-            ['kind' => InboundJob::KIND_DOCUMENT, 'connection_id' => $connection->id(), 'invoice_id' => $invoiceId],
+            ['kind' => InboundJob::KIND_DOCUMENT, 'connection_id' => $connection->id(), 'invoice_id' => $invoiceId] + ($evidence ? ['evidence' => true] : []),
             self::context($connection),
             'doc:' . $invoiceId,
             '',

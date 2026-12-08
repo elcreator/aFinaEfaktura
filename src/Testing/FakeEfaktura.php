@@ -88,7 +88,8 @@ final class FakeEfaktura
      *   `webhook_test_flag_required` (A.51: sandbox events only to endpoints marked `test`), `fs_report_event_style`
      *   (A.45: `partner` names `peppol.document.fs_report_*`, `events` names `fs_report.*`), `fs_report_outcome`,
      *   `events_invoice_field` (A.17: the invoice id's field in the event list), `evidence_available` (A.16),
-     *   `peppol_deliver_seconds` and `fs_report_seconds` (A.15, A.45: from `SENT` to the delivery and the report).
+     *   `peppol_deliver_seconds` and `fs_report_seconds` (A.15, A.45: from `SENT` to the delivery and the report),
+     *   `events_continuation` (A.17: a query parameter that pages after an event id; null: paging by time only).
      */
     public const SWITCHES = [
         'idempotency_ttl_hours' => 24,
@@ -131,6 +132,7 @@ final class FakeEfaktura
         'evidence_available' => true,
         'peppol_deliver_seconds' => 60,
         'fs_report_seconds' => 3600,
+        'events_continuation' => null,
     ];
 
     /** Keys of `customer` and of its address the fake accepts while `customer_address_strict` is on. */

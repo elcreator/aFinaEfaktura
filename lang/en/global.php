@@ -241,6 +241,7 @@ return [
     'error_peppol_status_unknown' => 'efaktura.sk neither confirmed nor refused the Peppol send within 14 days.',
     'error_report_rejected' => 'The tax authority rejected the report of the invoice.',
     'error_peppol_delivery_failed' => "The Peppol delivery to the buyer's access point failed.",
+    'error_peppol_events_stuck' => 'The Peppol event list has more events within one second than one page holds; the report events after it are not read.',
     'error_awaiting_invoice' => 'The payment waits for the invoice of its order.',
     'error_awaiting_full_payment' => 'The invoice waits until the order is paid in full.',
     'error_awaiting_sent' => 'The payment waits until efaktura.sk confirms the Peppol send.',
@@ -277,6 +278,7 @@ return [
     'remedy_peppol_status_unknown' => "Check the invoice's Peppol status in efaktura.sk. If it was sent, resolve the review: a later webhook or efaktura:poll --now records it; nothing is sent again automatically.",
     'remedy_report_rejected' => 'Check the report in efaktura.sk with your accountant; the invoice itself stays as issued.',
     'remedy_peppol_delivery_failed' => "Check the invoice's Peppol status in efaktura.sk and decide with your accountant how to deliver it; nothing is sent again automatically.",
+    'remedy_peppol_events_stuck' => 'Check the tax authority reports of that time in efaktura.sk; report webhooks still arrive. If efaktura.sk offers a parameter to page within the list, set it as poll.events_continuation.',
 
     // Issuing by hand.
     'console_invoice_reason' => 'Give the reason the invoice is issued by hand: --reason="…".',

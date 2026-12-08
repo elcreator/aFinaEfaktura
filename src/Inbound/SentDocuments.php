@@ -29,6 +29,9 @@ final class SentDocuments
     public const DAILY_SECONDS = 14 * 86400;
     public const EVIDENCE_SENT = 'sent';
     public const EVIDENCE_DELIVERED = 'delivered';
+    // Given up after `evidence.max_wait_hours` without an answer.
+    public const EVIDENCE_SENT_NONE = 'sent_none';
+    public const EVIDENCE_DELIVERED_NONE = 'delivered_none';
 
     public function __construct(private readonly ?string $db = null)
     {
@@ -89,7 +92,18 @@ final class SentDocuments
     public function hasDue(string $connectionId, \DateTimeImmutable $now): bool
     {
         return $this->table()->where('connection_id', $connectionId)->whereNull('settled_at')->whereNotNull('next_poll_at')
-            ->where('next_poll_at', '<=', self::utc($now))->exists();
+            ->where('next_poll_at', '<=', self::utc($now))->exists() || $this->evidenceDue($connectionId, $now, 1) !== [];
+    }
+
+    /**
+     * Rows whose evidence read after a missing answer has come (InboundJob), oldest first.
+     *
+     * @return list<object>
+     */
+    public function evidenceDue(string $connectionId, \DateTimeImmutable $now, int $limit): array
+    {
+        return $this->table()->where('connection_id', $connectionId)->whereNotNull('evidence_want')->whereNotNull('evidence_next_at')
+            ->where('evidence_next_at', '<=', self::utc($now))->orderBy('evidence_next_at')->orderBy('id')->limit($limit)->get()->all();
     }
 
     /** Whether a sent invoice younger than `$days` still waits for a final report state. */

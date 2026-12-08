@@ -364,8 +364,11 @@ What happens to a sent invoice reaches aFina two ways, and either is enough:
 - **Polling.** Every sent invoice is read by its age: every `poll.minutes` for 2 hours, then hourly up to 48 hours,
   then daily. After 14 days without `SENT` or `ERROR` a review (`PEPPOL_STATUS_UNKNOWN`) is opened and the invoice is
   read no more. `efaktura:poll` runs every minute from the CMS scheduler and queues the job `efaktura.poll` only when
-  something is due; `--now` polls at once. From `poll.events_from` (2027-01-01) the Peppol event list also backs up
-  the tax authority's report webhooks.
+  something is due; `--now` polls at once. From `poll.events_from` (2027-01-01, see [legal basis](docs/legal-basis.md))
+  the Peppol event list also backs up the tax authority's report webhooks. Its cursor is the last event read (time,
+  id): a truncated page goes on from there, a complete one starts 15 minutes back. A page of more than 1,000 events within one second can be paged only
+  with `poll.events_continuation` (the query parameter that pages after an event id, if efaktura.sk offers one);
+  without it the review `PEPPOL_EVENTS_STUCK` is opened once and the cursor stays.
 
 The job `efaktura.inbound` brings what came in into the K44 document, under the invoice's lock and in the order of
 efaktura.sk's own times, so late, repeated or reordered events change nothing twice:
@@ -377,7 +380,12 @@ efaktura.sk's own times, so late, repeated or reordered events change nothing tw
   opens `DOCUMENT_CHANGED_AFTER_ISSUE`. A failed delivery → `delivery: failed` and `PEPPOL_DELIVERY_FAILED`;
 - the report to the tax authority → `reporting: pending | reported | rejected | failed`; a rejection opens
   `REPORT_REJECTED`;
-- the delivery evidence (`evidence.fetch`) is kept with the document after `SENT` and after the delivery ended.
+- the delivery evidence (`evidence.fetch`) is kept with the document after `SENT` and after the delivery ended; a
+  missing one is read again with backoff (5 minutes doubling, at most 6 hours) for `evidence.max_wait_hours` (24),
+  then recorded as given up.
+
+The facts applied, the K44 changes and the reviews they open commit together: a review that cannot be stored leaves
+the facts to the job's retry.
 
 A participant event (activation failed, reception held by another provider, deactivated) sets the connection's
 health (`participant_failed`, `peppol_send_only`, `peppol_inactive`) and runs the connection check again.

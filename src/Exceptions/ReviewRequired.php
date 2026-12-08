@@ -37,8 +37,10 @@ final class ReviewRequired extends EfakturaException
 
     // Inbound: webhooks and polling (EF06).
     public const PEPPOL_STATUS_UNKNOWN = 'PEPPOL_STATUS_UNKNOWN';
+    // The tax authority refused the invoice report (LB-SK-EINV-REPORT).
     public const REPORT_REJECTED = 'REPORT_REJECTED';
     public const PEPPOL_DELIVERY_FAILED = 'PEPPOL_DELIVERY_FAILED';
+    public const PEPPOL_EVENTS_STUCK = 'PEPPOL_EVENTS_STUCK';
 
     /**
      * @param array<string, mixed> $details

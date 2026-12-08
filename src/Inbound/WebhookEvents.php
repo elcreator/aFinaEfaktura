@@ -28,7 +28,7 @@ final class WebhookEvents
         'participant.activated', self::PARTICIPANT_FAILED, 'participant.deactivated', 'participant.reception_moved',
     ];
 
-    /** Report events in the partner spelling (A.45) and the event list's (A.17), to the K44 `reporting` value. */
+    /** Report events in the partner spelling (A.45) and the event list's (A.17), to the K44 `reporting` value (LB-SK-EINV-REPORT). */
     public const REPORTS = [
         'peppol.document.fs_report_submitted' => 'pending',
         'peppol.document.fs_report_accepted' => 'reported',
