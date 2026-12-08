@@ -370,7 +370,8 @@ What happens to a sent invoice reaches aFina two ways, and either is enough:
   with `poll.events_continuation` (the query parameter that pages after an event id, if efaktura.sk offers one);
   without it the review `PEPPOL_EVENTS_STUCK` is opened once and the cursor stays. After an upgrade, the poll also
   finds invoices sent before the watch existed: the package's create intents whose K44 submission is still pending.
-  They are watched from their send attempt.
+  They are watched from the time K44 recorded that pending state, which is the send, never the invoice's creation.
+  Without that time they are watched from the discovery, with a fresh 14 days.
 
 The job `efaktura.inbound` brings what came in into the K44 document, under the invoice's lock and in the order of
 efaktura.sk's own times, so late, repeated or reordered events change nothing twice:
@@ -382,7 +383,8 @@ efaktura.sk's own times, so late, repeated or reordered events change nothing tw
   opens `DOCUMENT_CHANGED_AFTER_ISSUE`. A failed delivery → `delivery: failed` and `PEPPOL_DELIVERY_FAILED`;
 - the report to the tax authority → `reporting: pending | reported | rejected | failed`; a rejection opens
   `REPORT_REJECTED`;
-- the delivery evidence (`evidence.fetch`) is kept with the document after `SENT` and after the delivery ended; a
+- the delivery evidence (`evidence.fetch`) is kept with the document after `SENT` and after the delivery ended, as
+  K44 holds them once the facts were applied (a stale or conflicting delivery ends nothing); a
   missing one is read again with backoff (5 minutes doubling, at most 6 hours) for `evidence.max_wait_hours` (24),
   then recorded as given up.
 

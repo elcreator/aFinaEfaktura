@@ -54,7 +54,8 @@ use Illuminate\Support\Facades\DB;
  *   it; the only source is the webhook) with the Peppol message and transaction ids, a failed delivery, and the
  *   tax authority's report state (`REPORT_REJECTED` on a rejection). A fact older than the state its dimension holds
  *   changes nothing (no identifiers, no recipient check, no review) and is marked applied as `stale`;
- * - keeps the delivery evidence (A.16) after `SENT` and after the delivery ended. A stage counts as done only once
+ * - keeps the delivery evidence (A.16) after `SENT` and after the delivery ended, as K44 holds them once the facts
+ *   were applied (a stale or conflicting delivery ends nothing). A stage counts as done only once
  *   its file is stored; a 404, an empty answer or a failure sets `evidence_next_at` with backoff
  *   (EVIDENCE_FIRST_SECONDS doubling up to EVIDENCE_MAX_SECONDS), where the poller queues the read again (payload
  *   `evidence`), until `evidence.max_wait_hours` after the first try; then the stage is recorded as given up
@@ -170,15 +171,10 @@ final class InboundJob implements JobHandlerInterface, MergesPendingPayload
         $status = $peppol && !$settled ? $this->transport->status($connection, $invoiceId) : null;
         $accepted = $submission === DocumentStatus::ACCEPTED || ($status?->sent() ?? false);
         $ubl = $accepted && $peppol && !DocumentRecorder::hasOriginal($document) ? $this->recorder->archive($connection, $invoice, true) : null;
-        $pending = $this->facts->pending($connection->id(), $invoiceId);
-        $deliveryEnded = in_array($document->status(DocumentStatus::DELIVERY), [DocumentStatus::DELIVERED, DocumentStatus::FAILED], true)
-            || array_filter($pending, static fn (object $f) => in_array($f->kind, [InboundFacts::DELIVERED, InboundFacts::DELIVERY_FAILED], true)) !== [];
-        [$want, $evidence, $evidenceRow] = $this->evidence($connection, $invoiceId, $row, $accepted && $peppol, $deliveryEnded, $evidenceDue, $now);
-
         $receipt = ['invoice_id' => $invoiceId];
         $reviews = [];
 
-        DB::connection()->transaction(function () use ($connection, $document, $invoice, $invoiceId, $subjectKey, $status, $ubl, $want, $evidence, $evidenceRow, $row, &$receipt, &$reviews): void {
+        DB::connection()->transaction(function () use ($connection, $document, $invoice, $invoiceId, $subjectKey, $status, $ubl, $row, &$receipt, &$reviews): void {
             DocumentRecorder::lock($connection->id(), $invoiceId);
 
             if ($status !== null) {
@@ -224,16 +220,8 @@ final class InboundJob implements JobHandlerInterface, MergesPendingPayload
             $this->facts->applied($applied);
             $this->facts->applied($stale, InboundFacts::OUTCOME_STALE);
 
-            if ($want !== null && $evidence !== null) {
-                $this->keepEvidence($document->id, $invoice, $evidence);
-            }
-
-            if ($evidenceRow !== []) {
-                $receipt['evidence'] = $evidenceRow['evidence'] ?? 'retry';
-            }
-
             if ($row !== null) {
-                $this->remember($connection->id(), $invoiceId, $this->queries->find($document->id) ?? $document, $status, $evidenceRow);
+                $this->remember($connection->id(), $invoiceId, $this->queries->find($document->id) ?? $document, $status, []);
             }
 
             // In the same transaction: a review that cannot be stored undoes the facts' application, and the retry
@@ -246,7 +234,26 @@ final class InboundJob implements JobHandlerInterface, MergesPendingPayload
 
         $current = $this->queries->find($document->id) ?? $document;
 
-        if ($peppol && $current->status(DocumentStatus::SUBMISSION) === DocumentStatus::ACCEPTED) {
+        // The evidence stage follows what K44 holds now, after the facts were applied: a stale or conflicting delivery
+        // ends no delivery, so it asks for no delivered-stage evidence. Read outside any transaction.
+        $sentOk = $peppol && $current->status(DocumentStatus::SUBMISSION) === DocumentStatus::ACCEPTED;
+        $deliveryEnded = in_array($current->status(DocumentStatus::DELIVERY), [DocumentStatus::DELIVERED, DocumentStatus::FAILED], true);
+        [$want, $evidence, $evidenceRow] = $this->evidence($connection, $invoiceId, $this->sent->find($connection->id(), $invoiceId), $sentOk, $deliveryEnded, $evidenceDue, $now);
+
+        if ($evidenceRow !== []) {
+            DB::connection()->transaction(function () use ($connection, $document, $invoice, $invoiceId, $want, $evidence, $evidenceRow): void {
+                DocumentRecorder::lock($connection->id(), $invoiceId);
+
+                if ($want !== null && $evidence !== null) {
+                    $this->keepEvidence($document->id, $invoice, $evidence);
+                }
+
+                $this->rememberEvidence($connection->id(), $invoiceId, $evidenceRow);
+            });
+            $receipt['evidence'] = $evidenceRow['evidence'] ?? 'retry';
+        }
+
+        if ($sentOk) {
             $receipt['submission'] = DocumentStatus::ACCEPTED;
 
             if (DocumentRecorder::hasOriginal($current)) {
@@ -284,6 +291,22 @@ final class InboundJob implements JobHandlerInterface, MergesPendingPayload
                 'next_poll_at' => $final ? null : $row->next_poll_at,
                 'reporting' => $current->status(DocumentStatus::REPORTING) ?? $row->reporting,
             ] + $evidence)) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Writes the evidence columns to the invoice's watch row; the file they describe commits with them.
+     *
+     * @param array<string, mixed> $columns
+     */
+    private function rememberEvidence(string $connectionId, string $invoiceId, array $columns): void
+    {
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $row = $this->sent->find($connectionId, $invoiceId);
+
+            if ($row === null || $this->sent->update($row, $columns)) {
                 return;
             }
         }

@@ -639,3 +639,41 @@ it('records a failed delivery and the recipient check at the provider time, not 
         ->and($checks)->toHaveCount(1)
         ->and($checks[0]->at)->toStartWith('2026-12-08T10:00:30');
 });
+
+it('keeps the evidence stage at sent after a stale or conflicting delivery, and fetches the delivered stage after a valid one', function (string $case) {
+    efakturaInstallWebhook($this->s);
+    $this->fake->switch('peppol_deliver_seconds', null);
+    [$invoiceId, $documentId] = ($this->send)();
+    ($this->settle)();
+    $connection = efakturaFresh($this->s, $this->connection);
+    $reads = fn () => count($this->fake->calls('GET', "peppol/sent/{$invoiceId}/evidence"));
+    $known = FakeWebhooks::messageId($invoiceId);
+
+    if ($case === 'stale') {
+        // The operator recorded the delivery by another channel later than the fact's time.
+        $this->s['registry']->transition($documentId, new \Elcreator\aFina\Documents\StatusReport(DocumentStatus::DELIVERY, DocumentStatus::SENT, '2026-12-08T10:30:00.000Z', null, 'operator'));
+        $bad = ['invoiceId' => $invoiceId, 'messageId' => $known];
+    } else {
+        // The message id is known already; the fact names another one.
+        $this->s['registry']->amend($documentId, identifiers: ['peppol_message_id' => $known]);
+        $bad = ['invoiceId' => $invoiceId, 'messageId' => 'as4-other@ap.example.test'];
+    }
+
+    $first = ($this->body)($bad, 'peppol.document.delivered');
+    $first['timestamp'] = '2026-12-08T10:10:00.000Z';
+    $this->s['intake']->handle($connection->publicId(), ($this->sign)($first, null, null, 'whd-bad'));
+    efakturaWork($this->s);
+    $after = $this->s['sent']->find($this->connection->id(), $invoiceId);
+    $readsAfter = $reads();
+    $valid = ($this->body)(['invoiceId' => $invoiceId, 'messageId' => $known], 'peppol.document.delivered');
+    $valid['timestamp'] = '2026-12-08T10:40:00.000Z';
+    $this->s['intake']->handle($connection->publicId(), ($this->sign)($valid, null, null, 'whd-valid'));
+    efakturaWork($this->s);
+    $row = $this->s['sent']->find($this->connection->id(), $invoiceId);
+
+    expect($after->evidence)->toBe(SentDocuments::EVIDENCE_SENT)
+        ->and($readsAfter)->toBe(1)
+        ->and(($this->document)($documentId)->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED)
+        ->and($row->evidence)->toBe(SentDocuments::EVIDENCE_DELIVERED)
+        ->and($reads())->toBe(2);
+})->with(['stale', 'conflicting']);

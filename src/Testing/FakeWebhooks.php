@@ -136,8 +136,14 @@ final class FakeWebhooks
         $now = $this->fake->now()->getTimestamp();
 
         if ($invoice['peppol_status'] === 'SENT') {
-            $stored['peppol_deliver_due'] = $now + (int) $this->fake->switchValue('peppol_deliver_seconds');
-            $stored['fs_report_due'] = $now + (int) $this->fake->switchValue('fs_report_seconds');
+            // A null switch: it never comes by itself.
+            foreach (['peppol_deliver_due' => 'peppol_deliver_seconds', 'fs_report_due' => 'fs_report_seconds'] as $due => $switch) {
+                $seconds = $this->fake->switchValue($switch);
+
+                if ($seconds !== null) {
+                    $stored[$due] = $now + (int) $seconds;
+                }
+            }
             $this->emit($org, 'peppol.document.sent', ['invoiceId' => $invoice['id'], 'state' => 'SENT']);
 
             return;

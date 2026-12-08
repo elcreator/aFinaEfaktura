@@ -133,6 +133,25 @@ it('discovers a send made before the watch existed, from the create intents, and
         ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::PEPPOL_STATUS_UNKNOWN)->count())->toBe(1);
 });
 
+it('watches a discovered send from the send, not from an invoice created 20 days before it', function () {
+    $this->fake->switch('peppol_settle_seconds', 30 * 86400);
+    [$invoiceId] = ($this->send)();
+    // The invoice was created 20 days before efaktura.sk took its send.
+    DB::table('efaktura_create_intents')->update(['attempt_at' => '2026-11-18 10:00:00', 'updated_at' => '2026-11-18 10:00:00']);
+    DB::table(SentDocuments::TABLE)->delete();
+    DB::table('afina_jobs')->delete();
+
+    $first = ($this->poll)(3600);
+    $row = $this->s['sent']->find($this->connection->id(), $invoiceId);
+
+    expect($first['discovered'] ?? [])->toBe([$invoiceId])
+        ->and($row->sent_at)->toBe('2026-12-08 10:00:00')
+        ->and($row->status_unknown_at)->toBeNull()
+        ->and($first['status_unknown'])->toBe([])
+        ->and($first['queued'])->toBe([$invoiceId])
+        ->and(DB::table('efaktura_reviews')->where('code', ReviewRequired::PEPPOL_STATUS_UNKNOWN)->count())->toBe(0);
+});
+
 it('leaves a watch row due when its read cannot be queued, and queues it on the retry', function () {
     [$invoiceId] = ($this->send)();
     DB::table('afina_jobs')->delete();

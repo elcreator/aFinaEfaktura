@@ -23,13 +23,15 @@ All notable changes to this package are recorded here. The format follows
 - A send confirmed by the original job queues the invoice job in the same transaction, so a deferred failed
   delivery and the evidence follow.
 - `efaktura:poll` discovers invoices sent before the upgrade from the package's create intents, and watches those
-  whose K44 submission is still pending.
+  whose K44 submission is still pending, from the time of that pending state (the send), else from the discovery.
 - Webhook endpoints are subscribed to every event the processor handles, the reports in both spellings. Install
   replaces an endpoint subscribed to an older list, and so does rotation; run `efaktura:webhooks:install` after the
   upgrade.
 - A fact older than the delivery or report state K44 holds is applied as `stale`, without effect: no review, no
   recipient check, no identifiers. Failed deliveries and recipient checks are recorded at the provider's time. A
-  watch row's schedule moves only together with the queued read.
+  watch row's schedule moves only together with the queued read. The evidence stage follows the delivery state K44
+  holds after the facts were applied.
+- `FakeEfaktura`: `peppol_deliver_seconds` and `fs_report_seconds` set to null mean that it never comes by itself.
 - An inbound fact is one by its invoice, kind, state, provider time and message id (the setting
   `webhooks.event_identity`: by the provider's event id). Two deliveries of one time under different message ids are
   both kept, and their conflict is reviewed.

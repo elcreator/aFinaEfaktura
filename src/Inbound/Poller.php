@@ -11,6 +11,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
@@ -26,7 +27,8 @@ use Illuminate\Support\Facades\DB;
  *
  * - discovery (discover()): an invoice sent before the watch existed (an upgrade) gets its watch row, from the
  *   package's own create intents and the K44 document of each (found by its id, never by a status scan): a Peppol
- *   document whose submission is still pending is watched from its send attempt; idempotent, by a cursor;
+ *   document whose submission is still pending is watched from the time K44 recorded it pending (the send), else
+ *   from now; idempotent, by a cursor;
  * - the sent invoices whose next status read has come (SentDocuments: by the send's age) get the job
  *   `efaktura.inbound` of the invoice, the same job and key webhooks queue, so an overlap is one read; past 14 days
  *   the review PEPPOL_STATUS_UNKNOWN is raised once and the invoice is read no more;
@@ -157,7 +159,8 @@ final class Poller
     /**
      * Watches the sends made before the watch existed: one batch of the create intents after the cursor that no row
      * watches. Each invoice's K44 document is read by its id; a Peppol document whose submission is still pending
-     * is watched from its send attempt (the status read schedule and the 14 days run from then). The cursor moves
+     * is watched from the time of that pending state, the send (the status read schedule and the 14 days run from
+     * then), or from now when K44 holds no such time. The cursor moves
      * past every intent read, watched or not; a send made after the upgrade is watched when it is made.
      *
      * @return array{discovered?: list<string>}
@@ -186,7 +189,11 @@ final class Poller
 
             $source = (string) $row->commerce_source;
             $localId = (string) $row->order_local_id;
-            $sentAt = SentDocuments::time((string) ($row->attempt_at ?? $row->updated_at ?? '')) ?? $now;
+            // The send's own time: K44's `submission: pending`, recorded when efaktura.sk took the send
+            // (DocumentRecorder::submitted()). Never the intent's time, which may be days before the send; without
+            // it the watch starts now, with a fresh 14-day window.
+            $pendingAt = Timestamp::parse((string) ($document->statusTimes[DocumentStatus::SUBMISSION] ?? ''));
+            $sentAt = $pendingAt !== null && $pendingAt <= $now ? \DateTimeImmutable::createFromInterface($pendingAt)->setTimezone(new \DateTimeZone('UTC')) : $now;
             $this->sent->track($connection, (string) $row->invoice_id, $document->id, $source, $localId,
                 $localId !== '' ? BuyerPayload::subjectKeyFor($source, $localId) : ReviewQueue::subject('document:' . $document->id), $sentAt, $now);
             $found[] = (string) $row->invoice_id;
