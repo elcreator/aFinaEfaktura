@@ -747,7 +747,7 @@ function efakturaRuntime(int $attempt = 1): \Elcreator\aFina\Jobs\JobRuntime
 /** Runs the queued `efaktura.original` job of the suite's connection once, as attempt `$attempt`; null when none is queued. */
 function efakturaRunOriginalJob(array $s, int $attempt = 1): ?\Elcreator\aFina\Jobs\JobOutcome
 {
-    $row = \Illuminate\Support\Facades\DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->orderByDesc('id')->first();
+    $row = \Illuminate\Support\Facades\DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->orderByDesc('created_at')->orderByDesc('id')->first();
 
     if ($row === null) {
         return null;
@@ -755,7 +755,7 @@ function efakturaRunOriginalJob(array $s, int $attempt = 1): ?\Elcreator\aFina\J
 
     $request = new \Elcreator\aFina\Jobs\JobRequest(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB, 1, json_decode($row->payload, true),
         new \Elcreator\aFina\Jobs\ExecutionContext('afinaefaktura', $s['connection']->id(), $s['connection']->environment()), '', '',
-        new \Elcreator\aFina\Jobs\RetryPolicy(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_ATTEMPTS, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_DELAY_SECONDS, 1800));
+        new \Elcreator\aFina\Jobs\RetryPolicy(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_ATTEMPTS, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_DELAY_SECONDS, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_MAX_DELAY_SECONDS));
 
     return $s['originalJob']->execute($request, efakturaRuntime($attempt));
 }

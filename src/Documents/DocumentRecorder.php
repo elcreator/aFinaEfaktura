@@ -66,6 +66,7 @@ final class DocumentRecorder
 {
     public const JOB = 'efaktura.original';
     public const JOB_DELAY_SECONDS = 60;
+    public const JOB_MAX_DELAY_SECONDS = 1800;
     public const JOB_ATTEMPTS = 100;
     public const SUBJECT_TYPE = 'efaktura_original';
 
@@ -288,16 +289,28 @@ final class DocumentRecorder
     /** Leaves the confirmation and the original to the job `efaktura.original`, once per connection and invoice. */
     public function enqueue(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId, bool $peppol): void
     {
+        $this->enqueueRound($connection, ['connection_id' => $connection->id(), 'document_id' => $documentId, 'invoice' => $invoice->toArray(), 'peppol' => $peppol,
+            'subject_key' => BuyerPayload::subjectKey($order), 'commerce_source' => $order->source, 'order_id' => $order->localId,
+            'queued_at' => Timestamp::format($this->clock->now())], 0, self::JOB_DELAY_SECONDS);
+    }
+
+    /**
+     * The job's next round once the kernel's attempts (at most 100) are used up inside `original.max_wait_hours`: the
+     * same payload and `queued_at`, so the window is unchanged and only time ends it.
+     *
+     * @param array<string, mixed> $payload
+     */
+    public function enqueueRound(Connection $connection, array $payload, int $round, int $delaySeconds): void
+    {
+        $invoiceId = (string) ($payload['invoice']['id'] ?? '');
         $this->jobs->enqueue(new JobRequest(
             self::JOB,
             1,
-            ['connection_id' => $connection->id(), 'document_id' => $documentId, 'invoice' => $invoice->toArray(), 'peppol' => $peppol,
-                'subject_key' => BuyerPayload::subjectKey($order), 'commerce_source' => $order->source, 'order_id' => $order->localId,
-                'queued_at' => Timestamp::format($this->clock->now())],
+            $round === 0 ? $payload : ['round' => $round] + $payload,
             new ExecutionContext(aFinaEfakturaServiceProvider::SOURCE, $connection->id(), $connection->environment()),
-            'original:' . $connection->id() . ':' . rawurlencode($invoice->id),
-            Carbon::instance($this->clock->now())->addSeconds(self::JOB_DELAY_SECONDS)->toIso8601String(),
-            new RetryPolicy(self::JOB_ATTEMPTS, self::JOB_DELAY_SECONDS, 1800),
+            'original:' . $connection->id() . ':' . rawurlencode($invoiceId) . ($round === 0 ? '' : ':r' . $round),
+            Carbon::instance($this->clock->now())->addSeconds(max(1, $delaySeconds))->toIso8601String(),
+            new RetryPolicy(self::JOB_ATTEMPTS, self::JOB_DELAY_SECONDS, self::JOB_MAX_DELAY_SECONDS),
         ));
     }
 

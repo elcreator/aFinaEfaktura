@@ -39,7 +39,8 @@ use Illuminate\Support\Facades\DB;
  *   again. `ERROR`: `submission: failed` and the review PEPPOL_SEND_FAILED, or for a buyer outside Peppol
  *   `delivery: failed` and PEPPOL_NO_RECIPIENT. The PDF is kept as the `visual` rendering once the original is.
  * - Without Peppol: the PDF is the `original`.
- * - It gives up `original.max_wait_hours` after it was queued (by time, not by attempts): the review
+ * - It gives up `original.max_wait_hours` after it was queued (by time, never by attempts: when the kernel's attempts
+ *   run out first, it goes on as its next round, `queued_at` kept): the review
  *   ORIGINAL_MISSING, the mark `original: given_up` on the order's reference (it outlives the review), and the parked
  *   payments are woken: with a confirmed send they are posted; without one they stop at a review (never posted).
  */
@@ -111,15 +112,12 @@ final class OriginalFetchJob implements JobHandlerInterface
         }
     }
 
-    /**
-     * The pause before the next try: doubling from JOB_DELAY_SECONDS up to half an hour, stretched so the attempts
-     * left reach the end of the window, and never past it.
-     */
-    public static function delay(int $attempt, int $remaining, int $attemptsLeft): int
+    /** The pause before the next try: doubling from JOB_DELAY_SECONDS up to half an hour, never past the window's end. */
+    public static function delay(int $attempt, int $remaining): int
     {
-        $backoff = min(1800, DocumentRecorder::JOB_DELAY_SECONDS * 2 ** min(10, max(0, $attempt - 1)));
+        $backoff = min(DocumentRecorder::JOB_MAX_DELAY_SECONDS, DocumentRecorder::JOB_DELAY_SECONDS * 2 ** min(10, max(0, $attempt - 1)));
 
-        return max(1, min($remaining, max($backoff, (int) ceil($remaining / max(1, $attemptsLeft)))));
+        return max(1, min($remaining, $backoff));
     }
 
     /** @param array<string, mixed> $p */
@@ -210,10 +208,19 @@ final class OriginalFetchJob implements JobHandlerInterface
         $queued = Timestamp::parse((string) ($p['queued_at'] ?? ''));
         $wait = max(0, (int) $this->settings->get($connection, 'original.max_wait_hours', 24)) * 3600;
         $elapsed = $queued === null ? $wait : $this->clock->now()->getTimestamp() - $queued->getTimestamp();
-        $left = $request->retryPolicy->maxAttempts - $runtime->attempt();
 
-        if ($elapsed < $wait && $left > 0) {
-            return JobOutcome::retry($message, self::delay($runtime->attempt(), $wait - $elapsed, $left));
+        if ($elapsed < $wait) {
+            $delay = self::delay($runtime->attempt(), $wait - $elapsed);
+
+            if ($runtime->attempt() < $request->retryPolicy->maxAttempts) {
+                return JobOutcome::retry($message, $delay);
+            }
+
+            // Attempts used up inside the window: the next round asks again, never an early give-up.
+            $round = max(0, (int) ($p['round'] ?? 0)) + 1;
+            $this->recorder->enqueueRound($connection, $p, $round, $delay);
+
+            return JobOutcome::succeeded(['rescheduled' => $round, 'reason' => $reason]);
         }
 
         $this->references->update($connection, (string) ($p['commerce_source'] ?? ''), (string) ($p['order_id'] ?? ''), ['original' => OrderReferences::GIVEN_UP]);

@@ -1555,19 +1555,29 @@ it('reports a recipient outside Peppol at the payment gate without touching the 
         ->and(DB::table('afina_document_statuses')->count())->toBe($history);
 });
 
-it('keeps the original job retrying until original.max_wait_hours, with pauses that reach the end of the window', function () {
-    $this->fake->switch('peppol_settle_seconds', 999999);
+it('keeps the original job asking until original.max_wait_hours by time, going on as its next round when attempts run out', function () {
+    ($this->setUp)(['original' => ['max_wait_hours' => 120]]);
+    $this->fake->switch('peppol_settle_seconds', 99999999);
     ($this->order)();
     ($this->deliver)();
+    $queuedAt = json_decode((string) DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->value('payload'), true)['queued_at'];
+    $delay = fn (int $attempt, int $remaining) => \Elcreator\aFinaEfaktura\Documents\OriginalFetchJob::delay($attempt, $remaining);
 
     efakturaTravel($this->fake, 2 * 3600);
-    $late = efakturaRunOriginalJob($this->s, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_ATTEMPTS - 1);
     $last = efakturaRunOriginalJob($this->s, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_ATTEMPTS);
-    $delay = fn (int $attempt, int $remaining, int $left) => \Elcreator\aFinaEfaktura\Documents\OriginalFetchJob::delay($attempt, $remaining, $left);
+    $next = json_decode((string) DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->orderByDesc('created_at')->value('payload'), true);
+    efakturaTravel($this->fake, 117 * 3600);
+    $inside = efakturaRunOriginalJob($this->s, 50);
+    $givenUpEarly = $this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder())['original'] ?? null;
+    efakturaTravel($this->fake, 3600 + 60);
+    $after = efakturaRunOriginalJob($this->s, 51);
 
-    expect($late->kind)->toBe('retry')
-        ->and($late->retryAfterSeconds)->toBe(22 * 3600)
-        ->and($last->kind)->toBe('permanent')
-        ->and([$delay(1, 86400, 99), $delay(2, 86400, 98), $delay(6, 86000, 94), $delay(40, 600, 60)])->toBe([873, 882, 1800, 600])
-        ->and($delay(1, 30, 99))->toBe(30);
+    expect([$last->kind, $last->result['rescheduled'] ?? null])->toBe(['succeeded', 1])
+        ->and([$next['round'] ?? null, $next['queued_at']])->toBe([1, $queuedAt])
+        ->and([$inside->kind, $inside->retryAfterSeconds])->toBe(['retry', 1800])
+        ->and($givenUpEarly)->toBeNull()
+        ->and($after->kind)->toBe('permanent')
+        ->and($this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder())['original'] ?? null)->toBe('given_up')
+        ->and(DB::table('efaktura_reviews')->where('code', 'ORIGINAL_MISSING')->count())->toBe(1)
+        ->and([$delay(1, 86400), $delay(2, 86400), $delay(6, 86000), $delay(40, 600), $delay(1, 30)])->toBe([60, 120, 1800, 600, 30]);
 });
