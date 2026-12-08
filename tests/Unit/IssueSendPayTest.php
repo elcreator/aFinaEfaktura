@@ -159,8 +159,40 @@ it('adopts the invoice of a lost create when the order content changed under the
         ->and(json_decode($review->details, true)['fields'])->toContain('payload')
         ->and(json_decode($review->details, true)['fields'])->not->toContain('order_number')
         ->and(DB::table('efaktura_create_intents')->value('status'))->toBe('created')
-        ->and($changed->kind)->toBe(DeliveryOutcome::PARKED);
+        ->and($changed->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($changed->code)->toBe('ORDER_CHANGED_AFTER_ISSUE');
 });
+
+it('holds the send and the payment of an invoice adopted for a changed order until its review is closed', function (string $close) {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
+
+    $held = ($this->deliver)(['amount' => 24600]);
+    $again = ($this->deliver)(['amount' => 24600]);
+    $invoice = ($this->invoices)()[0];
+    $review = DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->first();
+    $document = ($this->document)($this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()));
+    $unsent = $this->fake->invoice($invoice['id'])['peppol_status'];
+    $this->s['reviews']->{$close}((int) $review->id, 'operator-1', 'The invoice stands as issued.');
+    $sending = ($this->deliver)(['amount' => 24600]);
+    efakturaRunOriginalJob($this->s);
+    $paid = ($this->deliver)(['amount' => 24600]);
+    $after = $this->fake->invoice($invoice['id']);
+
+    expect([$held->kind, $held->code, $again->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE', 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and(array_map(fn ($w) => $w->toArray(), $held->wakeOn))->toContain(\Elcreator\aFinaEfaktura\Review\ReviewQueue::wakeSubject((int) $review->id)->toArray())
+        ->and($document->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED)
+        ->and($unsent)->toBe('not_sent')
+        ->and($invoice['payments'])->toBe([])
+        ->and($sending->code)->toBe('AWAITING_SENT')
+        ->and($paid->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($after['peppol_status'])->toBe('SENT')
+        ->and($after['payments'])->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
+})->with(['resolve', 'dismiss']);
 
 it('finds the invoice of a lost create by the stored order number after the trust window, though the order number changed', function () {
     ($this->setUp)(['operations' => ['idempotency_trust_hours' => 1]]);

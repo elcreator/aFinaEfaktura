@@ -118,6 +118,11 @@ final class InvoiceExporter
             $this->recipient($connection, $order, $peppol), $check, $trigger === self::ON_PAYMENT ? $capture?->paidAt : null);
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->label(), 'document_id' => $documentId, 'peppol' => $peppol ? 'expected' : 'not_expected']
             + $receipt + array_filter(['adopted' => $invoice->adopted ?: null]);
+        $hold = $this->issuer->changeHold($connection, $order, [self::orderSubject($order)]);
+
+        if ($hold !== null) {
+            throw $hold; // recorded in K44 as issued; the send and the payments wait for the operator
+        }
 
         if ($peppol && ($meta['sent'] ?? false) !== true) {
             $receipt['sent'] = $this->sender->send($connection, $order, $invoice, $documentId)['status'];

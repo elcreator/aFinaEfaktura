@@ -34,7 +34,8 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * - an attempt that may have landed is sent again only with the same key and the same body, rebuilt with the
  *   intent's issue date. An order changed meanwhile (revision or payload hash) is never sent while the attempt is
  *   uncertain: it is recovered at once by the intent's stored order number. Found, the invoice is adopted and the
- *   review ORDER_CHANGED_AFTER_ISSUE names the change; proven absent, the changed order is created anew;
+ *   review ORDER_CHANGED_AFTER_ISSUE names the change, raised before anything else is written so the hold it puts
+ *   on the send and the payments (changeHold) survives a crash; proven absent, the changed order is created anew;
  * - an attempt proven not sent (a refusal, a failure before sending, a proven absence) is built anew with today's
  *   date under the next key, as efaktura.sk refuses a key with another body;
  * - an answer lost after sending leaves the operation unknown. Its recovery decides nothing until the last send is
@@ -209,6 +210,22 @@ final class InvoiceIssuer
         $number = (string) ($draft->payload['order_number'] ?? '');
 
         return $number === '' ? null : $number;
+    }
+
+    /**
+     * The hold of an invoice adopted for a changed order: while its ORDER_CHANGED_AFTER_ISSUE review is open, a review
+     * that parks on it, so closing it (resolved or dismissed: the invoice accepted as it is) resumes the delivery.
+     *
+     * @param list<array<string, string>> $wakeOn
+     */
+    public function changeHold(Connection $connection, OrderSnapshot $order, array $wakeOn): ?ReviewRequired
+    {
+        $subjectKey = BuyerPayload::subjectKey($order);
+        $item = $this->reviews->findOpen($connection->id(), ReviewRequired::ORDER_CHANGED_AFTER_ISSUE, $subjectKey);
+
+        return $item === null ? null : new ReviewRequired(ReviewRequired::ORDER_CHANGED_AFTER_ISSUE,
+            "Order {$order->localId} changed after its invoice was sent to efaktura.sk; the adopted invoice is not sent and no payment is posted until the review is closed.",
+            $subjectKey, $item->details, true, $wakeOn);
     }
 
     /** The payload's SHA-256, independent of key order. */
