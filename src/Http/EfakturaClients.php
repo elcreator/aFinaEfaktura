@@ -29,7 +29,7 @@ use Psr\Log\LoggerInterface;
 final class EfakturaClients
 {
     /** Declared secrets kept out of every message (the token is added by the client itself). */
-    private const SECRET_KEYS = ['api_key', 'webhook_secret'];
+    private const SECRET_KEYS = ['api_key', 'webhook_secret', 'webhook_secret_next'];
 
     /** @param int|null $maxDownloadBytes the kernel's `documents.max_bytes` */
     public function __construct(

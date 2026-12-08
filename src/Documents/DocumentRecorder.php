@@ -38,10 +38,15 @@ use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\Download;
+use Elcreator\aFinaEfaktura\Inbound\InboundQueue;
+use Elcreator\aFinaEfaktura\Inbound\ProviderTime;
+use Elcreator\aFinaEfaktura\Inbound\SentDocuments;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Orders\OrderReader;
+use Elcreator\aFinaEfaktura\Peppol\PeppolStatus;
 use Elcreator\aFinaEfaktura\Peppol\Transport;
 use Elcreator\aFinaEfaktura\Support\Clock;
+use Elcreator\aFinaEfaktura\Support\Locks;
 use Elcreator\aFinaEfaktura\Support\Settings;
 use Elcreator\aFinaEfaktura\Tax\SellerFacts;
 use Illuminate\Support\Facades\DB;
@@ -61,6 +66,8 @@ use Illuminate\Support\Facades\DB;
  *   payments) and committed with it, or else left to the job.
  * - Payments wait for two gates (gate()): the confirmed send (`submission: accepted`) for a Peppol invoice, and the
  *   original kept or given up.
+ * - The send's state goes to K44 in one place (applyStatus()), under the invoice's named lock, whoever read it: the
+ *   job `efaktura.original` or the inbound job of webhooks and polling (EF06).
  */
 final class DocumentRecorder
 {
@@ -69,6 +76,13 @@ final class DocumentRecorder
     public const JOB_MAX_DELAY_SECONDS = 1800;
     public const JOB_ATTEMPTS = 100;
     public const SUBJECT_TYPE = 'efaktura_original';
+
+    /** What applyStatus() made of a send state. */
+    public const SEND_ACCEPTED = 'accepted';
+    public const SEND_FAILED = 'failed';
+    public const SEND_NOT_REGISTERED = 'not_registered';
+    public const SEND_PENDING = 'pending';
+    public const SEND_MISSING = 'missing';
 
     public function __construct(
         private readonly DocumentRegistry $registry,
@@ -80,7 +94,15 @@ final class DocumentRecorder
         private readonly HoldDeadlines $holds,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly ?SentDocuments $sent = null,
+        private readonly ?InboundQueue $inbound = null,
     ) {
+    }
+
+    /** The named lock every status write of one invoice's document holds (inside a transaction). */
+    public static function lock(string $connectionId, string $invoiceId): void
+    {
+        Locks::hold(DB::connection(), 'document/' . $connectionId . '/' . rawurlencode($invoiceId));
     }
 
     /** The subject a payment waiting for the send or the original parks on; the job wakes it. */
@@ -176,28 +198,187 @@ final class DocumentRecorder
 
             $this->references->attach($connection, $order, $invoice, ['sent' => true]);
             $this->enqueue($connection, $order, $invoice, $documentId, true);
+
+            // Watched from now on: webhooks and the poller read the send's state (EF06).
+            $now = $this->clock->now();
+            $this->sent?->track($connection, $invoice->id, $documentId, $order->source, $order->localId, BuyerPayload::subjectKey($order), $now,
+                SentDocuments::nextPoll($now, $now, (int) $this->settings->get($connection, 'poll.minutes', 5)) ?? $now);
         });
     }
 
     /**
-     * The buyer is not on Peppol after all (A.19): the same document stays, `delivery: failed`, the discovery check
-     * `not_registered`; no second invoice, no second send. Answers the review to raise.
+     * Applies a Peppol send state read from efaktura.sk to the invoice's K44 document, under the invoice's lock:
+     *
+     * - `SENT` (the AS4 receipt): `submission: accepted` at the state's time, and `$ubl` (the archived UBL, read
+     *   before) as the original when the document has none: both commit together;
+     * - `ERROR` for a buyer outside Peppol: the same document, `delivery: failed` and the discovery check
+     *   (notRegistered());
+     * - another `ERROR`: `submission: failed` and the review PEPPOL_SEND_FAILED;
+     * - anything else changes nothing. A send K44 holds as accepted is never failed afterwards.
+     *
+     * The original subject is woken after any change, so payments waiting for the send move on. A final state read by
+     * another job than `efaktura.inbound` (the original job) queues that job for the invoice in the same transaction:
+     * the facts waiting for the send (a failed delivery) and the evidence are not left behind once the watch ends.
+     *
+     * @param bool $byInbound the caller is `efaktura.inbound` itself
+     *
+     * @return array{state: string, review: ?ReviewRequired, changed: bool}
+     * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE when `$ubl` differs from the original already kept
      */
-    /** @param list<array<string, string>> $wakeOn more subjects the parked delivery wakes on */
-    public function notRegistered(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, array $wakeOn = []): ReviewRequired
+    public function applyStatus(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, PeppolStatus $status, ?Download $ubl = null,
+        bool $byInbound = false): array
+    {
+        $result = DB::connection()->transaction(function () use ($connection, $documentId, $invoice, $subjectKey, $status, $ubl, $byInbound): array {
+            self::lock($connection->id(), $invoice->id);
+            $result = $this->applyLocked($connection, $documentId, $invoice, $subjectKey, $status, $ubl);
+
+            if ($result['state'] !== self::SEND_MISSING) {
+                $final = $result['state'] !== self::SEND_PENDING;
+                $this->sent?->noteState($connection, $invoice->id, $status->state, $final, $this->clock->now());
+
+                if ($final && !$byInbound && $this->sent?->find($connection->id(), $invoice->id) !== null) {
+                    $this->inbound?->document($connection, $invoice->id);
+                }
+            }
+
+            return $result;
+        });
+
+        if ($result['changed']) {
+            self::wakeOriginal($connection->id(), $invoice->id);
+        }
+
+        return $result;
+    }
+
+    /** @return array{state: string, review: ?ReviewRequired, changed: bool} */
+    private function applyLocked(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, PeppolStatus $status, ?Download $ubl): array
+    {
+        $document = $this->queries->find($documentId);
+
+        if ($document === null) {
+            return ['state' => self::SEND_MISSING, 'review' => null, 'changed' => false];
+        }
+
+        $submission = $document->status(DocumentStatus::SUBMISSION);
+
+        if ($status->sent() || $submission === DocumentStatus::ACCEPTED) {
+            $changed = false;
+
+            if ($status->sent() && $submission !== DocumentStatus::ACCEPTED) {
+                $this->registry->transition($documentId, new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::ACCEPTED, $this->statusTime($status, $document), null, aFinaEfakturaServiceProvider::PROVIDER));
+                $changed = true;
+            }
+
+            if ($ubl !== null && !self::hasOriginal($document)) {
+                $this->store($documentId, $ubl, DocumentFile::ORIGINAL, $invoice, $subjectKey, OriginalFetchJob::profile($ubl->bytes));
+                $changed = true;
+            }
+
+            return ['state' => self::SEND_ACCEPTED, 'review' => null, 'changed' => $changed];
+        }
+
+        if ($status->notRegistered()) {
+            return ['state' => self::SEND_NOT_REGISTERED, 'review' => $this->notRegistered($connection, $documentId, $invoice, $subjectKey, [], $this->statusTime($status, $document)),
+                'changed' => true];
+        }
+
+        if ($status->failed()) {
+            $this->registry->transition($documentId, new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::FAILED, $this->statusTime($status, $document), 'peppol_error', aFinaEfakturaServiceProvider::PROVIDER));
+
+            return ['state' => self::SEND_FAILED, 'changed' => $submission !== DocumentStatus::FAILED, 'review' => new ReviewRequired(ReviewRequired::PEPPOL_SEND_FAILED,
+                "efaktura.sk could not send invoice {$invoice->label()} through Peppol; nothing was sent again.", $subjectKey,
+                ['invoice_id' => $invoice->id, 'document_id' => $documentId])];
+        }
+
+        return ['state' => self::SEND_PENDING, 'review' => null, 'changed' => false];
+    }
+
+    /** The archived UBL, or null while efaktura.sk serves only a preview (or, when $quiet, cannot serve it). */
+    public function archive(Connection $connection, IssuedInvoice $invoice, bool $quiet = false): ?Download
+    {
+        try {
+            $ubl = $this->transport->ubl($connection, $invoice->id);
+        } catch (EfakturaException $e) {
+            if ($quiet) {
+                return null;
+            }
+
+            throw $e;
+        }
+
+        return $ubl->isArchive() ? $ubl : null;
+    }
+
+    /** The PDF as the visual rendering, once; it gates nothing, so a failure is left alone. */
+    public function keepVisual(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey): void
+    {
+        $document = $this->queries->find($documentId);
+
+        if ($document === null || array_filter($document->files, static fn (DocumentFile $f) => $f->role === DocumentFile::VISUAL) !== []) {
+            return;
+        }
+
+        try {
+            $this->store($documentId, $this->transport->pdf($connection, $invoice->id), DocumentFile::VISUAL, $invoice, $subjectKey);
+        } catch (EfakturaException) {
+            // The rendering is a convenience; the original is kept.
+        }
+    }
+
+    /**
+     * The state's own time, never before the submission state K44 holds (that one was reported by this site's clock:
+     * a skewed provider clock must not make the confirmation a late report). A state without a time is reported now
+     * (a status time, never a legal date).
+     */
+    /**
+     * Whether the document holds a state of `$dimension` reported at a later provider time than `$at`: a report of
+     * `$at` would be older news, and changes nothing.
+     */
+    public static function stale(LegalDocument $document, string $dimension, \DateTimeInterface|string $at): bool
+    {
+        $held = $document->status($dimension) === null ? null : Timestamp::parse((string) ($document->statusTimes[$dimension] ?? ''));
+        $at = is_string($at) ? (ProviderTime::parse($at) ?? Timestamp::parse($at)) : \DateTimeImmutable::createFromInterface($at);
+
+        return $held !== null && $at !== null && $held > $at;
+    }
+
+    public function statusTime(PeppolStatus $status, ?LegalDocument $document = null): \DateTimeImmutable
+    {
+        $at = $status->at === null ? null : ProviderTime::parse($status->at);
+        $at ??= $this->clock->now();
+        $held = Timestamp::parse((string) ($document?->statusTimes[DocumentStatus::SUBMISSION] ?? ''));
+
+        return $held !== null && $held > $at ? $held : $at;
+    }
+
+    /**
+     * The buyer is not on Peppol after all (A.19): the same document stays, `delivery: failed`, the discovery check
+     * `not_registered`; no second invoice, no second send. Both are recorded at `$at`, the provider's time (now only
+     * for efaktura.sk's own answer to the send), and neither when the document holds a newer delivery state (stale()).
+     * Answers the review to raise.
+     *
+     * @param list<array<string, string>> $wakeOn more subjects the parked delivery wakes on
+     */
+    public function notRegistered(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, array $wakeOn = [], ?\DateTimeImmutable $at = null): ReviewRequired
     {
         $recipient = $this->queries->find($documentId)?->recipient;
         $participant = $recipient?->peppolScheme !== null && $recipient->peppolId !== null ? $recipient->peppolScheme . ':' . $recipient->peppolId : null;
+        $at ??= $this->clock->now();
 
-        DB::connection()->transaction(function () use ($documentId, $participant): void {
+        DB::connection()->transaction(function () use ($documentId, $participant, $at): void {
             $document = $this->queries->find($documentId);
 
-            if ($document !== null && $document->status(DocumentStatus::DELIVERY) !== DocumentStatus::FAILED) {
-                $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $this->clock->now(), 'recipient_not_registered', aFinaEfakturaServiceProvider::PROVIDER));
+            if ($document === null || self::stale($document, DocumentStatus::DELIVERY, $at)) {
+                return;
+            }
+
+            if ($document->status(DocumentStatus::DELIVERY) !== DocumentStatus::FAILED) {
+                $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $at, 'recipient_not_registered', aFinaEfakturaServiceProvider::PROVIDER));
             }
 
             if ($participant !== null) {
-                $this->registry->amend($documentId, checks: [RecipientCheck::discovery('not_registered', aFinaEfakturaServiceProvider::PROVIDER, $this->clock->now(), $participant)]);
+                $this->registry->amend($documentId, checks: [RecipientCheck::discovery('not_registered', aFinaEfakturaServiceProvider::PROVIDER, $at, $participant)]);
             }
         });
         self::wakeOriginal($connection->id(), $invoice->id);

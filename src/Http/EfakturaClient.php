@@ -140,7 +140,15 @@ final class EfakturaClient
 
         [$payload, $meta] = EfakturaResponse::unwrap($data);
 
-        return new EfakturaResponse($response->status(), $payload, $this->lastRate ?? new RateLimitHeaders(), self::requestIdOf($response), $duration, $meta);
+        $headers = [];
+
+        foreach (EfakturaResponse::KEPT_HEADERS as $name) {
+            if ($response->header($name) !== '') {
+                $headers[$name] = $response->header($name);
+            }
+        }
+
+        return new EfakturaResponse($response->status(), $payload, $this->lastRate ?? new RateLimitHeaders(), self::requestIdOf($response), $duration, $meta, $headers);
     }
 
     /**

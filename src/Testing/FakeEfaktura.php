@@ -83,6 +83,13 @@ final class FakeEfaktura
      * - `payment_date_field` (A.36): the name of the payment's date field.
      * - `payment_idempotency` (A.36): whether `POST invoices/{id}/payments` honours `Idempotency-Key`.
      * - `invoice_payments_listed` (A.36): whether `GET invoices/{id}` lists the invoice's `payments`.
+     * - EF06 (FakeWebhooks): `webhook_resign_retries` (A.22: a retry signed again at its own time, or with the first
+     *   signature), `webhook_live_mode` (A.51: `data.mode` of live events; null leaves it out),
+     *   `webhook_test_flag_required` (A.51: sandbox events only to endpoints marked `test`), `fs_report_event_style`
+     *   (A.45: `partner` names `peppol.document.fs_report_*`, `events` names `fs_report.*`), `fs_report_outcome`,
+     *   `events_invoice_field` (A.17: the invoice id's field in the event list), `evidence_available` (A.16),
+     *   `peppol_deliver_seconds` and `fs_report_seconds` (A.15, A.45: from `SENT` to the delivery and the report),
+     *   `events_continuation` (A.17: a query parameter that pages after an event id; null: paging by time only).
      */
     public const SWITCHES = [
         'idempotency_ttl_hours' => 24,
@@ -115,6 +122,17 @@ final class FakeEfaktura
         'payment_date_field' => 'payment_date',
         'payment_idempotency' => false,
         'invoice_payments_listed' => true,
+        // EF06: webhooks, the event list and evidence (A.16, A.17, A.22, A.45, A.51).
+        'webhook_resign_retries' => false,
+        'webhook_live_mode' => 'live',
+        'webhook_test_flag_required' => true,
+        'fs_report_event_style' => 'partner',
+        'fs_report_outcome' => 'accepted',
+        'events_invoice_field' => 'invoice_id',
+        'evidence_available' => true,
+        'peppol_deliver_seconds' => 60,
+        'fs_report_seconds' => 3600,
+        'events_continuation' => null,
     ];
 
     /** Keys of `customer` and of its address the fake accepts while `customer_address_strict` is on. */
@@ -122,7 +140,7 @@ final class FakeEfaktura
     public const ADDRESS_KEYS = ['street', 'city', 'postalCode', 'country'];
 
     /** Request keys the journal masks at any depth. */
-    private const SECRET_KEYS = ['api_key', 'x-api-key', 'authorization', 'token', 'access_token', 'refresh_token', 'id_token', 'client_secret', 'webhook_secret', 'secret', 'signature', 'x-webhook-signature', 'password', 'code_verifier', 'verificationtokenhex', 'migrationcode'];
+    private const SECRET_KEYS = ['api_key', 'x-api-key', 'authorization', 'token', 'access_token', 'refresh_token', 'id_token', 'client_secret', 'webhook_secret', 'webhook_secret_next', 'secret', 'signature', 'x-webhook-signature', 'password', 'code_verifier', 'verificationtokenhex', 'migrationcode'];
 
     /** Also masked on the OAuth endpoints, where they are one-time secrets rather than data. */
     private const OAUTH_SECRET_KEYS = ['code', 'state', 'code_challenge'];
@@ -141,6 +159,7 @@ final class FakeEfaktura
     {
         $this->state = $state ?? self::seededState();
         (new FakeApi($this))->register();
+        (new FakeWebhooks($this))->register();
     }
 
     public static function seeded(): self
@@ -190,7 +209,8 @@ final class FakeEfaktura
     public function route(string $method, string $pattern, callable $handler, bool $organization = true, ?string $scope = null): self
     {
         $regex = strtr(preg_quote($pattern, '~'), ['\{id\}' => '(?P<id>[A-Za-z0-9-]{1,64})']);
-        $this->routes[] = ['method' => strtoupper($method), 'regex' => '~^' . $regex . '$~', 'handler' => $handler, 'organization' => $organization, 'scope' => $scope];
+        // A later route of the same method and path wins: a test may override one.
+        array_unshift($this->routes, ['method' => strtoupper($method), 'regex' => '~^' . $regex . '$~', 'handler' => $handler, 'organization' => $organization, 'scope' => $scope]);
 
         return $this;
     }
@@ -770,7 +790,30 @@ final class FakeEfaktura
             ...array_map('strval', array_keys($this->state->tokens)),
             ...array_map('strval', array_keys($this->state->refreshTokens)),
             ...array_map(static fn (array $c) => (string) $c['secret'], $this->state->clients),
+            ...array_merge([], ...array_map(static fn (array $o) => array_map(static fn (array $h) => (string) ($h['secret'] ?? ''), $o['webhooks'] ?? []),
+                array_values($this->state->organizations))),
         ], static fn (string $s) => $s !== ''));
+    }
+
+    // ---- Webhooks (EF06) ------------------------------------------------------------------------------------
+
+    public function webhooks(): FakeWebhooks
+    {
+        return new FakeWebhooks($this);
+    }
+
+    /** @return list<array<string, mixed>> signed deliveries in order, optionally of one URL */
+    public function deliveries(?string $url = null): array
+    {
+        return array_values(array_filter($this->state->deliveries, static fn (array $d) => $url === null || $d['url'] === $url));
+    }
+
+    /** Settles sends, then delivers and reports what the clock made due (FakeWebhooks::tick()). */
+    public function tick(string $org = self::ORG): self
+    {
+        $this->webhooks()->tick($org);
+
+        return $this;
     }
 
     // ---- Clock ----------------------------------------------------------------------------------------------

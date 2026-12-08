@@ -99,8 +99,9 @@ final class FakeApi
      * `POST /v1/agent/peppol/enroll {verificationTokenHex, migrationCode?}` (owner-supplied docs, 2026-12-08). With a
      * sandbox key: `000000000000dead` is refused, `000000000000beef` gives a send-only participant whose reception is
      * held by another provider (unless a migration code moves it), any other hex enrols. Live: any hex enrols (it
-     * stands for the client's code from the Financial Administration portal). The `participant.failed` webhooks come
-     * with EF06.
+     * stands for the client's code from the Financial Administration portal). Each outcome is also a webhook
+     * (FakeWebhooks): `participant.failed` (`VERIFICATION_FAILED`, `PARTICIPANT_HELD_ELSEWHERE`) or
+     * `participant.activated`.
      */
     private function enroll(FakeRequest $request): FakeResponse
     {
@@ -119,17 +120,21 @@ final class FakeApi
         $migration = is_string($input['migrationCode'] ?? null) && $input['migrationCode'] !== '';
 
         if ($request->environment() === 'test' && $token === FakeEfaktura::ENROLL_INVALID) {
+            $this->fake->webhooks()->participant($org, 'participant.failed', 'VERIFICATION_FAILED');
+
             return FakeResponse::error(400, 'VALIDATION_ERROR', 'Verifikačný token nie je platný.');
         }
 
         if ($request->environment() === 'test' && $token === FakeEfaktura::ENROLL_HELD_ELSEWHERE && !$migration) {
             $heldBy = ['ap_host' => 'ap.other-provider.example.test', 'cert_org' => 'Other Provider Example s.r.o.'];
             $state['peppol_status'] = ['status' => 'send_only', 'participant_id' => $participant, 'held_by' => ['provider' => 'other'] + $heldBy];
+            $this->fake->webhooks()->participant($org, 'participant.failed', 'PARTICIPANT_HELD_ELSEWHERE');
 
             return FakeResponse::json(201, ['status' => 'send_only', 'participant_id' => $participant, 'reception' => ['held_by' => $heldBy]]);
         }
 
         $state['peppol_status'] = ['status' => 'enrolled', 'participant_id' => $participant];
+        $this->fake->webhooks()->participant($org, 'participant.activated');
 
         return FakeResponse::json(201, ['status' => 'enrolled', 'participant_id' => $participant]);
     }
@@ -777,9 +782,10 @@ final class FakeApi
         if ($stored['peppol_status'] === 'QUEUED'
             && (int) ($stored['peppol_sent_at'] ?? 0) + (int) $this->fake->switchValue('peppol_settle_seconds') <= $this->fake->now()->getTimestamp()) {
             $stored['peppol_status'] = isset($stored['peppol_error']) ? 'ERROR' : 'SENT';
+            $this->fake->webhooks()->settled($org, $stored);
         }
 
-        return $stored;
+        return $this->fake->state()->organizations[$org]['invoices'][$id];
     }
 
     // ---- Helpers --------------------------------------------------------------------------------------------

@@ -22,14 +22,14 @@ it('ships the §21 keys with safe defaults and no secrets', function () {
 
     expect(array_keys($config))->toBe([
         'enabled', 'timezone', 'http', 'oauth', 'routing', 'orders', 'buyers', 'items', 'tax', 'rounding', 'currency', 'shipping',
-        'invoice', 'peppol', 'send', 'deadlines', 'original', 'refunds', 'poll', 'quota', 'operations', 'mcp',
+        'invoice', 'peppol', 'send', 'deadlines', 'original', 'refunds', 'poll', 'webhooks', 'evidence', 'quota', 'operations', 'mcp',
     ])
         ->and($config['http']['base_url'])->toBeNull()
         ->and($config['http']['allow_custom_base_url'])->toBeFalse()
         ->and($config['oauth'])->toBe([
             'base_url' => null,
             'client_name' => null,
-            'scopes' => ['invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download'],
+            'scopes' => ['invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download', 'settings:update'],
         ])
         ->and($config['tax']['allowed_rates'])->toBe(['0', '5', '19', '23'])
         ->and($config['tax']['prices_include_tax_default'])->toBeNull()
@@ -44,5 +44,6 @@ it('comments the owner decisions where they are set', function () {
         ->and($source)->toContain('Owner decision (Q4')
         ->and($source)->toContain('Owner decision (Q5')
         ->and($source)->toContain('Owner decision (Q8')
-        ->and($source)->toContain('§85o(9)');
+        ->and($source)->toContain('§ 85o ods. 11')
+        ->and($source)->toContain('LB-SK-EINV-DEADLINE');
 });

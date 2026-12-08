@@ -37,7 +37,8 @@ return [
         // Shown on efaktura.sk's consent screen; null: "aFinaEfaktura · <site name>".
         'client_name' => null,
         // Asked at Connect; openid and offline_access are always added. Changing them needs a new Connect.
-        'scopes' => ['invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download'],
+        // settings:update creates the webhook endpoint (efaktura:webhooks:install).
+        'scopes' => ['invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download', 'settings:update'],
     ],
 
     // First matching rule picks the connection of an order: ['match' => ['currency' => 'EUR', 'country' => ['SK']],
@@ -63,7 +64,7 @@ return [
     'items' => ['unit' => 'ks', 'send_ean' => false, 'discount_line_name' => ['en' => 'Discount'], 'description_max' => 255],
 
     'tax' => [
-        // Rates efaktura.sk accepts; never 0 % by default. Null price mode refuses (PRICE_MODE_UNKNOWN).
+        // Rates efaktura.sk accepts (LB-SK-VAT-RATES); never 0 % by default. Null price mode refuses (PRICE_MODE_UNKNOWN).
         'allowed_rates' => ['0', '5', '19', '23'],
         'prices_include_tax_default' => null,
         // What each efaktura.tax_treatment token means to the package: standard, reverse_charge, exempt or oss.
@@ -109,19 +110,36 @@ return [
         'status_alert_hours' => 4,
     ],
 
-    // After this local time no new Peppol invoice is created that day (issue date = send date from 2027).
+    // After this local time no new Peppol invoice is created that day (issue date = send date from 2027,
+    // LB-SK-EINV-SENDDAY).
     'send' => ['cutoff_local' => '23:30'],
 
-    // The rules stay in the package; storage, warnings and events come from a shared kernel card. `report_days`
-    // is null on purpose: handing the invoice to a delivery provider fulfils the duty (§85o(9)), so
-    // `report_by = issue + 5 days` is not universal. Set it only on your adviser's instruction.
+    // The rules stay in the package; storage, warnings and events come from a shared kernel card. `issue_days`: 15
+    // days of § 85o ods. 6 until 2030-06-30 (LB-SK-EINV-ISSUE). `report_days` is null on purpose: handing the invoice
+    // to the delivery service fulfils the duty (§ 85o ods. 11; ods. 9: five days from issue; LB-SK-EINV-DEADLINE),
+    // so `report_by = issue + 5 days` is not universal. Set it only on your adviser's instruction.
     'deadlines' => ['issue_days' => 15, 'report_days' => null, 'alert_days_before' => 3],
 
     'original' => ['max_wait_hours' => 24],
 
     'refunds' => ['mode' => 'lines', 'line_name' => ['en' => 'Refund']],
 
-    'poll' => ['minutes' => 5],
+    // Sent invoices are read by the send's age (every `minutes` for 2 hours, then hourly, then daily up to 14 days).
+    // From `events_from` (local date; LB-SK-EINV-START, docs/legal-basis.md) the Peppol event list backs up the report webhooks every `events_minutes`
+    // while a report is awaited, else daily. `events_continuation`: the query parameter that pages after an event id,
+    // if efaktura.sk offers one (not documented); null pages by time only.
+    'poll' => ['minutes' => 5, 'events_minutes' => 60, 'events_from' => '2027-01-01', 'events_continuation' => null],
+
+    // Inbound webhooks. A delivery signed more than `max_age_hours` ago or `future_seconds` ahead is refused; only
+    // with `trust_signed_at` does the kernel's shorter replay window apply to the signed time (efaktura.sk may not
+    // sign a retry again). `missing_mode`: the environment of an event without `data.mode`. `event_identity` (U):
+    // the provider's event id alone tells two facts apart; only if efaktura.sk gives one event the same id on every
+    // channel. Off: the invoice, kind, state, provider time and message id do.
+    'webhooks' => ['max_age_hours' => 72, 'future_seconds' => 300, 'trust_signed_at' => false, 'missing_mode' => 'live', 'event_identity' => false],
+
+    // Delivery evidence (A.16) is read after SENT and after the delivery ended, and kept with the document.
+    // A missing answer is read again with backoff (5 minutes doubling, at most 6 hours) for `max_wait_hours`.
+    'evidence' => ['fetch' => true, 'max_wait_hours' => 24],
 
     // `auto` takes the monthly call limit from the plan; `defer` waits for the next month when it is used up.
     'quota' => ['monthly' => 'auto', 'on_exhausted' => 'defer'],

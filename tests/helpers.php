@@ -643,7 +643,16 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     $s['builder'] = new \Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder($tax, $mappings, $s['buyers'], new \Elcreator\aFinaEfaktura\Items\LineItems($mappings, $s['settings']), $s['eligibility'], $s['settings']);
     $s['lookup'] = new \Elcreator\aFinaEfaktura\Peppol\RecipientLookup($s['clients'], $s['settings'], null, $s['clock']);
     $s['router'] = new \Elcreator\aFinaEfaktura\Routing\Router($s['connections'], $s['references'], $s['settings']);
-    $s['recorder'] = new \Elcreator\aFinaEfaktura\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['transport'], $s['holds'], $s['settings'], $s['clock']);
+    $s['sent'] = new \Elcreator\aFinaEfaktura\Inbound\SentDocuments(null, new \Elcreator\aFinaEfaktura\Inbound\EventSchedule(new \Elcreator\aFina\Checkpoints\CheckpointRepository(), $s['settings'], $s['clock']));
+    $s['recorder'] = new \Elcreator\aFinaEfaktura\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['transport'], $s['holds'], $s['settings'], $s['clock'],
+        $s['sent'], new \Elcreator\aFinaEfaktura\Inbound\InboundQueue($s['queue']));
+    // efakturaInbound() registers the real handler; until then the inbound job the recorder queues does nothing.
+    $s['jobs']->register(\Elcreator\aFinaEfaktura\Inbound\InboundJob::TYPE, new class () implements \Elcreator\aFina\Jobs\JobHandlerInterface {
+        public function execute(\Elcreator\aFina\Jobs\JobRequest $request, \Elcreator\aFina\Jobs\JobRuntime $runtime): \Elcreator\aFina\Jobs\JobOutcome
+        {
+            return \Elcreator\aFina\Jobs\JobOutcome::succeeded(['skipped' => 'not_wired']);
+        }
+    });
     $s['issuer'] = new \Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer($s['runner'], $s['createIntents'], $s['settings'], $s['clock'], $s['reviews']);
     $s['sender'] = new \Elcreator\aFinaEfaktura\Peppol\PeppolSender($s['runner'], $s['transport'], $s['window'], $s['recorder'], $s['quota'], $s['reviews'], $s['settings'], $s['clock']);
     $s['poster'] = new \Elcreator\aFinaEfaktura\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock']);
@@ -758,4 +767,72 @@ function efakturaRunOriginalJob(array $s, int $attempt = 1): ?\Elcreator\aFina\J
         new \Elcreator\aFina\Jobs\RetryPolicy(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_ATTEMPTS, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_DELAY_SECONDS, \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB_MAX_DELAY_SECONDS));
 
     return $s['originalJob']->execute($request, efakturaRuntime($attempt));
+}
+
+/**
+ * efakturaExport() plus EF06: the inbound facts, the jobs `efaktura.inbound` and `efaktura.poll`, the webhook
+ * verifier and processor behind the kernel's intake (synchronous handoff), the webhook installer and a job worker.
+ *
+ * @return array<string, mixed>
+ */
+function efakturaInbound(FakeEfaktura $fake, array $package = [], array $connectionConfig = [], string $environment = 'test'): array
+{
+    $s = efakturaExport($fake, $package, $connectionConfig, $environment);
+    $s['facts'] = new \Elcreator\aFinaEfaktura\Inbound\InboundFacts();
+    $s['inboundQueue'] = new \Elcreator\aFinaEfaktura\Inbound\InboundQueue($s['queue']);
+    $s['checks'] = new \ArrayObject();
+    $checks = $s['checks'];
+    $manager = $s['manager'];
+    $s['inboundJob'] = new \Elcreator\aFinaEfaktura\Inbound\InboundJob($s['repo'], $s['queries'], $s['registry'], $s['files'], $s['recorder'], $s['orderRefs'], $s['transport'],
+        $s['sent'], $s['facts'], $s['reviews'], $s['flags'], $s['settings'], $s['clock'], static function ($connection) use ($checks, $manager): void {
+            $checks[] = $connection->id();
+            $manager->test($connection->id());
+        });
+    $s['checkpoints'] = new \Elcreator\aFina\Checkpoints\CheckpointRepository();
+    $s['webhooks'] = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($s['repo'], $s['clients'], $s['clock']);
+    $s['poller'] = new \Elcreator\aFinaEfaktura\Inbound\Poller($s['clients'], $s['checkpoints'], $s['queries'], $s['sent'], $s['facts'], $s['inboundQueue'], $s['reviews'], $s['settings'], $s['clock'],
+        $s['webhooks']);
+    $s['pollJob'] = new \Elcreator\aFinaEfaktura\Inbound\PollJob($s['repo'], $s['poller'], $s['settings']);
+    $s['jobs']->register(\Elcreator\aFinaEfaktura\Inbound\InboundJob::TYPE, $s['inboundJob']);
+    $s['jobs']->register(\Elcreator\aFinaEfaktura\Inbound\PollJob::TYPE, $s['pollJob']);
+    $s['verifier'] = new \Elcreator\aFinaEfaktura\Inbound\WebhookVerifier($s['repo'], $s['settings'], $s['clock']);
+    $s['processor'] = new \Elcreator\aFinaEfaktura\Inbound\WebhookProcessor($s['queries'], $s['facts'], $s['inboundQueue']);
+    $s['webhookRegistry'] = new \Elcreator\aFina\Webhooks\WebhookRegistry();
+    $s['webhookRegistry']->register('efaktura', $s['verifier'], $s['processor']);
+    $s['receipts'] = new \Elcreator\aFina\Webhooks\WebhookReceipts();
+    $s['intake'] = new \Elcreator\aFina\Webhooks\ConnectorWebhookIntake($s['repo'], $s['webhookRegistry'], $s['receipts'],
+        new \Elcreator\aFina\Webhooks\SynchronousWebhookHandoff($s['webhookRegistry'], $s['receipts']));
+    $s['worker'] = new \Elcreator\aFina\Jobs\JobWorker($s['jobs'], new \Elcreator\aFina\Delivery\Heartbeat(), random: static fn (int $min, int $max) => $min);
+
+    return $s;
+}
+
+/** Installs the connection's webhook at the fake (the secret stored as efaktura.sk answers it). */
+function efakturaInstallWebhook(array $s, string $base = 'https://shop.example.test'): array
+{
+    $result = $s['webhooks']->install($s['connection'], \Elcreator\aFinaEfaktura\Inbound\Webhooks::url($s['connection'], $base));
+    $s['connection'] = efakturaFresh($s, $s['connection']);
+
+    return $result;
+}
+
+/** Sends one fake delivery to the kernel's intake, as efaktura.sk would POST it. */
+function efakturaPost(array $s, array $delivery): \Elcreator\aFina\Webhooks\WebhookResponse
+{
+    $headers = array_change_key_case((array) $delivery['headers'], CASE_LOWER);
+
+    return $s['intake']->handle(basename((string) $delivery['url']), new \Elcreator\aFina\Webhooks\WebhookRequest((string) $delivery['body'], $headers));
+}
+
+/** @return list<\Elcreator\aFina\Webhooks\WebhookResponse> every delivery of the fake not sent before, sent */
+function efakturaPump(FakeEfaktura $fake, array $s): array
+{
+    return array_map(static fn (array $d) => efakturaPost($s, $d), $fake->webhooks()->take());
+}
+
+/** Runs due jobs of the kernel queue until none is left (bounded). */
+function efakturaWork(array $s, int $rounds = 6): void
+{
+    for ($i = 0; $i < $rounds && $s['worker']->run(50)->claimed > 0; $i++) {
+    }
 }

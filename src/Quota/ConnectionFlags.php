@@ -34,6 +34,15 @@ final class ConnectionFlags
     /** The "monthly calls used up" warning was logged (once a day). */
     public const QUOTA_WARNED = 'quota_warned';
 
+    /**
+     * The organisation's Peppol participant as its latest webhook told (EF06): activation failed, reception held by
+     * another provider (send only), deactivated. Kept until a later event or an active Peppol state clears them.
+     */
+    public const PARTICIPANT_FAILED = 'participant_failed';
+    public const PARTICIPANT_SEND_ONLY = 'participant_send_only';
+    public const PARTICIPANT_DEACTIVATED = 'participant_deactivated';
+    public const PARTICIPANT = [self::PARTICIPANT_FAILED, self::PARTICIPANT_SEND_ONLY, self::PARTICIPANT_DEACTIVATED];
+
     /** A run-time refusal counts in the check for this long, then the next check clears it. */
     public const RECENT_SECONDS = 86400;
 

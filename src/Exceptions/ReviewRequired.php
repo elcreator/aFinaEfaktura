@@ -35,6 +35,13 @@ final class ReviewRequired extends EfakturaException
     public const ALREADY_PAID = 'ALREADY_PAID';
     public const DOCUMENT_CHANGED_AFTER_ISSUE = 'DOCUMENT_CHANGED_AFTER_ISSUE';
 
+    // Inbound: webhooks and polling (EF06).
+    public const PEPPOL_STATUS_UNKNOWN = 'PEPPOL_STATUS_UNKNOWN';
+    // The tax authority refused the invoice report (LB-SK-EINV-REPORT).
+    public const REPORT_REJECTED = 'REPORT_REJECTED';
+    public const PEPPOL_DELIVERY_FAILED = 'PEPPOL_DELIVERY_FAILED';
+    public const PEPPOL_EVENTS_STUCK = 'PEPPOL_EVENTS_STUCK';
+
     /**
      * @param array<string, mixed> $details
      * @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn

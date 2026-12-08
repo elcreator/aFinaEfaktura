@@ -7,6 +7,51 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- Webhooks and statuses (EF06): `efaktura:webhooks:install` and `efaktura:webhooks:rotate` (the signing secret stored
+  from efaktura.sk's answer, rotation by a second endpoint), a verifier for the kernel's webhook route (HMAC over
+  `t.body`, current and next secret, age, organisation and mode; refusals fire `aFinaEfaktura.WebhookRejected`), the
+  job `efaktura.inbound` (send state, delivery with the Peppol message id, report state and delivery evidence into
+  K44, in the order of efaktura.sk's times, under the invoice's lock), participant events in the connection's health,
+  `efaktura:poll` with the job `efaktura.poll` (status reads by the send's age, `PEPPOL_STATUS_UNKNOWN` after 14 days,
+  the Peppol event list from 2027), the tables `efaktura_sent_documents` and `efaktura_inbound_facts`, the settings
+  `webhooks.*`, `poll.events_minutes`, `poll.events_from`, `poll.events_continuation`, `evidence.fetch` and
+  `evidence.max_wait_hours`, the review `PEPPOL_EVENTS_STUCK`, and the OAuth scope `settings:update`.
+- `docs/legal-basis.md`: the legal basis by entry ID (`LB-SK-*`). It covers the e-invoicing obligation from
+  2027-01-01, the report to the Finančná správa and its deadlines (zákon č. 222/2004 Z. z., § 85o, as amended by
+  zákon č. 385/2025 Z. z.), the issue deadline and the VAT rates. "Issue date = send day" is cited as the tax
+  authority's guidance. The pending bill 1454 is listed with the owner questions.
+- A send confirmed by the original job queues the invoice job in the same transaction, so a deferred failed
+  delivery and the evidence follow.
+- `efaktura:poll` discovers invoices sent before the upgrade from the package's create intents, and watches those
+  whose K44 submission is still pending, from the time of that pending state (the send), else from the discovery.
+- Webhook endpoints are subscribed to every event the processor handles, the reports in both spellings. Install
+  replaces an endpoint subscribed to an older list, and so does rotation; run `efaktura:webhooks:install` after the
+  upgrade.
+- A fact older than the delivery or report state K44 holds is applied as `stale`, without effect: no review, no
+  recipient check, no identifiers. Failed deliveries and recipient checks are recorded at the provider's time. A
+  watch row's schedule moves only together with the queued read. The evidence stage follows the delivery state K44
+  holds after the facts were applied.
+- `FakeEfaktura`: `peppol_deliver_seconds` and `fs_report_seconds` set to null mean that it never comes by itself.
+- Webhook rotation is a state machine stored in the setting `webhook.rotation` (`creating`, `created_next`,
+  `promoted`, `old_deleted`, `done`; the state is written before each external step); the promotion of the new
+  endpoint and secret is one write, and a stopped rotation goes on from its phase. The event list keeps the start of a
+  first read that fails, and a send or `SENT` brings a daily read forward to `poll.events_minutes`, in the transaction
+  of the watch row. Install stores an endpoint and its secret in one write, with `webhook.secret_endpoint_id`; an
+  endpoint whose stored secret belongs to another one is not taken as installed. Install replaces an endpoint for
+  another URL through the rotation. Install, rotation and cleanup hold a per-connection lease (the table
+  `efaktura_leases`, Support\Leases): a second run is refused (`console_webhooks_busy`), an expired lease is taken
+  over, and a run whose lease was taken over never writes (`console_webhooks_lease_lost`). Install removes other
+  endpoints of its URL; one it cannot remove leaves `webhook.cleanup_pending`, reported by the command and retried by
+  the next install, rotation or the poll, at most hourly.
+- An inbound fact is one by its invoice, kind, state, provider time and message id (the setting
+  `webhooks.event_identity`: by the provider's event id). Two deliveries of one time under different message ids are
+  both kept, and their conflict is reviewed.
+- `FakeEfaktura`: webhook endpoints with signed deliveries, delivery and report events by its clock (`tick()`),
+  participant events on enrolment, the Peppol event list and delivery evidence, and the switches
+  `webhook_resign_retries`, `webhook_live_mode`, `webhook_test_flag_required`, `fs_report_event_style`,
+  `fs_report_outcome`, `events_invoice_field`, `evidence_available`, `peppol_deliver_seconds`, `fs_report_seconds` and
+  `events_continuation`.
+  A route registered later overrides an earlier one of the same method and path.
 - Issuing, sending and payments (EF05): the invoice of a fully paid order is issued once (create intents,
   recovery of a lost answer by key or by the order's invoices), recorded in K44 before the send, sent through
   Peppol after a preflight and inside the send window, and paid in efaktura.sk only after a confirmed `SENT` and

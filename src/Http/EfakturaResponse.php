@@ -10,9 +10,13 @@ namespace Elcreator\aFinaEfaktura\Http;
  */
 final class EfakturaResponse
 {
+    /** Answer headers kept, lower-case: `X-Events-Truncated` of the Peppol event list (A.17). */
+    public const KEPT_HEADERS = ['x-events-truncated'];
+
     /**
      * @param array<array-key, mixed> $data
      * @param array<string, mixed> $meta
+     * @param array<string, string> $headers the KEPT_HEADERS the answer had
      */
     public function __construct(
         public readonly int $status,
@@ -21,6 +25,7 @@ final class EfakturaResponse
         public readonly ?string $requestId = null,
         public readonly int $durationMs = 0,
         public readonly array $meta = [],
+        public readonly array $headers = [],
     ) {
     }
 

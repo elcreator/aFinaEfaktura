@@ -64,6 +64,16 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | `payment_date_field` | `payment_date` | The date field of `POST /invoices/{id}/payments` (A.36) | The body must carry `amount` and this field, else 422 `VALIDATION_ERROR` |
 | `payment_idempotency` | off | Whether the payment endpoint honours `Idempotency-Key` (A.36) | On: the same key and body replay the stored answer. Off: every call records a payment. The package recovers either way by reading the invoice's payments |
 | `invoice_payments_listed` | on | Whether `GET /invoices/{id}` lists `payments` (A.36) | Off: no `payments` key. A payment whose answer was lost then becomes a review (`IN_DOUBT_AMBIGUOUS`) instead of a guess |
+| `webhook_resign_retries` | off | Whether efaktura.sk signs a retried delivery again at its own time (A.22) | Off: `redeliver()` keeps the first signature, which is why the package accepts signatures up to `webhooks.max_age_hours` old. On: signed anew |
+| `webhook_live_mode` | `live` | What `data.mode` of a live event says (A.51 describes only `test`) | The value sent; `null` leaves `mode` out (the package then takes `webhooks.missing_mode`) |
+| `webhook_test_flag_required` | on | Whether sandbox events go only to endpoints created with `test: true` (A.51; the field name is assumed) | On: sandbox events skip unflagged endpoints and live events skip flagged ones. Off: every subscribed endpoint gets them |
+| `fs_report_event_style` | `partner` | How report webhooks are named (A.45 and A.17 differ) | `partner`: `peppol.document.fs_report_<status>`. `events`: `fs_report.<status>`. The package reads both |
+| `fs_report_outcome` | `accepted` | What the clock-driven report says | `accepted`, `rejected` or `failed` |
+| `events_invoice_field` | `invoice_id` | The invoice id's field in `GET /peppol/events` (A.17) | The key used in each event; the package reads `invoice_id` and `invoiceId` |
+| `evidence_available` | on | Whether `GET /peppol/sent/{id}/evidence` serves evidence after `SENT` (A.16) | Off: 404, and the package keeps no evidence file |
+| `peppol_deliver_seconds` | 60 | How long after `SENT` the buyer's access point confirms (A.15) | `tick()` then emits `peppol.document.delivered` with an AS4 message id |
+| `fs_report_seconds` | 3600 | How long after `SENT` the tax authority's report comes (A.45) | `tick()` then emits the report webhook and adds the event to the event list |
+| `events_continuation` | null | Whether `GET /peppol/events` pages within one second after an event id (A.17 names none) | A parameter name such as `after_id`: events of the `from` second up to that id are left out. Null: paging by time only, and a second of more than `limit` events cannot be passed |
 
 ## Assumptions without a switch
 
@@ -104,6 +114,13 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | OAuth on the sandbox and on Free | Not modelled: the package offers Connect on `live` only | Unknown whether the sandbox or the Free plan accept OAuth |
 | Organisation detail | The package reads `organizations/{id}` with `X-Organization-Id` set to that organisation; the fake accepts it with or without | Whether the header is required there is unknown; organisation endpoints without it answer 403 (V) |
 | Webhook list | `GET /v1/agent/webhooks` answers `{"data": [{id, url, events, active}]}` without secrets | The path of the list is not documented (switch `webhooks_list`) |
+| Webhook create and delete | `POST /webhooks {url, events, test?}` (scope `settings:update`) answers 201 `{"data": {id, url, events, active, test, secret}}`; https only (400), at most 20 per organisation (422 `WEBHOOK_LIMIT`). `DELETE /webhooks/{id}` answers 204 or 404 | The secret shown once is from the owner's docs (A.22); the scope, the limit's code and the `test` field are assumed |
+| Webhook delivery | `X-Webhook-Signature: t=<unix>,v1=<hex>` (HMAC-SHA256 of `t.body`), `X-Webhook-Id`, `X-Webhook-Event`; body `{event, timestamp, data{orgId, mode, invoiceId, state, messageId?, transactionId?, error?{code, message}, code?}}` | The signature scheme is from the owner's docs (A.22); the headers' names besides the signature and the body's fields are assumed |
+| Events emitted | `peppol.document.sent` / `.failed` when a send settles, `peppol.document.delivered`, the report, `participant.failed` (`VERIFICATION_FAILED` for `…dead`, `PARTICIPANT_HELD_ELSEWHERE` for `…beef`) and `participant.activated` on enrolment | The participant events are from the owner's docs (A.65); their codes are assumed |
+| Peppol event list | `GET /peppol/events?from&to&direction&format&limit` answers `{"data": [{id, type, invoice_id, occurred_at}]}` oldest first; past `limit` the page is cut with `X-Events-Truncated: true` | From the owner's docs (A.17); the fields and the header's value are assumed. No continuation token or id order is documented: the package pages by the last event's time and, with `poll.events_continuation`, its id (U, to confirm on G4) |
+| Webhook event names | The endpoint is subscribed to the report events in both spellings, `peppol.document.fs_report_<status>` (A.45) and `fs_report.<status>` (A.17), all four states | Which spelling a webhook uses, and whether efaktura.sk refuses an unknown name at the create, is U. There is no documented update of an endpoint's list, so a changed list is applied by replacing the endpoint (install or rotate) |
+| Event identity | `X-Webhook-Id` names a delivery; the event list gives each event an `id` | Whether one event has the same id on both channels is U. Until then a fact is one by its content (invoice, kind, state, time, message id), and `webhooks.event_identity` switches to the provider's id |
+| Delivery evidence | `GET /peppol/sent/{id}/evidence` answers `{"data": {invoice_id, as4_receipt{message_id, received_at}, delivered_at?}}` after `SENT`, else 404 | The endpoint is from the owner's docs (A.16); its shape is not published, so the package keeps the answer whole as a JSON file |
 | Buyer | The package always sends the whole `customer` and never `customer_id`; the fake keeps no contact book | No contact endpoints were found (A.37) |
 | `made_up_details` | Accepted at the top of the invoice body or inside `customer` | The sandbox needs it for invented company ids (A.21, A.68); where it goes in an invoice is not documented. The package puts it at the top on test connections |
 | Customer text fields | The package cuts `name`, `street`, `city` and `postalCode` to 255 characters; the fake has no limit | No limits are published |
@@ -114,7 +131,6 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 
 Later cards add these:
 
-- webhooks and their signatures, EF06;
 - `PATCH`, cancellation and credit notes, EF09 and later.
 
 The partner API (creating organisations) and SAPI-SK are outside the MVP.
@@ -135,7 +151,11 @@ These endpoints have no authentication and are not journaled. Use them locally a
 - `POST /__fake/credits` with `{organization, credits}` (`null` for unlimited);
 - `POST /__fake/preflight` with `{invoice, repair: [codes], organization}`;
 - `POST /__fake/peppol-error` with `{invoice, message, organization}`: the next settle of a queued send ends in `ERROR`;
-- `GET /__fake/records?organization=`.
+- `GET /__fake/records?organization=`;
+- `GET /__fake/deliveries` (the signed webhook outbox) and `POST /__fake/tick` with `{organization}`: settles sends
+  and emits the deliveries and reports the clock made due;
+- `POST /__fake/deliver` with `{invoice, organization}` and `POST /__fake/report` with `{invoice, status,
+  organization}`: emit those webhooks now.
 
 To start it:
 

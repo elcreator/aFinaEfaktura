@@ -58,7 +58,7 @@ it('registers a client and serves the metadata the profile points at', function 
         ->and($meta['registration_endpoint'])->toBe($profile->registration->endpoint)
         ->and($meta['code_challenge_methods_supported'])->toBe(['S256'])
         ->and($profile->resource)->toBe(FakeOAuth::RESOURCE)
-        ->and($profile->scopes)->toBe(['openid', 'offline_access', 'invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download'])
+        ->and($profile->scopes)->toBe(['openid', 'offline_access', 'invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download', 'settings:update'])
         ->and($profile->registration->metadata)->toBe(['client_name' => 'aFinaEfaktura · Demo Shop', 'resources' => [FakeOAuth::RESOURCE]])
         ->and($profile->claims)->toBe(['org_id'])
         ->and($profile->revokeUrl)->toBeNull();

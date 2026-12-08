@@ -72,6 +72,12 @@ final class FakeState
     /** @var list<array<string, mixed>> */
     public array $journal = [];
 
+    /** Signed webhook deliveries (FakeWebhooks): id, org, webhook_id, url, event, body, headers, attempts. */
+    public array $deliveries = [];
+
+    /** @var list<string> ids of the Peppol events served by `GET peppol/events`, repeats included */
+    public array $servedEvents = [];
+
     public int $sequence = 0;
 
     /** ISO time the clock is frozen at, or null for the real time plus `$offset`. */
