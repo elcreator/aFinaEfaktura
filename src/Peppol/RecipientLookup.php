@@ -46,7 +46,10 @@ final class RecipientLookup
     {
         $key = $this->key($connection, $participant);
 
-        if (!$fresh && ($cached = $this->cached($key, $participant)) !== null) {
+        if ($fresh) {
+            // A check asked for again never leaves the old answer behind: only a new decided one is kept.
+            $this->cache?->forget($key);
+        } elseif (($cached = $this->cached($key, $participant)) !== null) {
             return $cached;
         }
 

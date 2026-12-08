@@ -52,7 +52,7 @@ final class InvoiceBuilder
     public const ORDER_NUMBER_MAX = 100;
 
     /** Fields the payload hook may not change, add or remove. */
-    public const PROTECTED = ['type', 'currency', 'issue_date', 'prices_include_vat', 'exemption_reason', 'exchange_rate', 'made_up_details'];
+    public const PROTECTED = ['type', 'currency', 'issue_date', 'delivery_date', 'prices_include_vat', 'exemption_reason', 'exchange_rate', 'made_up_details'];
 
     /**
      * Buyer fields the hook may not change, add or remove: the ids and the billing country decided the tax treatment
@@ -135,10 +135,11 @@ final class InvoiceBuilder
             $rates[$rate] = true;
             $described = $this->items->describe($connection, $line, $order->source);
 
-            $items[] = $described + [$key => $this->unitPrice($connection, $order, $line, $pricing)->toDecimalString()] + self::tax($rate, $treatment->token);
+            $charged = self::chargedRate($zero, $rate, $line->taxRate);
+            $items[] = $described + [$key => $this->unitPrice($connection, $order, $line, $pricing, $charged)->toDecimalString()] + self::tax($rate, $treatment->token);
 
             if ($line->discountAmount !== null && $line->discountAmount->amount_minor !== 0) {
-                $price = $this->lineDiscount($connection, $order, $line, $pricing, $rate, $zero);
+                $price = $this->lineDiscount($connection, $order, $line, $pricing, $charged);
                 $items[] = $this->item($connection, $discount . ': ' . $described['description'], $unit, $key, $price, $rate, $treatment->token);
             }
         }
@@ -161,12 +162,12 @@ final class InvoiceBuilder
     /**
      * A line discount (negative) in the invoice's price mode. It is stored in the line's own mode, like the unit
      * price; where the invoice needs the other mode (net only, or a seller without VAT) it is converted with the rate
-     * the VAT was charged at: the invoice rate on a standard invoice, the shop's rate otherwise. A discount whose mode
-     * or rate is unknown is refused, never guessed; reconciliation checks the rounding.
+     * the VAT was charged at (chargedRate()). A discount whose mode or rate is unknown is refused, never guessed;
+     * reconciliation checks the rounding.
      *
      * @throws OrderRefused DISCOUNT_UNCONVERTIBLE
      */
-    private function lineDiscount(Connection $connection, OrderSnapshot $order, OrderLine $line, string $pricing, string $rate, bool $zero): Money
+    private function lineDiscount(Connection $connection, OrderSnapshot $order, OrderLine $line, string $pricing, ?string $by): Money
     {
         $amount = abs(self::money($line->discountAmount, $order->currency, "the discount of line {$line->lineKey}")->amount_minor);
 
@@ -177,13 +178,10 @@ final class InvoiceBuilder
 
         $wantGross = $pricing === self::NO_VAT;
         $mode = $this->tax->lineIncludesTax($connection, $order, $line);
-        $shopRate = MappingDomains::rate($line->taxRate);
 
-        if ($mode === $wantGross || $shopRate === '0') {
+        if ($mode === $wantGross || $by === '0') {
             return new Money(-$amount, $order->currency);
         }
-
-        $by = $zero ? $shopRate : $rate;
 
         if ($mode === null || $by === null) {
             throw new OrderRefused(OrderRefused::DISCOUNT_UNCONVERTIBLE, "The invoice needs line discounts " . ($wantGross ? 'with' : 'without')
@@ -193,12 +191,22 @@ final class InvoiceBuilder
         return new Money(-($wantGross ? $amount + Amounts::vat($amount, $by) : Amounts::netOf($amount, $by)), $order->currency);
     }
 
+    /**
+     * The rate VAT was charged at, which decides whether a price or discount of the other mode can be used as it is
+     * (at 0 % net and gross are the same): the invoice's resolved rate on a standard invoice; the shop's stored rate
+     * where the invoice is at 0 % by treatment or for a seller without VAT. Null when the shop stored none.
+     */
+    private static function chargedRate(bool $zero, string $rate, ?string $shopRate): ?string
+    {
+        return $zero ? MappingDomains::rate($shopRate) : $rate;
+    }
+
     /** The unit price of a goods line for the document's pricing (spec §9.2). */
-    private function unitPrice(Connection $connection, OrderSnapshot $order, OrderLine $line, string $pricing): Money
+    private function unitPrice(Connection $connection, OrderSnapshot $order, OrderLine $line, string $pricing, ?string $charged): Money
     {
         $what = "the unit price of line {$line->lineKey}";
         $mode = $this->tax->lineIncludesTax($connection, $order, $line);
-        $atZero = MappingDomains::rate($line->taxRate) === '0';
+        $atZero = $charged === '0';
 
         return match ($pricing) {
             self::GROSS => self::money($line->unitPriceGross ?? $line->unitPrice, $order->currency, $what),
@@ -227,7 +235,8 @@ final class InvoiceBuilder
             return null;
         }
 
-        $atZero = MappingDomains::rate($totals->shippingTaxRate) === '0';
+        $rate = $zero ? $this->tax->zeroRate($connection, 'shipping') : $this->tax->shippingRate($connection, $totals, $order->source);
+        $atZero = self::chargedRate($zero, $rate, $totals->shippingTaxRate) === '0';
         $price = match ($pricing) {
             self::GROSS => $gross ?? throw new OrderRefused(OrderRefused::PRICE_MISSING, 'The invoice has prices with VAT, but the order stores the shipping cost only without VAT.'),
             self::NET => $net ?? throw new OrderRefused(OrderRefused::PRICE_MISSING, 'The invoice has prices without VAT, but the order stores the shipping cost only with VAT.'),
@@ -235,7 +244,6 @@ final class InvoiceBuilder
             default => $gross ?? ($atZero ? $net : throw new OrderRefused(OrderRefused::PRICE_MISSING, 'The seller charges no VAT, so the invoice needs the shipping cost the buyer paid, but the order stores it only without VAT.')),
         };
 
-        $rate = $zero ? $this->tax->zeroRate($connection, 'shipping') : $this->tax->shippingRate($connection, $totals, $order->source);
         $method = is_string($order->shipping['method'] ?? null) ? BuyerPayload::text($order->shipping['method']) : null;
         $name = $this->label($connection, 'shipping.line_name', $order->lang, null) ?? $method ?? Lang::get('line_shipping');
 

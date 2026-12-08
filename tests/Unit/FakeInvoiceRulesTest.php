@@ -75,11 +75,15 @@ it('refuses prices with VAT when prices_include_vat_supported is off', function 
 it('needs exemption_reason for a 0 % item with a treatment unless exemption_reason_required is off, and keeps it', function () {
     $item = ($this->item)('100.00', '0', ['tax_treatment' => 'exempt']);
     $missing = ($this->post)(efakturaItemsBody([$item]));
+    $reverse = ($this->post)(efakturaItemsBody([($this->item)('100.00', '0', ['tax_treatment' => 'reverse_charge'])]));
+    $standard = ($this->post)(efakturaItemsBody([($this->item)('100.00', '0', ['tax_treatment' => 'standard'])]));
     $given = ($this->post)(efakturaItemsBody([$item], ['exemption_reason' => '§ 38', 'exchange_rate' => '1']));
     $this->fake->switch('exemption_reason_required', false);
     $off = ($this->post)(efakturaItemsBody([$item], ['note' => 'again']));
 
     expect([$missing->status, $missing->data()['error']['details'][0]['field']])->toBe([400, 'exemption_reason'])
+        ->and($reverse->status)->toBe(400)
+        ->and($standard->status)->toBe(201)
         ->and($given->data()['data'])->toMatchArray(['exemption_reason' => '§ 38', 'exchange_rate' => '1', 'total' => 100.0])
         ->and($given->data()['data']['items'][0]['tax_treatment'])->toBe('exempt')
         ->and($off->status)->toBe(201);

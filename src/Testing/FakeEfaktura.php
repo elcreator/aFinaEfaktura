@@ -72,7 +72,8 @@ final class FakeEfaktura
      * - `vat_rounding` (A.6): `line` rounds VAT per item, `document` per rate summary.
      * - `negative_lines` (A.6): whether an item may have a negative price (discounts); off answers 400.
      * - `prices_include_vat_supported` (A.6): off answers `PRICES_INCLUDE_VAT_UNSUPPORTED` to gross prices.
-     * - `exemption_reason_required` (A.6): whether a 0 % item with `tax_treatment` needs `exemption_reason`.
+     * - `exemption_reason_required` (A.6): whether a 0 % item with a treatment of `exemption_reason_treatments`
+     *   (comma-separated, the package's default tokens for exempt and reverse charge) needs `exemption_reason`.
      * - `recipient_scope` (A.18): the scope `GET /peppol/recipient` needs; null asks none.
      */
     public const SWITCHES = [
@@ -95,6 +96,7 @@ final class FakeEfaktura
         'negative_lines' => true,
         'prices_include_vat_supported' => true,
         'exemption_reason_required' => true,
+        'exemption_reason_treatments' => 'exempt,reverse_charge',
         // The scope `GET /peppol/recipient` needs (not published); null asks none.
         'recipient_scope' => null,
     ];

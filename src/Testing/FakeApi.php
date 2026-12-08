@@ -283,8 +283,10 @@ final class FakeApi
                 $details[] = ['field' => "items[{$i}].{$priceKey}", 'message' => 'Cena nesmie byť záporná.'];
             }
 
+            $needsReason = array_map('trim', explode(',', (string) $this->fake->switchValue('exemption_reason_treatments')));
+
             if (is_array($item) && $this->fake->switchValue('exemption_reason_required') && (string) ($item['vat_rate'] ?? '') === '0'
-                && isset($item['tax_treatment']) && trim((string) ($input['exemption_reason'] ?? '')) === '') {
+                && in_array((string) ($item['tax_treatment'] ?? ''), $needsReason, true) && trim((string) ($input['exemption_reason'] ?? '')) === '') {
                 $details[] = ['field' => 'exemption_reason', 'message' => 'Povinné pole pre oslobodenie a prenesenie daňovej povinnosti.'];
             }
 

@@ -112,6 +112,18 @@ it('asks again when fresh, and after forget', function () {
         ->and(($this->lookups)())->toBe(3);
 });
 
+it('drops the kept answer when a check asked for again fails', function () {
+    $this->lookup->lookup($this->connection, $this->buyer);
+    $this->fake->inject(Fault::serverError(), 'GET', 'peppol/recipient', 100);
+    $fresh = $this->lookup->lookup($this->connection, $this->buyer, true);
+    $calls = ($this->lookups)();
+    $retry = $this->lookup->lookup($this->connection, $this->buyer);
+
+    expect($fresh->outcome)->toBe(RecipientResult::UNKNOWN)
+        ->and([$retry->outcome, $retry->cached])->toBe([RecipientResult::UNKNOWN, false])
+        ->and(($this->lookups)())->toBeGreaterThan($calls);
+});
+
 it('works without a cache', function () {
     $lookup = new RecipientLookup($this->services['clients'], $this->services['settings']);
     $lookup->lookup($this->connection, $this->buyer);

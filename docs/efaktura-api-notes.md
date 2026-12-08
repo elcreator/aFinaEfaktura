@@ -54,7 +54,8 @@ Set them with `FakeEfaktura::switch($name, $value)` or `POST /__fake/switches {"
 | `vat_rounding` | `line` | Whether efaktura.sk rounds VAT per item or per rate summary (A.6 names the fields only) | `line`: round(item × rate) per item, as the package predicts. `document`: per rate. Totals are exact integers in cents either way |
 | `negative_lines` | on | Whether an item may have a negative price (discounts, rounding) | Off: 400 on `items[i].unit_price` (or `unit_price_gross`) |
 | `prices_include_vat_supported` | on | Whether every organisation takes prices with VAT | Off: `prices_include_vat: true` gets 400 `PRICES_INCLUDE_VAT_UNSUPPORTED`, which the package refuses permanently with the remedy `tax.price_mode = net` |
-| `exemption_reason_required` | on | Whether a 0 % item with a `tax_treatment` needs the document's `exemption_reason` | On: 400 on `exemption_reason` without it. Off: accepted |
+| `exemption_reason_required` | on | Whether a 0 % item with an exempt or reverse charge `tax_treatment` needs the document's `exemption_reason` | On: 400 on `exemption_reason` without it, for the tokens of `exemption_reason_treatments`. Off: accepted |
+| `exemption_reason_treatments` | `exempt,reverse_charge` | Which `tax_treatment` tokens need a reason (the tokens are not published; these are the package's defaults in `tax.treatments`) | A comma-separated list. Any other token at 0 %, such as `standard`, needs none |
 | `recipient_scope` | `null` | The scope `GET /peppol/recipient` needs (not published) | A scope name: a key without it gets 403 `FORBIDDEN` "does not have scope". `null`: no scope asked |
 
 ## Assumptions without a switch

@@ -173,6 +173,22 @@ it('converts a line discount into the price mode of the invoice by the rate VAT 
         ->and($net->roundingMinor + $noVat->roundingMinor + $reverse->roundingMinor)->toBe(0);
 });
 
+it('decides the conversion of a standard invoice by its resolved rate, not the shop rate', function () {
+    efakturaMapping($this->connection, MappingDomains::VAT_RATE, 'rate:0', ['vat_rate' => '23']);
+    $line = efakturaLine(['unit' => 12300, 'net' => 10000, 'discount' => 1230, 'pricesIncludeTax' => true, 'taxRate' => '0']);
+    $draft = ($this->build)(efakturaOrder(['lines' => [$line], 'total' => 11070]), ['tax' => ['price_mode' => 'net']]);
+
+    efakturaBalanced($draft);
+    ($this->onFake)($draft);
+
+    expect(array_column($draft->payload['items'], 'unit_price'))->toBe(['100.00', '-10.00'])
+        ->and(array_column($draft->payload['items'], 'vat_rate'))->toBe(['23', '23'])
+        ->and($draft->roundingMinor)->toBe(0);
+
+    // Without a net price the gross one is not passed off as net at the mapped 23 %.
+    ($this->refused)(fn () => ($this->build)(efakturaOrder(['lines' => [efakturaLine(['unit' => 12300, 'pricesIncludeTax' => true, 'taxRate' => '0'])]]), ['tax' => ['price_mode' => 'net']]), OrderRefused::PRICE_MISSING);
+});
+
 it('refuses a line discount it cannot convert', function () {
     $line = efakturaLine(['unit' => 10000, 'net' => 10000, 'discount' => 1000, 'pricesIncludeTax' => null]);
 
@@ -484,6 +500,8 @@ it('refuses a listener that changes what it may not', function (Closure $change)
     'type' => [fn ($e) => $e->payload['type'] = 'proforma'],
     'currency' => [fn ($e) => $e->payload['currency'] = 'CZK'],
     'issue date' => [fn ($e) => $e->payload['issue_date'] = '2026-12-01'],
+    'delivery date' => [fn ($e) => $e->payload['delivery_date'] = '2026-12-01'],
+    'delivery date removed' => [function ($e) { unset($e->payload['delivery_date']); }],
     'buyer DIČ' => [fn ($e) => $e->payload['customer']['dic'] = '2099000002'],
     'buyer IČ DPH removed' => [function ($e) { unset($e->payload['customer']['ic_dph']); }],
     'buyer country' => [fn ($e) => $e->payload['customer']['address']['country'] = 'CZ'],
