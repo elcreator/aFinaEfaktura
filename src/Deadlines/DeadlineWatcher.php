@@ -29,7 +29,7 @@ use Illuminate\Support\Facades\DB;
  * - `report_by`, only when the seller set `deadlines.report_days` (LB-SK-EINV-DEADLINE): K44 `reporting: reported` →
  *   met; `rejected` → no second review (InboundJob raised REPORT_REJECTED); its day ended without either →
  *   REPORT_STATUS_UNKNOWN.
- * - `status_by`, `peppol.status_alert_hours` after a Peppol invoice was recorded (package policy): sent, failed, not
+ * - `status_by`, `peppol.status_alert_hours` after a Peppol send was accepted (package policy): sent, failed, not
  *   deliverable, cancelled or on the alternative path → met (those have their own reviews); past it →
  *   PEPPOL_STATUS_UNKNOWN.
  * - A row whose K44 document is gone → void.
@@ -152,7 +152,7 @@ final class DeadlineWatcher
         $hours = max(0, (int) $this->settings->get($connection, 'peppol.status_alert_hours', 4));
 
         return $this->alert($connection, $row, ['status' => HoldDeadlines::MISSED, 'alerted_at' => $this->utc()], false, ReviewRequired::PEPPOL_STATUS_UNKNOWN,
-            "efaktura.sk has not confirmed the Peppol send of invoice {$row->invoice_id} within {$hours} hours of its issue; its status is still read.",
+            "efaktura.sk has not confirmed the Peppol send of invoice {$row->invoice_id} within {$hours} hours of the send; its status is still read.",
             ['order_id' => (string) $row->order_local_id, 'invoice_id' => (string) $row->invoice_id, 'document_id' => (string) $row->document_id]);
     }
 

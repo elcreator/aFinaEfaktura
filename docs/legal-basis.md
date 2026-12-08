@@ -86,6 +86,8 @@ All entries were checked on 2026-12-08 against these sources. The research was d
     `Inbound\WebhookEvents::REPORTS` and `Inbound\InboundJob`: efaktura.sk as the delivery service files the report
     and tells its state (A.45, A.17), and the package files nothing itself;
   - the review `REPORT_REJECTED` (`Exceptions\ReviewRequired`, `lang/en/global.php`);
+  - `Deadlines\DeadlineWatcher`: a `report_by` row is met on `reported` and closed on `rejected` (no second review);
+    see LB-SK-EINV-DEADLINE for `REPORT_STATUS_UNKNOWN`;
   - `Inbound\Poller`, for the report events from the event list.
 
 ## LB-SK-EINV-DEADLINE: the report deadline and the delivery service

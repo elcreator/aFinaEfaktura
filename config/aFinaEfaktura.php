@@ -111,7 +111,7 @@ return [
         'alternative_until' => '2030-06-30',
         'preflight' => true,
         'lookup_retry_minutes' => 60,
-        // Package policy, not law: a Peppol invoice not confirmed SENT this many hours after its issue raises
+        // Package policy, not law: a Peppol send not confirmed SENT this many hours after it was accepted raises
         // PEPPOL_STATUS_UNKNOWN (efaktura:deadlines, hourly).
         'status_alert_hours' => 4,
     ],

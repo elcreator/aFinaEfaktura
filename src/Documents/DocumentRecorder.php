@@ -185,7 +185,7 @@ final class DocumentRecorder
 
             $this->references->attach($connection, $order, $invoice, ['document_id' => $document->id]);
             $this->holds->met($connection, $order);
-            $this->trackDeadlines($connection, $order, $invoice, $document->id, $peppol);
+            $this->trackReport($connection, $order, $invoice, $document->id);
             self::wakeOrder($order);
 
             return $document->id;
@@ -197,16 +197,8 @@ final class DocumentRecorder
      * Peppol invoice (`peppol.status_alert_hours` after it was recorded, package policy) and `report_by` only when
      * the seller set `deadlines.report_days` (LB-SK-EINV-DEADLINE).
      */
-    private function trackDeadlines(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId, bool $peppol): void
+    private function trackReport(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): void
     {
-        $zone = $this->settings->timeZone($connection);
-
-        if ($peppol) {
-            $hours = max(0, (int) $this->settings->get($connection, 'peppol.status_alert_hours', 4));
-            $due = $this->clock->now()->modify('+' . $hours . ' hours');
-            $this->holds->track($connection, $order, HoldDeadlines::STATUS_BY, $due->setTimezone($zone)->format('Y-m-d'), $due, $documentId, $invoice->id);
-        }
-
         $reportDays = $this->settings->get($connection, 'deadlines.report_days');
 
         if (is_numeric($reportDays) && (int) $reportDays >= 0 && $invoice->issueDate !== null) {
@@ -266,6 +258,12 @@ final class DocumentRecorder
 
             $this->references->attach($connection, $order, $invoice, ['sent' => true]);
             $this->enqueue($connection, $order, $invoice, $documentId, true);
+
+            // The status alert counts from the send, not the issue: an invoice held before its send has its own review.
+            $hours = max(0, (int) $this->settings->get($connection, 'peppol.status_alert_hours', 4));
+            $due = $this->clock->now()->modify('+' . $hours . ' hours');
+            $this->holds->track($connection, $order, HoldDeadlines::STATUS_BY, $due->setTimezone($this->settings->timeZone($connection))->format('Y-m-d'), $due, $documentId,
+                $invoice->id);
 
             // Watched from now on: webhooks and the poller read the send's state (EF06).
             $now = $this->clock->now();

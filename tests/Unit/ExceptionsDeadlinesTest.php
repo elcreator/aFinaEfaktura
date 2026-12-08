@@ -130,13 +130,19 @@ it('issues and sends anyway on the operator\'s word: one invoice, one send, then
         ->and(json_decode($second->details, true))->toMatchArray(['invoice_id' => ($this->invoices)()[0]['id'], 'actions' => NoRecipientActions::AFTER_ISSUE])
         ->and(fn () => $this->actions->sendAnyway((int) $second->id, 'manager:7', 'Again'))->toThrow(LogicException::class, 'never sent again');
 
-    // A redelivery sends nothing again, and a re-check of the issued invoice only tells.
-    ($this->deliver)();
+    // A redelivery sends nothing again and parks on the issued-stage review; a re-check of the issued invoice only
+    // tells, and once that review is closed without another channel the send is still never repeated.
+    $again = ($this->deliver)();
     $this->fake->registerParticipant(...EF07_PARTICIPANTS);
     $told = $this->actions->recheck((int) $second->id, 'manager:7', 'Registered now?');
+    $this->s['reviews']->resolve((int) $second->id, 'manager:7', 'Handled outside the package.');
+    $closed = ($this->deliver)();
 
-    expect($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
-        ->and($told)->toMatchArray(['outcome' => 'found', 'review' => 'open']);
+    expect([$again->kind, $again->code])->toBe([DeliveryOutcome::PARKED, 'PEPPOL_NO_RECIPIENT'])
+        ->and($told)->toMatchArray(['outcome' => 'found', 'review' => 'open'])
+        ->and([$closed->kind, $closed->code])->toBe([DeliveryOutcome::PARKED, 'PEPPOL_NO_RECIPIENT'])
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
+        ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0);
 });
 
 it('keeps the decision for an order with no parked delivery: efaktura:invoice issues by it', function () {
@@ -200,7 +206,7 @@ it('issues on the alternative path without any Peppol send: K44 keeps the e-invo
         ->and($document->original()->mime)->toBe('application/xml')
         ->and(array_values(array_map(fn (DocumentFile $f) => $f->role, $document->files)))->toContain(DocumentFile::VISUAL)
         ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0)
-        ->and(DB::table('efaktura_deadlines')->pluck('status', 'kind')->all())->toMatchArray(['issue_by' => 'met', 'status_by' => 'met']);
+        ->and(DB::table('efaktura_deadlines')->pluck('status', 'kind')->all())->toBe(['issue_by' => 'met']);
 
     // Redelivered: still no send and no payment.
     ($this->deliver)();
@@ -331,6 +337,20 @@ it('alerts once when a Peppol invoice is not confirmed SENT within peppol.status
         ->and(DB::table('efaktura_deadlines')->where('kind', 'status_by')->value('status'))->toBe($sent ? 'met' : 'missed');
 })->with(['not sent' => [false], 'sent' => [true]])->beforeEach(function () {
     $this->fake->switch('peppol_settle_seconds', 999999);
+});
+
+it('watches no send status of an invoice waiting before its send (no Peppol credits, the send refused): that wait is told on its own', function () {
+    $this->fake->credits(FakeEfaktura::ORG, 0);
+    ($this->order)();
+    $held = ($this->deliver)();
+    efakturaTravel($this->fake, 5 * 3600);
+
+    $report = $this->watcher->run($this->s['connection']);
+
+    expect($held->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and(($this->documentOf)()->status(DocumentStatus::SUBMISSION))->toBeNull()
+        ->and(DB::table('efaktura_deadlines')->where('kind', 'status_by')->count())->toBe(0)
+        ->and($report['PEPPOL_STATUS_UNKNOWN'])->toBe(0);
 });
 
 it('writes no report_by by default', function () {
