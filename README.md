@@ -354,8 +354,9 @@ What happens to a sent invoice reaches aFina two ways, and either is enough:
   signing secret once, in its answer: the package stores it with the connection at once and never prints it. Endpoints
   of the same URL whose secret the site does not hold are removed. OAuth connections need the scope
   `settings:update`, so connect again after updating. `efaktura:webhooks:rotate {connection}` replaces the secret by
-  replacing the endpoint; both secrets are accepted until the old endpoint is gone, and a failed rotation goes on
-  when run again.
+  replacing the endpoint, in phases stored with the connection (`creating`, `created_next`, `promoted`, `old_deleted`,
+  `done`): both secrets are accepted until the rotation is done. A rotation that stopped goes on from its phase when
+  run again, or on install, and never creates a second new endpoint.
   Deliveries come to aFina's route `afina/webhooks/{publicId}` (listed for the edge bypass). The package checks the
   HMAC-SHA256 signature over `t.body` against the current and the next secret, its age (`webhooks.max_age_hours`, 72,
   because efaktura.sk may not sign a retry again; `webhooks.future_seconds`), and in the body the organisation
@@ -365,7 +366,9 @@ What happens to a sent invoice reaches aFina two ways, and either is enough:
   then daily. After 14 days without `SENT` or `ERROR` a review (`PEPPOL_STATUS_UNKNOWN`) is opened and the invoice is
   read no more. `efaktura:poll` runs every minute from the CMS scheduler and queues the job `efaktura.poll` only when
   something is due; `--now` polls at once. From `poll.events_from` (2027-01-01, see [legal basis](docs/legal-basis.md))
-  the Peppol event list also backs up the tax authority's report webhooks. Its cursor is the last event read (time,
+  the Peppol event list also backs up the tax authority's report webhooks. It is read every `poll.events_minutes` while
+  an invoice waits for its report, else daily; a send or a `SENT` brings a later read forward. The first read looks a
+  day back from its first attempt, and keeps that start through failures. Its cursor is the last event read (time,
   id): a truncated page goes on from there, a complete one starts 15 minutes back. A page of more than 1,000 events within one second can be paged only
   with `poll.events_continuation` (the query parameter that pages after an event id, if efaktura.sk offers one);
   without it the review `PEPPOL_EVENTS_STUCK` is opened once and the cursor stays. After an upgrade, the poll also

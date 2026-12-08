@@ -19,17 +19,37 @@ use Elcreator\aFinaEfaktura\Support\Clock;
  * secret the site does not hold (the answer was lost) is never adopted: it is removed and replaced. The secret is
  * never printed or logged. The endpoint's id and URL go to the connection's setting `webhook`.
  *
- * Rotation replaces the endpoint (efaktura.sk documents no secret rotation): a new endpoint for the same URL, its
- * secret kept as `webhook_secret_next` (the verifier accepts both), then the old endpoint deleted and the new secret
- * promoted. A failed delete keeps both valid; running the rotation again goes on from the delete. The same
- * replacement brings an endpoint subscribed to an older event list up to WebhookEvents::SUBSCRIBED: install rotates
- * it, and every rotation subscribes the new endpoint to the current list.
+ * Rotation replaces the endpoint (efaktura.sk documents no secret rotation). It is a state machine kept in the
+ * setting `webhook.rotation` = {phase, old_id, next_id, started_at}, each phase written with what it made, so a run
+ * that stopped anywhere goes on from its phase:
+ *
+ * - `creating`: written before the create. A run that finds it (the create's answer may be lost) first removes the
+ *   endpoints of the URL other than the old one, so a lost create leaves no second endpoint behind;
+ * - `created_next`: a new endpoint for the same URL; its id and its secret (`webhook_secret_next`) stored in one
+ *   write. No second endpoint is created while a `next_id` is stored;
+ * - `promoted`: in one write the new endpoint becomes the current one (id and `webhook_secret`) and the old secret
+ *   moves to `webhook_secret_next`, so the verifier still takes both;
+ * - `old_deleted`: the old endpoint deleted (a 404 counts as deleted; another failure stops the run with both
+ *   secrets valid);
+ * - `done`: endpoints of this URL the site holds no secret for are removed (a failed list stops the run before
+ *   `done`), the old secret is dropped.
+ *
+ * The same replacement brings an endpoint subscribed to an older event list up to WebhookEvents::SUBSCRIBED: install
+ * rotates it, and every rotation subscribes the new endpoint to the current list.
  */
 final class Webhooks
 {
     public const SETTING = 'webhook';
 
-    public function __construct(private readonly ConnectionRepository $connections, private readonly EfakturaClients $clients, private readonly Clock $clock)
+    public const CREATING = 'creating';
+    public const CREATED_NEXT = 'created_next';
+    public const PROMOTED = 'promoted';
+    public const OLD_DELETED = 'old_deleted';
+    public const DONE = 'done';
+
+    /** @param (\Closure(string): void)|null $afterPhase called after each phase is stored (tests stop a run there) */
+    public function __construct(private readonly ConnectionRepository $connections, private readonly EfakturaClients $clients, private readonly Clock $clock,
+        private readonly ?\Closure $afterPhase = null)
     {
     }
 
@@ -78,6 +98,17 @@ final class Webhooks
         $stored = $this->stored($connection);
         $secret = (string) ($this->connections->credentials($connection->id())['webhook_secret'] ?? '');
 
+        if ($stored !== null && self::rotating($stored)) {
+            // A rotation that stopped: it is finished first.
+            $rotated = $this->rotate($connection);
+            $stored = $this->stored($this->connections->get($connection->id()));
+            $hooks = $this->list($client);
+
+            if ($stored !== null && ($stored['url'] ?? null) === $url && self::current($stored)) {
+                return ['id' => $rotated['id'], 'url' => $url, 'created' => false, 'removed' => [$rotated['previous']]];
+            }
+        }
+
         if ($stored !== null && ($stored['url'] ?? null) === $url && $secret !== ''
             && ($hooks === null || array_filter($hooks, static fn (array $h) => (string) ($h['id'] ?? '') === $stored['id'] && ($h['url'] ?? null) === $url) !== [])) {
             if (self::current($stored)) {
@@ -115,33 +146,87 @@ final class Webhooks
      */
     public function rotate(Connection $connection): array
     {
-        $stored = $this->stored($connection);
+        $stored = $this->stored($this->connections->get($connection->id()));
 
         if ($stored === null) {
             throw new \LogicException('console_webhooks_not_installed');
         }
 
         $client = $this->clients->forConnection($connection);
-        $credentials = $this->connections->credentials($connection->id());
-        $next = (string) ($stored['next_id'] ?? '');
+        $rotation = self::rotating($stored) ? $stored['rotation'] : null;
 
-        if ($next === '' || !is_string($credentials['webhook_secret_next'] ?? null) || $credentials['webhook_secret_next'] === '') {
+        if ($rotation === null || ($rotation['next_id'] ?? null) === null) {
+            if ($rotation === null) {
+                $rotation = ['phase' => self::CREATING, 'old_id' => $stored['id'], 'next_id' => null, 'started_at' => $this->clock->now()->format(DATE_ATOM)];
+                $this->persist($connection, [], ['rotation' => $rotation] + $stored);
+                $this->phase(self::CREATING);
+            } else {
+                // A create whose answer was lost: its endpoint holds a secret this site never got.
+                $this->sweep($client, (string) $stored['url'], [(string) $rotation['old_id']]);
+            }
+
             [$next, $secret] = $this->create($client, $connection, (string) $stored['url']);
-            $this->credentials($connection, ['webhook_secret_next' => $secret]);
-            $this->remember($connection, ['next_id' => $next] + $stored);
+            $this->phase('answered');
+            $rotation = ['phase' => self::CREATED_NEXT, 'next_id' => $next] + $rotation;
+            $this->persist($connection, ['webhook_secret_next' => $secret], ['rotation' => $rotation] + $stored);
+            $this->phase(self::CREATED_NEXT);
         }
 
-        if (!$this->delete($client, $stored['id'], true)) {
-            throw new \LogicException('console_webhooks_rotate_pending');
+        if ($rotation['phase'] === self::CREATED_NEXT) {
+            $credentials = $this->connections->credentials($connection->id());
+
+            if (!is_string($credentials['webhook_secret_next'] ?? null) || $credentials['webhook_secret_next'] === '') {
+                throw new \UnexpectedValueException('console_webhooks_no_secret');
+            }
+
+            $rotation['phase'] = self::PROMOTED;
+            // One write: the new endpoint and secret become current, the old secret stays valid as the next one.
+            $this->persist($connection, ['webhook_secret' => (string) ($credentials['webhook_secret_next'] ?? ''), 'webhook_secret_next' => (string) ($credentials['webhook_secret'] ?? '')],
+                ['id' => $rotation['next_id'], 'events' => WebhookEvents::SUBSCRIBED, 'rotation' => $rotation] + $stored);
+            $this->phase(self::PROMOTED);
         }
 
-        $secret = (string) ($this->connections->credentials($connection->id())['webhook_secret_next'] ?? '');
-        $this->credentials($connection, ['webhook_secret' => $secret, 'webhook_secret_next' => null]);
-        $promoted = ['id' => $next, 'events' => WebhookEvents::SUBSCRIBED, 'rotated_at' => $this->clock->now()->format(DATE_ATOM)] + $stored;
-        unset($promoted['next_id']);
-        $this->remember($connection, $promoted);
+        if ($rotation['phase'] === self::PROMOTED) {
+            // A 404 counts as deleted; another failure is thrown with both secrets valid, and the next run deletes again.
+            $this->delete($client, (string) $rotation['old_id'], true);
+            $rotation['phase'] = self::OLD_DELETED;
+            $this->persist($connection, [], ['rotation' => $rotation] + $this->stored($this->connections->get($connection->id())));
+            $this->phase(self::OLD_DELETED);
+        }
 
-        return ['id' => $next, 'previous' => $stored['id']];
+        // Endpoints of this URL besides the current one hold no secret here.
+        $current = $this->stored($this->connections->get($connection->id())) ?? $stored;
+        $this->sweep($client, (string) ($current['url'] ?? ''), [(string) $rotation['next_id']]);
+
+        $rotation['phase'] = self::DONE;
+        $this->persist($connection, ['webhook_secret_next' => null], ['rotation' => $rotation, 'rotated_at' => $this->clock->now()->format(DATE_ATOM)] + $current);
+        $this->phase(self::DONE);
+
+        return ['id' => (string) $rotation['next_id'], 'previous' => (string) $rotation['old_id']];
+    }
+
+    /** @param array<string, mixed> $stored whether a rotation is under way (stopped before `done`) */
+    public static function rotating(array $stored): bool
+    {
+        $rotation = $stored['rotation'] ?? null;
+
+        return is_array($rotation) && in_array($rotation['phase'] ?? null, [self::CREATING, self::CREATED_NEXT, self::PROMOTED, self::OLD_DELETED], true);
+    }
+
+    /**
+     * Deletes the endpoints of `$url` other than `$keep`; a list or a delete that fails is thrown.
+     *
+     * @param list<string> $keep
+     */
+    private function sweep(EfakturaClient $client, string $url, array $keep): void
+    {
+        foreach ($client->get('webhooks')->data as $hook) {
+            $id = is_array($hook) && is_scalar($hook['id'] ?? null) ? (string) $hook['id'] : '';
+
+            if ($id !== '' && !in_array($id, $keep, true) && ($hook['url'] ?? null) === $url) {
+                $this->delete($client, $id, true);
+            }
+        }
     }
 
     /** @param array<string, mixed> $stored whether the endpoint is subscribed to the current event list */
@@ -212,6 +297,32 @@ final class Webhooks
         }
 
         return true;
+    }
+
+    /**
+     * The credentials and the setting `webhook` in one write (the connection's lock is one transaction).
+     *
+     * @param array<string, ?string> $credentials
+     * @param array<string, mixed> $hook
+     */
+    private function persist(Connection $connection, array $credentials, array $hook): void
+    {
+        $this->connections->withLock($connection->id(), function (Connection $current) use ($credentials, $hook): void {
+            if ($credentials !== []) {
+                $this->connections->replaceCredentials($current->id(), $current->credentialsRevision(), $credentials);
+                $current = $this->connections->get($current->id());
+            }
+
+            $this->connections->upsert(new ConnectionChange($current->provider(), $current->type(), $current->environment(), $current->accountKey(),
+                $current->status(), array_replace($current->config(), [self::SETTING => $hook]), $current->configRevision(), $current->configKey()));
+        });
+    }
+
+    private function phase(string $phase): void
+    {
+        if ($this->afterPhase !== null) {
+            ($this->afterPhase)($phase);
+        }
     }
 
     /** @param array<string, ?string> $update */

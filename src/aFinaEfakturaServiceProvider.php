@@ -45,6 +45,7 @@ use Elcreator\aFinaEfaktura\Export\OrderPayments;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
 use Elcreator\aFinaEfaktura\Http\OutcomeMapper;
+use Elcreator\aFinaEfaktura\Inbound\EventSchedule;
 use Elcreator\aFinaEfaktura\Inbound\InboundFacts;
 use Elcreator\aFinaEfaktura\Inbound\InboundJob;
 use Elcreator\aFinaEfaktura\Inbound\InboundQueue;
@@ -184,7 +185,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
     /** Webhooks, polling and delivery states (EF06): all lazy. */
     private function registerInbound(): void
     {
-        $this->app->singleton(SentDocuments::class, static fn () => new SentDocuments());
+        $this->app->singleton(SentDocuments::class, static fn ($app) => new SentDocuments(null, new EventSchedule($app->make(CheckpointRepository::class), $app->make(Settings::class), $app->make(Clock::class))));
         $this->app->singleton(InboundFacts::class, static fn ($app) => new InboundFacts(null, (bool) $app->make(Settings::class)->get(null, 'webhooks.event_identity', false)));
         $this->app->singleton(InboundQueue::class, static fn ($app) => new InboundQueue($app->make(TaskQueue::class)));
         $this->app->singleton(WebhookVerifier::class, static fn ($app) => new WebhookVerifier($app->make(ConnectionRepository::class), $app->make(Settings::class), $app->make(Clock::class)));

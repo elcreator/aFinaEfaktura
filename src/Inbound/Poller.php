@@ -145,7 +145,7 @@ final class Poller
 
     private function scope(Connection $connection, string $stream = 'events'): CheckpointScope
     {
-        return new CheckpointScope(aFinaEfakturaServiceProvider::SOURCE . '/' . $connection->id() . '/poll', $stream, $connection->id(), '', $connection->environment());
+        return EventSchedule::scope($connection, $stream);
     }
 
     private function discoveryDue(Connection $connection): bool
@@ -244,14 +244,27 @@ final class Poller
             return ['events' => 'not_due'];
         }
 
-        // A first read looks a day back.
-        $since = SentDocuments::time(is_string($cursor['since'] ?? null) ? $cursor['since'] : null) ?? $now->modify('-1 day');
+        $since = SentDocuments::time(is_string($cursor['since'] ?? null) ? $cursor['since'] : null);
+
+        if ($since === null) {
+            // A first read looks a day back from its first attempt: that start is saved before the request, so a read
+            // that fails, or never returns, is retried from it and never from a later now.
+            $since = $now->modify('-1 day');
+            $cursor = ['since' => SentDocuments::utc($since)] + $cursor;
+
+            if (!$this->save($scope, $revision, $cursor)) {
+                return ['events' => 'not_due', 'events_saved' => false];
+            }
+
+            $revision++;
+        }
+
         $afterId = is_string($cursor['after_id'] ?? null) && $cursor['after_id'] !== '' ? $cursor['after_id'] : null;
         $continued = ($cursor['truncated'] ?? false) === true;
         $from = $continued ? $since : $since->modify('-' . self::OVERLAP_SECONDS . ' seconds');
         $continuation = $this->settings->get($connection, 'poll.events_continuation');
         $continuation = is_string($continuation) && preg_match('~^[a-z][a-z0-9_]{0,31}$~', $continuation) === 1 ? $continuation : null;
-        $interval = $this->sent->awaitingReport($connection->id(), $now) ? max(1, (int) $this->settings->get($connection, 'poll.events_minutes', 60)) : self::DAILY_MINUTES;
+        $interval = $this->sent->awaitingReport($connection->id(), $now) ? EventSchedule::minutes($this->settings, $connection) : self::DAILY_MINUTES;
         $query = ['from' => $from->format('Y-m-d\TH:i:s\Z'), 'to' => $now->format('Y-m-d\TH:i:s\Z'), 'direction' => 'sent', 'format' => 'json', 'limit' => self::EVENT_LIMIT];
 
         if ($continued && $continuation !== null && $afterId !== null) {

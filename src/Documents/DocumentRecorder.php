@@ -234,7 +234,7 @@ final class DocumentRecorder
 
             if ($result['state'] !== self::SEND_MISSING) {
                 $final = $result['state'] !== self::SEND_PENDING;
-                $this->sent?->noteState($connection->id(), $invoice->id, $status->state, $final, $this->clock->now());
+                $this->sent?->noteState($connection, $invoice->id, $status->state, $final, $this->clock->now());
 
                 if ($final && !$byInbound && $this->sent?->find($connection->id(), $invoice->id) !== null) {
                     $this->inbound?->document($connection, $invoice->id);

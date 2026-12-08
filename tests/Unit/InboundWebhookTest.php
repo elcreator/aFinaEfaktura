@@ -106,17 +106,110 @@ it('rotates by a new endpoint: both secrets verify in between, then the old endp
     $credentials = $this->s['repo']->credentials($this->connection->id());
     $mid = efakturaFresh($this->s, $this->connection);
     $bothOld = $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $old), $mid);
-    $bothNew = $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $credentials['webhook_secret_next']), $mid);
+    $bothNew = $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $credentials['webhook_secret']), $mid);
     $done = $this->s['webhooks']->rotate($mid);
     $after = efakturaFresh($this->s, $this->connection);
 
     expect($failed)->toBeInstanceOf(\Elcreator\aFinaEfaktura\Exceptions\EfakturaException::class)
+        ->and($mid->config()['webhook']['rotation']['phase'])->toBe('promoted')
+        ->and($credentials['webhook_secret_next'])->toBe($old)
         ->and([$bothOld->eventType, $bothNew->eventType])->toBe(['peppol.document.sent', 'peppol.document.sent'])
-        ->and(($this->secret)())->toBe($credentials['webhook_secret_next'])
+        ->and(($this->secret)())->toBe($credentials['webhook_secret'])
+        ->and($after->config()['webhook']['rotation']['phase'])->toBe('done')
         ->and($this->s['repo']->credentials($this->connection->id())['webhook_secret_next'] ?? null)->toBeNull()
         ->and(array_column($this->fake->organization(FakeEfaktura::ORG)['webhooks'], 'id'))->toBe([$done['id']])
         ->and($after->config()['webhook']['id'])->toBe($done['id'])
         ->and(efakturaCatch(fn () => $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $old), $after)))->toBeInstanceOf(WebhookRejectedException::class);
+});
+
+it('finishes a rotation that stopped after any phase with one endpoint, whose secret verifies, and no second create', function (string $stop, bool $byInstall) {
+    $install = efakturaInstallWebhook($this->s);
+    $old = ($this->secret)();
+    $crashing = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],
+        static fn (string $phase) => $phase === $stop ? throw new \RuntimeException('stopped') : null);
+
+    $crash = efakturaCatch(fn () => $crashing->rotate(efakturaFresh($this->s, $this->connection)));
+    $mid = efakturaFresh($this->s, $this->connection);
+    $next = (string) $mid->config()['webhook']['rotation']['next_id'];
+    $minted = array_column($this->fake->organization(FakeEfaktura::ORG)['webhooks'], 'secret', 'id')[$next];
+    $between = array_map(fn (string $secret) => $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $secret), $mid)->eventType, [$old, $minted]);
+    $done = $byInstall ? $this->s['webhooks']->install($mid, $install['url']) : $this->s['webhooks']->rotate($mid);
+    $after = efakturaFresh($this->s, $this->connection);
+    $hooks = $this->fake->organization(FakeEfaktura::ORG)['webhooks'];
+
+    expect($crash->getMessage())->toBe('stopped')
+        ->and($mid->config()['webhook']['rotation']['phase'])->toBe($stop)
+        ->and($between)->toBe(['peppol.document.sent', 'peppol.document.sent'])
+        ->and($this->fake->calls('POST', '/v1/agent/webhooks'))->toHaveCount(2)
+        ->and(array_column($hooks, 'id'))->toBe([$next])
+        ->and($done['id'])->toBe($next)
+        ->and($after->config()['webhook'])->toMatchArray(['id' => $next, 'rotation' => ['phase' => 'done', 'old_id' => $install['id'], 'next_id' => $next] + $after->config()['webhook']['rotation']])
+        ->and(($this->secret)())->toBe($hooks[0]['secret'])
+        ->and($this->s['repo']->credentials($this->connection->id())['webhook_secret_next'] ?? null)->toBeNull()
+        ->and($this->s['verifier']->verify(($this->sign)(($this->body)()), $after)->eventType)->toBe('peppol.document.sent')
+        ->and(efakturaCatch(fn () => $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $old), $after)))->toBeInstanceOf(WebhookRejectedException::class);
+})->with([
+    'after create' => ['created_next', false],
+    'after promote' => ['promoted', false],
+    'after delete' => ['old_deleted', false],
+    'after promote, finished by install' => ['promoted', true],
+]);
+
+it('finishes a rotation that stopped before or right after the create answered, leaving no endpoint it holds no secret for', function (string $stop, int $creates) {
+    $install = efakturaInstallWebhook($this->s);
+    $old = ($this->secret)();
+    $crashing = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],
+        static fn (string $phase) => $phase === $stop ? throw new \RuntimeException('stopped') : null);
+
+    $crash = efakturaCatch(fn () => $crashing->rotate(efakturaFresh($this->s, $this->connection)));
+    $mid = efakturaFresh($this->s, $this->connection);
+    $done = $this->s['webhooks']->rotate($mid);
+    $after = efakturaFresh($this->s, $this->connection);
+    $hooks = $this->fake->organization(FakeEfaktura::ORG)['webhooks'];
+
+    expect($crash->getMessage())->toBe('stopped')
+        ->and($mid->config()['webhook']['rotation'])->toMatchArray(['phase' => 'creating', 'old_id' => $install['id'], 'next_id' => null])
+        ->and($this->fake->calls('POST', '/v1/agent/webhooks'))->toHaveCount($creates)
+        ->and(array_column($hooks, 'id'))->toBe([$done['id']])
+        ->and($after->config()['webhook'])->toMatchArray(['id' => $done['id']])
+        ->and($after->config()['webhook']['rotation']['phase'])->toBe('done')
+        ->and(($this->secret)())->toBe($hooks[0]['secret'])
+        ->and($this->s['verifier']->verify(($this->sign)(($this->body)()), $after)->eventType)->toBe('peppol.document.sent')
+        ->and(efakturaCatch(fn () => $this->s['verifier']->verify(($this->sign)(($this->body)(), null, $old), $after)))->toBeInstanceOf(WebhookRejectedException::class);
+})->with([
+    'before create' => ['creating', 2],
+    'create answered, write lost' => ['answered', 3],
+]);
+
+it('stays before done while the endpoint list cannot be read, and finishes on the next run', function () {
+    efakturaInstallWebhook($this->s);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(503), 'GET', '/v1/agent/webhooks', 1000);
+
+    $failed = efakturaCatch(fn () => $this->s['webhooks']->rotate(efakturaFresh($this->s, $this->connection)));
+    $phase = efakturaFresh($this->s, $this->connection)->config()['webhook']['rotation']['phase'];
+    $next = $this->s['repo']->credentials($this->connection->id())['webhook_secret_next'] ?? null;
+    $this->fake->clearFaults();
+    $done = $this->s['webhooks']->rotate(efakturaFresh($this->s, $this->connection));
+
+    expect($failed)->toBeInstanceOf(\Elcreator\aFinaEfaktura\Exceptions\EfakturaException::class)
+        ->and($phase)->toBe('old_deleted')
+        ->and($next)->not->toBeNull()
+        ->and(array_column($this->fake->organization(FakeEfaktura::ORG)['webhooks'], 'id'))->toBe([$done['id']])
+        ->and(efakturaFresh($this->s, $this->connection)->config()['webhook']['rotation']['phase'])->toBe('done');
+});
+
+it('takes a 404 on deleting the old endpoint as deleted when a rotation goes on', function () {
+    $install = efakturaInstallWebhook($this->s);
+    $crashing = new \Elcreator\aFinaEfaktura\Inbound\Webhooks($this->s['repo'], $this->s['clients'], $this->s['clock'],
+        static fn (string $phase) => $phase === 'promoted' ? throw new \RuntimeException('stopped') : null);
+    efakturaCatch(fn () => $crashing->rotate(efakturaFresh($this->s, $this->connection)));
+    $this->s['clients']->forConnection($this->connection)->delete('webhooks/' . rawurlencode($install['id']));
+
+    $done = $this->s['webhooks']->rotate(efakturaFresh($this->s, $this->connection));
+
+    expect($done['previous'])->toBe($install['id'])
+        ->and(array_column($this->fake->organization(FakeEfaktura::ORG)['webhooks'], 'id'))->toBe([$done['id']])
+        ->and(efakturaFresh($this->s, $this->connection)->config()['webhook']['rotation']['phase'])->toBe('done');
 });
 
 // ---- Verifier ------------------------------------------------------------------------------------------------

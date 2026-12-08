@@ -32,6 +32,11 @@ All notable changes to this package are recorded here. The format follows
   watch row's schedule moves only together with the queued read. The evidence stage follows the delivery state K44
   holds after the facts were applied.
 - `FakeEfaktura`: `peppol_deliver_seconds` and `fs_report_seconds` set to null mean that it never comes by itself.
+- Webhook rotation is a state machine stored in the setting `webhook.rotation` (`creating`, `created_next`,
+  `promoted`, `old_deleted`, `done`; the state is written before each external step); the promotion of the new
+  endpoint and secret is one write, and a stopped rotation goes on from its phase. The event list keeps the start of a
+  first read that fails, and a send or `SENT` brings a daily read forward to `poll.events_minutes`, in the transaction
+  of the watch row.
 - An inbound fact is one by its invoice, kind, state, provider time and message id (the setting
   `webhooks.event_identity`: by the provider's event id). Two deliveries of one time under different message ids are
   both kept, and their conflict is reviewed.

@@ -6,6 +6,7 @@ namespace Elcreator\aFinaEfaktura\Inbound;
 
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaEfaktura\Invoice\CreateIntents;
+use Elcreator\aFinaEfaktura\Peppol\PeppolStatus;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -34,7 +35,8 @@ final class SentDocuments
     public const EVIDENCE_SENT_NONE = 'sent_none';
     public const EVIDENCE_DELIVERED_NONE = 'delivered_none';
 
-    public function __construct(private readonly ?string $db = null)
+    /** @param EventSchedule|null $events brought forward when an invoice starts waiting for its report */
+    public function __construct(private readonly ?string $db = null, private readonly ?EventSchedule $events = null)
     {
     }
 
@@ -59,7 +61,7 @@ final class SentDocuments
         \DateTimeImmutable $sentAt, \DateTimeImmutable $firstPoll): void
     {
         $now = self::utc($sentAt);
-        $this->table()->insertOrIgnore([
+        $this->connection()->transaction(fn () => $this->table()->insertOrIgnore([
             'connection_id' => $connection->id(),
             'environment' => $connection->environment(),
             'invoice_id' => $invoiceId,
@@ -71,7 +73,7 @@ final class SentDocuments
             'next_poll_at' => self::utc($firstPoll),
             'created_at' => $now,
             'updated_at' => $now,
-        ]);
+        ]) > 0 ? $this->events?->awaited($connection) : null);
     }
 
     public function find(string $connectionId, string $invoiceId): ?object
@@ -152,7 +154,7 @@ final class SentDocuments
      * The send state read (DocumentRecorder::applyStatus(), under the invoice's lock); a final one ends the polling.
      * The revision moves, so a poller that read the row before writes nothing over it.
      */
-    public function noteState(string $connectionId, string $invoiceId, string $state, bool $final, \DateTimeImmutable $now): void
+    public function noteState(Connection $connection, string $invoiceId, string $state, bool $final, \DateTimeImmutable $now): void
     {
         $values = ['state' => mb_substr($state, 0, 16), 'revision' => $this->connection()->raw('revision + 1'), 'updated_at' => gmdate(self::FORMAT)];
 
@@ -161,7 +163,14 @@ final class SentDocuments
             $values['settled_at'] = $this->connection()->raw('COALESCE(settled_at, ' . $this->connection()->getPdo()->quote((string) self::utc($now)) . ')');
         }
 
-        $this->table()->where(['connection_id' => $connectionId, 'invoice_id' => $invoiceId])->update($values);
+        $this->connection()->transaction(function () use ($connection, $invoiceId, $state, $values): void {
+            $noted = $this->table()->where(['connection_id' => $connection->id(), 'invoice_id' => $invoiceId])->update($values);
+
+            // Confirmed SENT: its report is awaited from now on.
+            if ($noted > 0 && $state === PeppolStatus::SENT) {
+                $this->events?->awaited($connection);
+            }
+        });
     }
 
     public static function time(?string $value): ?\DateTimeImmutable

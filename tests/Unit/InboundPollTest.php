@@ -249,6 +249,62 @@ it('takes a lost report webhook from the event list, counts events of other invo
         ->and($this->fake->calls('GET', 'peppol/events')[1]->query['from'] ?? null)->toBe('2027-01-04T08:50:00Z');
 });
 
+it('keeps the start of a first read that fails, so a read after two days of failures takes the events from the start', function () {
+    efakturaFreeze($this->fake, '2027-01-04T09:00:00Z');
+    $start = $this->fake->now()->getTimestamp();
+    $this->fake->state()->organizations[FakeEfaktura::ORG]['events'][] = ['id' => 'ev-early', 'type' => 'fs_report.accepted', 'invoice_id' => 'not-ours', 'at' => $start - 6 * 3600];
+    $this->fake->state()->organizations[FakeEfaktura::ORG]['events'][] = ['id' => 'ev-outage', 'type' => 'fs_report.accepted', 'invoice_id' => 'not-ours', 'at' => $start + 3600];
+    $this->fake->inject(Fault::serverError(503), 'GET', 'peppol/events', 1000);
+
+    $failed = [($this->poll)(), ($this->poll)(86400), ($this->poll)(86400)];
+    $kept = $this->s['checkpoints']->get(($this->scope)())->cursor['since'];
+    $this->fake->clearFaults();
+    $recovered = ($this->poll)(900);
+    $calls = $this->fake->calls('GET', 'peppol/events');
+
+    expect(array_column($failed, 'events'))->toBe(['failed', 'failed', 'failed'])
+        ->and($kept)->toBe('2027-01-03 09:00:00')
+        ->and(end($calls)->query['from'] ?? null)->toBe('2027-01-03T08:45:00Z')
+        ->and($recovered)->toMatchArray(['events' => 2, 'unmatched' => 2, 'events_saved' => true])
+        ->and($this->fake->state()->servedEvents)->toBe(['ev-early', 'ev-outage']);
+});
+
+it('saves the start of a first read before the request, so a run that dies in it is retried from that start', function () {
+    efakturaFreeze($this->fake, '2027-01-04T09:00:00Z');
+    $this->fake->route('GET', '/peppol/events', static fn () => throw new RuntimeException('died'));
+
+    $died = efakturaCatch(fn () => $this->s['poller']->run($this->connection, true));
+
+    expect($died->getMessage())->toBe('died')
+        ->and($this->s['checkpoints']->get(($this->scope)())->cursor['since'] ?? null)->toBe('2027-01-03 09:00:00');
+});
+
+it('brings a daily event read forward to poll.events_minutes when an invoice is sent or confirmed SENT, in the same transaction', function () {
+    efakturaFreeze($this->fake, '2027-01-04T09:00:00Z');
+    $next = fn () => $this->s['checkpoints']->get(($this->scope)())->cursor['next_at'] ?? null;
+    $this->s['poller']->run($this->connection, true);
+    $daily = $next();
+    $rolledBack = efakturaCatch(fn () => DB::transaction(function () {
+        $this->s['sent']->track($this->connection, 'inv-gone', 'doc-gone', 'evo', '1', 'k', $this->fake->now(), $this->fake->now());
+
+        throw new RuntimeException('rolled back');
+    }));
+    $afterRollback = $next();
+    [$invoiceId] = ($this->send)();
+    $onSend = $next();
+    DB::table('afina_jobs')->where('job_type', DocumentRecorder::JOB)->delete();
+    $this->s['checkpoints']->locked(($this->scope)(), static fn ($c) => ['next_at' => '2027-01-06 00:00:00'] + $c->cursor);
+    ($this->poll)(300);
+
+    expect($daily)->toBe('2027-01-05 09:00:00')
+        ->and($rolledBack->getMessage())->toBe('rolled back')
+        ->and($afterRollback)->toBe('2027-01-05 09:00:00')
+        ->and($this->s['sent']->find($this->connection->id(), 'inv-gone'))->toBeNull()
+        ->and($onSend)->toBe('2027-01-04 10:00:00')
+        ->and($this->s['sent']->find($this->connection->id(), $invoiceId)->state)->toBe('SENT')
+        ->and($next())->toBe('2027-01-04 10:05:00');
+});
+
 it('goes on after a truncated page from its last event, without the overlap, and overlaps again after a complete one', function () {
     efakturaFreeze($this->fake, '2027-01-04T09:00:00Z');
     $pages = [

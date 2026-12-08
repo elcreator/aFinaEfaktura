@@ -643,7 +643,7 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     $s['builder'] = new \Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder($tax, $mappings, $s['buyers'], new \Elcreator\aFinaEfaktura\Items\LineItems($mappings, $s['settings']), $s['eligibility'], $s['settings']);
     $s['lookup'] = new \Elcreator\aFinaEfaktura\Peppol\RecipientLookup($s['clients'], $s['settings'], null, $s['clock']);
     $s['router'] = new \Elcreator\aFinaEfaktura\Routing\Router($s['connections'], $s['references'], $s['settings']);
-    $s['sent'] = new \Elcreator\aFinaEfaktura\Inbound\SentDocuments();
+    $s['sent'] = new \Elcreator\aFinaEfaktura\Inbound\SentDocuments(null, new \Elcreator\aFinaEfaktura\Inbound\EventSchedule(new \Elcreator\aFina\Checkpoints\CheckpointRepository(), $s['settings'], $s['clock']));
     $s['recorder'] = new \Elcreator\aFinaEfaktura\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['transport'], $s['holds'], $s['settings'], $s['clock'],
         $s['sent'], new \Elcreator\aFinaEfaktura\Inbound\InboundQueue($s['queue']));
     // efakturaInbound() registers the real handler; until then the inbound job the recorder queues does nothing.
