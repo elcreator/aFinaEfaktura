@@ -1,0 +1,131 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+const EFAKTURA_TABLES = ['efaktura_create_intents', 'efaktura_deadlines', 'efaktura_quota', 'efaktura_reviews'];
+const EFAKTURA_CONNECTION = '0192a4f0-7c1e-7d3a-9b1e-000000000001';
+
+beforeEach(function () {
+    $this->app = efakturaBoot(migrate: false);
+
+    foreach (efakturaMigrations('aFina') as $file) {
+        (require $file)->up();
+    }
+
+    $this->migration = fn () => require efakturaPath('database/migrations/2026_12_08_200001_create_efaktura_tables.php');
+});
+
+/** @return list<string> */
+function efakturaTablesNow(): array
+{
+    return array_map(static fn ($row) => $row->name, DB::select("select name from sqlite_master where type = 'table' and name like 'efaktura_%' order by name"));
+}
+
+function efakturaReview(array $override = []): array
+{
+    return $override + [
+        'connection_id' => EFAKTURA_CONNECTION,
+        'environment' => 'test',
+        'code' => 'PEPPOL_NO_RECIPIENT',
+        'subject_key' => 'order:813',
+        'details' => '{"participant":"9915:2099000001"}',
+        'created_at' => '2026-12-08 10:00:00',
+        'updated_at' => '2026-12-08 10:00:00',
+    ];
+}
+
+it('ships one migration and creates the four §22 tables with their columns', function () {
+    expect(array_map('basename', efakturaMigrations()))->toBe(['2026_12_08_200001_create_efaktura_tables.php']);
+
+    ($this->migration)()->up();
+
+    expect(efakturaTablesNow())->toBe(EFAKTURA_TABLES)
+        ->and(Schema::getColumnListing('efaktura_quota'))->toEqualCanonicalizing(['id', 'connection_id', 'month', 'calls', 'sends', 'limit_calls', 'synced_at'])
+        ->and(Schema::getColumnListing('efaktura_reviews'))->toEqualCanonicalizing([
+            'id', 'connection_id', 'environment', 'code', 'subject_key', 'details', 'count', 'status', 'open_marker',
+            'resolved_by', 'reason', 'resolution', 'created_at', 'updated_at',
+        ])
+        ->and(Schema::getColumnListing('efaktura_create_intents'))->toEqualCanonicalizing([
+            'id', 'connection_id', 'environment', 'operation_key', 'order_local_id', 'commerce_source', 'document_type', 'issue_date',
+            'order_revision', 'payload_hash', 'invoice_id', 'status', 'created_at', 'updated_at',
+        ])
+        ->and(Schema::getColumnListing('efaktura_deadlines'))->toEqualCanonicalizing([
+            'id', 'connection_id', 'environment', 'order_local_id', 'commerce_source', 'kind', 'due_on', 'status', 'created_at', 'updated_at',
+        ]);
+});
+
+it('holds no column for personal data', function () {
+    ($this->migration)()->up();
+
+    foreach (EFAKTURA_TABLES as $table) {
+        expect(preg_grep('~name|email|phone|address|street|city|ico|dic|vat|customer|buyer~i', Schema::getColumnListing($table)))->toBe([]);
+    }
+});
+
+it('is harmless to run twice and reversible, and leaves the kernel tables alone', function () {
+    ($this->migration)()->up();
+    DB::table('efaktura_quota')->insert(['connection_id' => EFAKTURA_CONNECTION, 'month' => '2026-12', 'calls' => 7]);
+
+    ($this->migration)()->up();
+
+    expect(DB::table('efaktura_quota')->value('calls'))->toBe(7);
+
+    ($this->migration)()->down();
+
+    expect(efakturaTablesNow())->toBe([])
+        ->and(Schema::hasTable('afina_connections'))->toBeTrue();
+
+    ($this->migration)()->down();
+    ($this->migration)()->up();
+
+    expect(efakturaTablesNow())->toBe(EFAKTURA_TABLES);
+});
+
+it('keeps one quota row per connection and month', function () {
+    ($this->migration)()->up();
+    $row = ['connection_id' => EFAKTURA_CONNECTION, 'month' => '2026-12'];
+    DB::table('efaktura_quota')->insert($row);
+    DB::table('efaktura_quota')->insert(['month' => '2027-01'] + $row);
+
+    expect(fn () => DB::table('efaktura_quota')->insert($row))->toThrow(QueryException::class)
+        ->and(DB::table('efaktura_quota')->where('month', '2027-01')->value('sends'))->toBe(0);
+});
+
+it('allows one open review item per connection, code and subject, and any number of closed ones', function () {
+    ($this->migration)()->up();
+    DB::table('efaktura_reviews')->insert(efakturaReview());
+
+    expect(fn () => DB::table('efaktura_reviews')->insert(efakturaReview()))->toThrow(QueryException::class);
+
+    DB::table('efaktura_reviews')->update(['status' => 'resolved', 'open_marker' => null, 'resolution' => '{"action":"retry_lookup"}']);
+    DB::table('efaktura_reviews')->insert(efakturaReview(['status' => 'dismissed', 'open_marker' => null]));
+    DB::table('efaktura_reviews')->insert(efakturaReview());
+    DB::table('efaktura_reviews')->insert(efakturaReview(['subject_key' => 'order:814']));
+
+    expect(DB::table('efaktura_reviews')->count())->toBe(4)
+        ->and(DB::table('efaktura_reviews')->where('status', 'open')->count())->toBe(2);
+});
+
+it('keeps one create intent per operation key and one open deadline row per order and kind', function () {
+    ($this->migration)()->up();
+    $intent = [
+        'connection_id' => EFAKTURA_CONNECTION, 'environment' => 'test', 'operation_key' => 'afinaefaktura/c/invoice.create/order-813',
+        'order_local_id' => '813', 'commerce_source' => 'shop', 'document_type' => 'invoice', 'issue_date' => '2026-12-08',
+        'payload_hash' => str_repeat('a', 64),
+    ];
+    $deadline = [
+        'connection_id' => EFAKTURA_CONNECTION, 'environment' => 'test', 'order_local_id' => '813', 'commerce_source' => 'shop',
+        'kind' => 'issue_by', 'due_on' => '2026-12-23',
+    ];
+    DB::table('efaktura_create_intents')->insert($intent);
+    DB::table('efaktura_deadlines')->insert($deadline);
+
+    expect(fn () => DB::table('efaktura_create_intents')->insert($intent))->toThrow(QueryException::class)
+        ->and(fn () => DB::table('efaktura_deadlines')->insert($deadline))->toThrow(QueryException::class)
+        ->and(DB::table('efaktura_create_intents')->value('status'))->toBe('pending')
+        ->and(DB::table('efaktura_deadlines')->value('status'))->toBe('open');
+});

@@ -1,0 +1,168 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
+use Elcreator\aFinaEfaktura\Http\Download;
+use Elcreator\aFinaEfaktura\Http\EfakturaClient;
+use Elcreator\aFinaEfaktura\Support\Clock;
+use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
+use Elcreator\aFinaEfaktura\Testing\FakeHttpServer;
+use Elcreator\aFinaEfaktura\Testing\FakeResponse;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory;
+
+beforeEach(function () {
+    $this->stateFile = EFAKTURA_TEST_ROOT . '/fake-efaktura-' . bin2hex(random_bytes(4)) . '.json';
+    $this->server = fn () => new FakeHttpServer($this->stateFile);
+});
+
+/**
+ * The basic scenario through one transport: organisations, one organisation, enroll, create, replay, list, PDF, XML.
+ *
+ * @param callable(string $method, string $path, array $headers, string $body): FakeResponse $send
+ * @return list<array{0: int, 1: string}> status and body of every answer
+ */
+function efakturaScenario(callable $send): array
+{
+    $answers = [];
+    $call = function (string $method, string $path, array $body = [], array $headers = []) use ($send, &$answers) {
+        $response = $send($method, '/v1/agent' . $path, $headers + efakturaFakeHeaders(), $body === [] ? '' : (string) json_encode($body));
+        $answers[] = [$response->status, $response->body];
+
+        return $response->data();
+    };
+
+    $call('GET', '/organizations');
+    $call('GET', '/organizations/' . FakeEfaktura::ORG_NEW);
+    $call('POST', '/peppol/enroll', ['verificationTokenHex' => FakeEfaktura::ENROLL_HELD_ELSEWHERE], ['X-Organization-Id' => FakeEfaktura::ORG_NEW]);
+    $id = $call('POST', '/invoices', efakturaInvoiceBody(), ['Idempotency-Key' => 'afinaefaktura/c/invoice.create/order-813'])['data']['id'];
+    $call('POST', '/invoices', efakturaInvoiceBody(), ['Idempotency-Key' => 'afinaefaktura/c/invoice.create/order-813']);
+    $call('GET', '/invoices?limit=10');
+    $call('GET', "/invoices/{$id}/pdf");
+    $call('GET', "/invoices/{$id}/xml");
+    $call('GET', '/invoices/no-such-id');
+
+    return $answers;
+}
+
+it('answers the basic scenario the same in-process and over its HTTP mode', function () {
+    $fake = FakeEfaktura::seeded()->freeze('2026-12-08T09:00:00Z');
+    ($this->server)()->respond('POST', '/__fake/clock', [], json_encode(['freeze' => '2026-12-08T09:00:00Z']));
+
+    $inProcess = efakturaScenario(fn ($m, $p, $h, $b) => $fake->handle($m, 'https://api.efaktura.sk' . $p, $h, $b));
+    $overHttp = efakturaScenario(fn ($m, $p, $h, $b) => ($this->server)()->respond($m, $p, $h, $b, 'fake-efaktura.test:8099'));
+
+    expect(array_column($inProcess, 0))->toBe([200, 200, 201, 201, 201, 200, 200, 200, 404])
+        ->and($overHttp)->toBe($inProcess);
+});
+
+it('keeps state in its file, drives faults, clock, limits, switches and the journal through /__fake, and does not journal them', function () {
+    $server = ($this->server)();
+    $json = fn (FakeResponse $response) => json_decode($response->body, true);
+    $clock = $json($server->respond('POST', '/__fake/clock', [], json_encode(['freeze' => '2026-12-08T10:00:00Z', 'advance' => 30])));
+
+    $server->respond('POST', '/__fake/faults', [], json_encode(['kind' => 'server_error', 'status' => 503, 'method' => 'GET', 'path' => 'invoices']));
+    $server->respond('POST', '/__fake/limits', [], json_encode(['key' => FakeEfaktura::KEY_TEST, 'per_minute' => 50, 'organization' => FakeEfaktura::ORG, 'monthly' => 1000]));
+    $server->respond('POST', '/__fake/switches', [], json_encode(['list_filter_order_number' => true, 'idempotency_ttl_hours' => 48]));
+    $down = ($this->server)()->respond('GET', '/v1/agent/invoices', efakturaFakeHeaders(), '');
+    $up = ($this->server)()->respond('GET', '/v1/agent/invoices', efakturaFakeHeaders(), '');
+    $created = $json(($this->server)()->respond('POST', '/v1/agent/invoices', efakturaFakeHeaders(), (string) json_encode(efakturaInvoiceBody())))['data'];
+    $server->respond('POST', '/__fake/mark-sent', [], json_encode(['invoice' => $created['id']]));
+    $records = $json($server->respond('GET', '/__fake/records?organization=' . FakeEfaktura::ORG, [], ''))['records'];
+    $journal = $json($server->respond('GET', '/__fake/journal', [], ''))['calls'];
+    $state = json_decode((string) file_get_contents($this->stateFile), true);
+
+    expect($clock['now'])->toBe('2026-12-08T10:00:30+00:00')
+        ->and([$down->status, $up->status])->toBe([503, 200])
+        ->and($up->headers['X-RateLimit-Limit'])->toBe('50')
+        ->and($state['switches']['list_filter_order_number'])->toBeTrue()
+        ->and($state['switches']['idempotency_ttl_hours'])->toBe(48)
+        ->and($state['organizations'][FakeEfaktura::ORG]['monthly_limit'])->toBe(1000)
+        ->and(array_column($records, 'peppol_status'))->toBe(['SENT'])
+        ->and(array_column($journal, 'path'))->toBe(['/v1/agent/invoices', '/v1/agent/invoices', '/v1/agent/invoices']);
+
+    $server->respond('DELETE', '/__fake/journal', [], '');
+    $server->respond('POST', '/__fake/faults', [], json_encode(['kind' => 'rate_limited', 'times' => 5]));
+    $server->respond('DELETE', '/__fake/faults', [], '');
+
+    expect($json($server->respond('GET', '/__fake/journal', [], ''))['calls'])->toBe([])
+        ->and($server->respond('GET', '/v1/agent/invoices', efakturaFakeHeaders(), '')->status)->toBe(200)
+        ->and($server->respond('POST', '/__fake/faults', [], json_encode(['kind' => 'gremlins']))->status)->toBe(400)
+        ->and($server->respond('POST', '/__fake/switches', [], json_encode(['gremlins' => true]))->status)->toBe(400)
+        ->and($server->respond('POST', '/__fake/mark-sent', [], json_encode(['invoice' => 'nope']))->status)->toBe(400)
+        ->and($server->respond('GET', '/__fake/nothing', [], '')->status)->toBe(404)
+        ->and($server->respond('POST', '/__fake/reset', [], '')->status)->toBe(200)
+        ->and(json_decode((string) file_get_contents($this->stateFile), true)['organizations'][FakeEfaktura::ORG]['invoices'])->toBe([])
+        ->and($json($server->respond('GET', '/__fake/health', [], '')))->toBe(['ok' => true]);
+});
+
+it('answers 500 instead of success when it cannot save its state', function () {
+    // A directory where the state file should be: the write fails.
+    $unwritable = (new FakeHttpServer(efakturaTempDir('state-dir')))->respond('POST', '/__fake/reset', [], '');
+
+    // Bytes that are not UTF-8 in the journaled query: the state cannot be encoded.
+    $server = ($this->server)();
+    $server->respond('POST', '/__fake/reset', [], '');
+    $saved = (string) file_get_contents($this->stateFile);
+    $unencodable = $server->respond('GET', '/v1/agent/organizations?q=%FF', efakturaFakeHeaders(), '');
+
+    expect($unwritable->status)->toBe(500)
+        ->and($unwritable->data()['error']['code'])->toBe('INTERNAL_ERROR')
+        ->and($unencodable->status)->toBe(500)
+        ->and((string) file_get_contents($this->stateFile))->toBe($saved);
+});
+
+it('serves the client over real HTTP from php -S, including a write whose answer is lost', function () {
+    $probe = stream_socket_server('tcp://127.0.0.1:0');
+    $port = (int) substr(strrchr(stream_socket_get_name($probe, false), ':'), 1);
+    fclose($probe);
+    $base = "http://127.0.0.1:{$port}";
+    $log = EFAKTURA_TEST_ROOT . "/fake-efaktura-{$port}.log";
+
+    $process = proc_open(
+        [PHP_BINARY, '-S', "127.0.0.1:{$port}", efakturaPath('src/Testing/fake-efaktura-router.php')],
+        [0 => ['pipe', 'r'], 1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']],
+        $pipes,
+        null,
+        getenv() + ['EFAKTURA_FAKE_STATE' => $this->stateFile],
+    );
+
+    try {
+        $http = new Factory();
+        $ready = false;
+
+        for ($i = 0; $i < 100 && !$ready; $i++) {
+            try {
+                $ready = $http->timeout(1)->get("{$base}/__fake/health")->json('ok') === true;
+            } catch (ConnectionException) {
+                usleep(100_000);
+            }
+        }
+
+        expect($ready)->toBeTrue();
+
+        $config = efakturaClientConfig([], ['http' => ['base_url' => $base, 'timeout' => 1, 'connect_timeout' => 1]]);
+        $client = new EfakturaClient($config, $http, null, null, new Clock(), efakturaSleeper());
+
+        $orgs = $client->get('/v1/agent/organizations')->data;
+        $invoice = $client->post('invoices', efakturaInvoiceBody(), [], 'afinaefaktura/c/invoice.create/order-813')->data;
+        $listed = $client->paginate('invoices');
+        $xml = $client->download("invoices/{$invoice['id']}/xml", 'application/xml');
+
+        $http->post("{$base}/__fake/faults", ['kind' => 'timeout_after_write', 'delay' => 2.5, 'method' => 'POST', 'path' => 'invoices']);
+        $lost = efakturaCatch(fn () => $client->post('invoices', efakturaInvoiceBody(['order_number' => 'R-lost']), [], 'afinaefaktura/c/invoice.create/order-lost'));
+        $records = $http->get("{$base}/__fake/records")->json('records');
+
+        expect(array_column($orgs, 'id'))->toBe([FakeEfaktura::ORG, FakeEfaktura::ORG_NEW])
+            ->and($invoice['number_prefix'])->toBe('FA')
+            ->and(array_column($listed, 'id'))->toBe([$invoice['id']])
+            ->and($client->lastRateLimit()?->limit)->toBe(100)
+            ->and($xml->ublSource)->toBe(Download::PREVIEW)
+            ->and($lost)->toBeInstanceOf(InDoubt::class)
+            ->and(array_column($records, 'order_number'))->toBe(['R-813', 'R-lost']);
+    } finally {
+        proc_terminate($process);
+        proc_close($process);
+    }
+});

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- FakeEfaktura UBL skeleton: invented parties, not a complete Peppol BIS 3 invoice. -->
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+         xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+         xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:fdc:peppol.eu:2017:poacc:billing:3.0</cbc:CustomizationID>
+  <cbc:ProfileID>urn:fdc:peppol.eu:2017:poacc:billing:01:1.0</cbc:ProfileID>
+  <cbc:ID>{{ID}}</cbc:ID>
+  <cbc:IssueDate>{{ISSUE_DATE}}</cbc:IssueDate>
+  <cbc:DueDate>{{DUE_DATE}}</cbc:DueDate>
+  <cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>
+  <cbc:DocumentCurrencyCode>{{CURRENCY}}</cbc:DocumentCurrencyCode>
+  <cac:AccountingSupplierParty>
+    <cac:Party>
+      <cbc:EndpointID schemeID="9915">2099000100</cbc:EndpointID>
+      <cac:PartyLegalEntity><cbc:RegistrationName>Demo Shop Example s.r.o.</cbc:RegistrationName></cac:PartyLegalEntity>
+    </cac:Party>
+  </cac:AccountingSupplierParty>
+  <cac:AccountingCustomerParty>
+    <cac:Party>
+      <cbc:EndpointID schemeID="9915">2099000001</cbc:EndpointID>
+      <cac:PartyLegalEntity><cbc:RegistrationName>Example Buyer s.r.o.</cbc:RegistrationName></cac:PartyLegalEntity>
+    </cac:Party>
+  </cac:AccountingCustomerParty>
+  <cac:TaxTotal>
+    <cbc:TaxAmount currencyID="{{CURRENCY}}">{{TAX}}</cbc:TaxAmount>
+  </cac:TaxTotal>
+  <cac:LegalMonetaryTotal>
+    <cbc:TaxExclusiveAmount currencyID="{{CURRENCY}}">{{TAX_EXCLUSIVE}}</cbc:TaxExclusiveAmount>
+    <cbc:PayableAmount currencyID="{{CURRENCY}}">{{PAYABLE}}</cbc:PayableAmount>
+  </cac:LegalMonetaryTotal>
+</Invoice>

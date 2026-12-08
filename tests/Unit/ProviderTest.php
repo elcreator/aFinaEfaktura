@@ -1,0 +1,185 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
+use Elcreator\aFinaEfaktura\Support\KernelSupport;
+use Illuminate\Config\Repository;
+use Illuminate\Container\Container;
+use Illuminate\Filesystem\Filesystem;
+use Illuminate\Translation\FileLoader;
+use Illuminate\Translation\Translator;
+
+beforeEach(function () {
+    $this->app = new Container();
+    Container::setInstance($this->app);
+    $this->app->instance('config', new Repository());
+});
+
+it('merges the §21 defaults under cms.settings.aFinaEfaktura in register()', function () {
+    (new aFinaEfakturaServiceProvider($this->app))->register();
+
+    expect($this->app['config']->get('cms.settings.aFinaEfaktura'))->toBe(require efakturaPath('config/aFinaEfaktura.php'));
+});
+
+it('keeps nested defaults next to a nested site override and replaces lists whole', function () {
+    $this->app['config']->set('cms.settings.aFinaEfaktura', [
+        'enabled' => false,
+        'http' => ['timeout' => 5],
+        'tax' => ['allowed_rates' => ['23']],
+        'orders' => ['cancelled_statuses' => [5, 6]],
+    ]);
+
+    (new aFinaEfakturaServiceProvider($this->app))->register();
+    $config = $this->app['config'];
+
+    expect($config->get('cms.settings.aFinaEfaktura.enabled'))->toBeFalse()
+        ->and($config->get('cms.settings.aFinaEfaktura.http'))->toBe([
+            'timeout' => 5, 'connect_timeout' => 10, 'reserve' => 3, 'base_url' => null,
+            'allow_custom_base_url' => false, 'app_name' => 'aFinaEfaktura', 'max_pages' => 100,
+        ])
+        ->and($config->get('cms.settings.aFinaEfaktura.tax.allowed_rates'))->toBe(['23'])
+        ->and($config->get('cms.settings.aFinaEfaktura.orders.cancelled_statuses'))->toBe([5, 6]);
+});
+
+it('registers its translations and migrations on boot', function () {
+    $paths = [];
+    $this->app->instance('translator', new Translator(new FileLoader(new Filesystem(), efakturaPath('lang')), 'en'));
+    $this->app->bind('migrator', function () use (&$paths) {
+        return new class ($paths) {
+            public function __construct(private array &$paths)
+            {
+            }
+
+            public function path(string $path): void
+            {
+                $this->paths[] = str_replace('\\', '/', $path);
+            }
+        };
+    });
+
+    $provider = new aFinaEfakturaServiceProvider($this->app);
+    $provider->register();
+    $provider->boot();
+    $this->app->make('migrator');
+
+    expect($this->app['translator']->get('aFinaEfaktura::global.module_name'))->toBe('aFinaEfaktura')
+        ->and($paths)->toBe([str_replace('\\', '/', efakturaPath('database/migrations'))]);
+});
+
+it('hooks into an already resolved subscription registry as well as a later one', function () {
+    $app = efakturaBoot();
+    $logger = efakturaLogger();
+    $app->instance('log', $logger);
+    $app->singleton(SubscriptionRegistry::class);
+    $early = $app->make(SubscriptionRegistry::class);
+
+    (new aFinaEfakturaServiceProvider($app))->register();
+
+    expect($app->make(SubscriptionRegistry::class))->toBe($early)
+        ->and($logger->records)->toBe([])
+        ->and(aFinaEfakturaServiceProvider::usable($app))->toBeTrue();
+});
+
+it('registers nothing and logs nothing before the kernel tables exist', function () {
+    $app = efakturaBoot(migrate: false);
+    $logger = efakturaLogger();
+    $app->instance('log', $logger);
+    $app->singleton(SubscriptionRegistry::class);
+
+    (new aFinaEfakturaServiceProvider($app))->register();
+    $app->make(SubscriptionRegistry::class);
+
+    expect($logger->records)->toBe([])
+        ->and(aFinaEfakturaServiceProvider::usable($app))->toBeFalse();
+});
+
+it('refuses loudly and registers nothing on an aFina without legal documents', function () {
+    $app = efakturaBoot();
+    $logger = efakturaLogger();
+    $app->instance('log', $logger);
+    $app->instance(KernelSupport::class, new KernelSupport([
+        ['Elcreator\\aFina\\Connections\\ConnectionRepository', 'installed'],
+        ['Elcreator\\aFina\\Documents\\NoSuchRegistry', 'record'],
+        ['Elcreator\\aFina\\Connections\\ValidatingConnectionSource', 'noSuchMethod'],
+    ]));
+    $app->singleton(SubscriptionRegistry::class);
+
+    (new aFinaEfakturaServiceProvider($app))->register();
+    $app->make(SubscriptionRegistry::class);
+
+    expect($logger->records)->toHaveCount(1)
+        ->and($logger->records[0]['level'])->toBe('error')
+        ->and($logger->records[0]['message'])->toContain('aFinaEfaktura needs ' . KernelSupport::MINIMUM)
+        ->and($logger->records[0]['message'])->toContain('Elcreator\\aFina\\Documents\\NoSuchRegistry, Elcreator\\aFina\\Connections\\ValidatingConnectionSource::noSuchMethod()')
+        ->and(aFinaEfakturaServiceProvider::usable($app))->toBeFalse();
+});
+
+it('finds every kernel API it needs in the aFina under test', function () {
+    expect((new KernelSupport())->missing())->toBe([])
+        ->and((new KernelSupport())->supported())->toBeTrue();
+});
+
+it('logs a kernel failure during registration instead of taking the site down', function () {
+    $app = new Container();
+    Container::setInstance($app);
+    \Illuminate\Support\Facades\Facade::clearResolvedInstances();
+    \Illuminate\Support\Facades\Facade::setFacadeApplication($app);
+    $app->instance('config', new Repository());
+    $logger = efakturaLogger();
+    $app->instance('log', $logger);
+    $app->singleton(SubscriptionRegistry::class);
+
+    (new aFinaEfakturaServiceProvider($app))->register();
+    $app->make(SubscriptionRegistry::class);
+
+    expect($logger->records)->toHaveCount(1)
+        ->and($logger->records[0]['level'])->toBe('error')
+        ->and($logger->records[0]['message'])->toStartWith('aFinaEfaktura: registration skipped');
+});
+
+it('does not touch the kernel when the package is disabled', function () {
+    $app = new Container();
+    Container::setInstance($app);
+    \Illuminate\Support\Facades\Facade::clearResolvedInstances();
+    \Illuminate\Support\Facades\Facade::setFacadeApplication($app);
+    $app->instance('config', new Repository(['cms' => ['settings' => ['aFinaEfaktura' => ['enabled' => false]]]]));
+    $logger = efakturaLogger();
+    $app->instance('log', $logger);
+    $app->instance(KernelSupport::class, new KernelSupport([['Elcreator\\aFina\\NoSuchClass', null]]));
+    $app->singleton(SubscriptionRegistry::class);
+
+    (new aFinaEfakturaServiceProvider($app))->register();
+    $app->make(SubscriptionRegistry::class);
+
+    expect($logger->records)->toBe([]);
+});
+
+it('boots in a fresh process without a database, Finance, eMCP or an order source', function () {
+    $process = proc_open([PHP_BINARY, efakturaPath('tests/Support/boot-bare.php')], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $out = stream_get_contents($pipes[1]);
+    $err = stream_get_contents($pipes[2]);
+    $code = proc_close($process);
+    $result = json_decode($out, true);
+
+    expect($code)->toBe(0, $err)
+        ->and($result)->toMatchArray(['enabled' => true, 'optional' => []])
+        // No database at all: the hook caught the failure and logged it.
+        ->and($result['logged'])->toHaveCount(1)
+        ->and($result['logged'][0])->toStartWith('error aFinaEfaktura: registration skipped');
+});
+
+it('lints every PHP file of the package on this PHP version', function () {
+    $failed = [];
+
+    foreach (efakturaFiles(['php']) as $file) {
+        exec(escapeshellarg(PHP_BINARY) . ' -l ' . escapeshellarg(efakturaPath($file)) . ' 2>&1', $output, $code);
+
+        if ($code !== 0) {
+            $failed[] = $file;
+        }
+    }
+
+    expect($failed)->toBe([]);
+});

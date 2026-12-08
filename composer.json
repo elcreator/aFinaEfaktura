@@ -1,0 +1,45 @@
+{
+  "name": "elcreator/afinaefaktura",
+  "description": "aFinaEfaktura: efaktura.sk e-invoicing and Peppol connector for Evolution CMS shops, built on the aFina integration kernel.",
+  "type": "evolutioncms-plugin",
+  "keywords": ["evo", "evocms", "evolution-cms", "efaktura", "peppol", "e-invoicing", "slovakia", "integration"],
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": "^8.3",
+    "ext-json": "*",
+    "evolution-cms/evolution": "^3.5.9",
+    "elcreator/afina": "^0.1.4"
+  },
+  "require-dev": {
+    "pestphp/pest": "^4.0"
+  },
+  "suggest": {
+    "evolution-cms/emcp": "Exposes the efaktura.* tools to AI agents on aFina's MCP server (optional)"
+  },
+  "repositories": [
+    {
+      "type": "path",
+      "url": "../aFina"
+    }
+  ],
+  "autoload": {
+    "psr-4": {
+      "Elcreator\\aFinaEfaktura\\": "src/"
+    }
+  },
+  "scripts": {
+    "test": "pest --no-coverage"
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Elcreator\\aFinaEfaktura\\aFinaEfakturaServiceProvider"
+      ]
+    }
+  },
+  "config": {
+    "allow-plugins": {
+      "pestphp/pest-plugin": true
+    }
+  }
+}
