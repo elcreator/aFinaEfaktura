@@ -2,8 +2,10 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
+use Elcreator\aFinaEfaktura\Http\EfakturaClients;
 use Elcreator\aFinaEfaktura\Support\KernelSupport;
 use Illuminate\Config\Repository;
 use Illuminate\Container\Container;
@@ -182,4 +184,31 @@ it('lints every PHP file of the package on this PHP version', function () {
     }
 
     expect($failed)->toBe([]);
+});
+
+it('adds the efaktura.sk connection kind to the kernel sources, built before or after it registers', function () {
+    $app = efakturaBoot();
+    $app->singleton(ConnectionSources::class);
+    $early = $app->make(ConnectionSources::class);
+
+    (new aFinaEfakturaServiceProvider($app))->register();
+
+    expect($early->schema('efaktura'))->not->toBeNull();
+
+    $late = efakturaBoot();
+    $late->singleton(ConnectionSources::class);
+    (new aFinaEfakturaServiceProvider($late))->register();
+
+    expect($late->make(ConnectionSources::class)->schema('efaktura')?->provider)->toBe('efaktura')
+        ->and($late->make(EfakturaClients::class))->toBeInstanceOf(EfakturaClients::class);
+});
+
+it('adds no connection kind on an aFina without OAuth connect', function () {
+    $app = efakturaBoot();
+    $app->instance(KernelSupport::class, new KernelSupport([['Elcreator\\aFina\\Connections\\OAuth\\NoSuchSource', 'oauthProfile']]));
+    $app->singleton(ConnectionSources::class);
+
+    (new aFinaEfakturaServiceProvider($app))->register();
+
+    expect($app->make(ConnectionSources::class)->schema('efaktura'))->toBeNull();
 });

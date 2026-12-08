@@ -64,7 +64,7 @@ it('keeps state in its file, drives faults, clock, limits, switches and the jour
 
     $server->respond('POST', '/__fake/faults', [], json_encode(['kind' => 'server_error', 'status' => 503, 'method' => 'GET', 'path' => 'invoices']));
     $server->respond('POST', '/__fake/limits', [], json_encode(['key' => FakeEfaktura::KEY_TEST, 'per_minute' => 50, 'organization' => FakeEfaktura::ORG, 'monthly' => 1000]));
-    $server->respond('POST', '/__fake/switches', [], json_encode(['list_filter_order_number' => true, 'idempotency_ttl_hours' => 48]));
+    $server->respond('POST', '/__fake/switches', [], json_encode(['list_filter_order_number' => true, 'idempotency_ttl_hours' => 48, 'organization_fields' => 'basic']));
     $down = ($this->server)()->respond('GET', '/v1/agent/invoices', efakturaFakeHeaders(), '');
     $up = ($this->server)()->respond('GET', '/v1/agent/invoices', efakturaFakeHeaders(), '');
     $created = $json(($this->server)()->respond('POST', '/v1/agent/invoices', efakturaFakeHeaders(), (string) json_encode(efakturaInvoiceBody())))['data'];
@@ -78,6 +78,7 @@ it('keeps state in its file, drives faults, clock, limits, switches and the jour
         ->and($up->headers['X-RateLimit-Limit'])->toBe('50')
         ->and($state['switches']['list_filter_order_number'])->toBeTrue()
         ->and($state['switches']['idempotency_ttl_hours'])->toBe(48)
+        ->and($state['switches']['organization_fields'])->toBe('basic')
         ->and($state['organizations'][FakeEfaktura::ORG]['monthly_limit'])->toBe(1000)
         ->and(array_column($records, 'peppol_status'))->toBe(['SENT'])
         ->and(array_column($journal, 'path'))->toBe(['/v1/agent/invoices', '/v1/agent/invoices', '/v1/agent/invoices']);
@@ -165,4 +166,24 @@ it('serves the client over real HTTP from php -S, including a write whose answer
         proc_terminate($process);
         proc_close($process);
     }
+});
+
+it('serves the OAuth endpoints over HTTP: registration, and an authorize that redirects back at once', function () {
+    $server = ($this->server)();
+    $client = json_decode($server->respond('POST', '/api/auth/oauth2/register', ['Content-Type' => 'application/json'], json_encode([
+        'client_name' => 'Demo', 'redirect_uris' => ['https://shop.127.0.0.1.nip.io/cb'], 'resources' => ['https://api.efaktura.sk/v1/agent'],
+    ]))->body, true);
+    $authorize = $server->respond('GET', '/api/auth/oauth2/authorize?' . http_build_query([
+        'response_type' => 'code', 'client_id' => $client['client_id'], 'redirect_uri' => 'https://shop.127.0.0.1.nip.io/cb', 'state' => 'st-1',
+        'code_challenge' => str_repeat('A', 43), 'code_challenge_method' => 'S256', 'resource' => 'https://api.efaktura.sk/v1/agent',
+    ]), [], '');
+    parse_str((string) parse_url($authorize->headers['Location'], PHP_URL_QUERY), $back);
+    $unknown = $server->respond('GET', '/api/auth/oauth2/authorize?client_id=nobody&redirect_uri=https%3A%2F%2Fevil.example.test', [], '');
+
+    expect($authorize->status)->toBe(302)
+        ->and($authorize->headers['Location'])->toStartWith('https://shop.127.0.0.1.nip.io/cb?')
+        ->and($back)->toHaveKeys(['code', 'state'])
+        ->and($back['state'])->toBe('st-1')
+        ->and($unknown->status)->toBe(400)
+        ->and($unknown->headers)->not->toHaveKey('Location');
 });

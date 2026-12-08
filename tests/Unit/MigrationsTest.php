@@ -38,8 +38,11 @@ function efakturaReview(array $override = []): array
     ];
 }
 
-it('ships one migration and creates the four §22 tables with their columns', function () {
-    expect(array_map('basename', efakturaMigrations()))->toBe(['2026_12_08_200001_create_efaktura_tables.php']);
+it('ships the §22 migration and the connection flags one, and the first creates the four §22 tables', function () {
+    expect(array_map('basename', efakturaMigrations()))->toBe([
+        '2026_12_08_200001_create_efaktura_tables.php',
+        '2026_12_08_200002_create_efaktura_connection_flags.php',
+    ]);
 
     ($this->migration)()->up();
 
@@ -128,4 +131,20 @@ it('keeps one create intent per operation key and one open deadline row per orde
         ->and(fn () => DB::table('efaktura_deadlines')->insert($deadline))->toThrow(QueryException::class)
         ->and(DB::table('efaktura_create_intents')->value('status'))->toBe('pending')
         ->and(DB::table('efaktura_deadlines')->value('status'))->toBe('open');
+});
+
+it('creates the connection flags table with one row per connection and flag, harmless twice and reversible', function () {
+    $flags = require efakturaPath('database/migrations/2026_12_08_200002_create_efaktura_connection_flags.php');
+    $flags->up();
+    $flags->up();
+    $row = ['connection_id' => EFAKTURA_CONNECTION, 'flag' => 'insufficient_credit', 'set_at' => '2026-12-08 10:00:00'];
+    DB::table('efaktura_connection_flags')->insert($row);
+
+    expect(Schema::getColumnListing('efaktura_connection_flags'))->toEqualCanonicalizing(['id', 'connection_id', 'flag', 'set_at'])
+        ->and(fn () => DB::table('efaktura_connection_flags')->insert($row))->toThrow(QueryException::class);
+
+    $flags->down();
+
+    expect(Schema::hasTable('efaktura_connection_flags'))->toBeFalse()
+        ->and(Schema::hasTable('afina_connections'))->toBeTrue();
 });

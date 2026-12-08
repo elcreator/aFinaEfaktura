@@ -43,3 +43,8 @@ foreach (['Elcreator\\aFina\\' => $afina . '/src/', 'Elcreator\\aFinaEfaktura\\'
         }
     });
 }
+
+// The kernel's OAuth client (elcreator/hybridauth) comes with aFina on a site; the run borrows aFina's lookup of it.
+if (is_file($afina . '/tests/Support/hybridauth.php')) {
+    require_once $afina . '/tests/Support/hybridauth.php';
+}

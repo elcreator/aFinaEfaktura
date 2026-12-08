@@ -16,7 +16,8 @@ use Illuminate\Http\Client\Request;
  * - HTTP: FakeHttpServer serves the same engine behind `php -S`, keeping its state in a file.
  *
  * The engine authenticates the API key (`X-API-Key`, with `X-Organization-Id` for an organisation's data) or an
- * OAuth bearer token, checks the scope a route needs, counts the per-minute limit of the key (`X-RateLimit-*`
+ * OAuth bearer token issued by its own OAuth endpoints (FakeOAuth: registration, consent, token), checks the scope a
+ * route needs, counts the per-minute limit of the key (`X-RateLimit-*`
  * headers, 429 with `Retry-After`), the per-organisation limits (30 invoice creates and 10 PDFs a minute) and the
  * monthly calls of each organisation. Every request is journaled (method, path, query, body with secrets and email
  * addresses masked, status, fake-clock time, the hash of an `Idempotency-Key`); faults can be injected per method and
@@ -64,15 +65,25 @@ final class FakeEfaktura
      * - `list_filter_order_number` (A.42): whether `GET invoices?order_number=` filters; off ignores the parameter.
      * - `data_envelope` (A.38): whether invoice answers come inside `{"data": ...}`. The organisation list does
      *   (sandbox, 2026-12-08); `organizations/{id}` never does (owner-supplied docs).
+     * - `organization_fields` (A.38): which organisation fields the answers carry: `none` (id and name), `basic`
+     *   (plus IČO and DIČ) or `full` (plus IČ DPH, country and plan).
+     * - `peppol_status_field` (A.64): whether `organizations/{id}` carries `peppol_status`.
+     * - `webhooks_list` (A.22): whether `GET /v1/agent/webhooks` is served (off answers 404).
      */
     public const SWITCHES = [
         'idempotency_ttl_hours' => 24,
         'list_filter_order_number' => false,
         'data_envelope' => true,
+        'organization_fields' => 'full',
+        'peppol_status_field' => true,
+        'webhooks_list' => true,
     ];
 
     /** Request keys the journal masks at any depth. */
-    private const SECRET_KEYS = ['api_key', 'x-api-key', 'authorization', 'token', 'access_token', 'refresh_token', 'client_secret', 'webhook_secret', 'secret', 'signature', 'x-webhook-signature', 'password', 'code_verifier', 'verificationtokenhex', 'migrationcode'];
+    private const SECRET_KEYS = ['api_key', 'x-api-key', 'authorization', 'token', 'access_token', 'refresh_token', 'id_token', 'client_secret', 'webhook_secret', 'secret', 'signature', 'x-webhook-signature', 'password', 'code_verifier', 'verificationtokenhex', 'migrationcode'];
+
+    /** Also masked on the OAuth endpoints, where they are one-time secrets rather than data. */
+    private const OAUTH_SECRET_KEYS = ['code', 'state', 'code_challenge'];
 
     private const EMAIL = '~[\w.+\-]+(?:@|%40)[\w\-]+(?:\.[\w\-]+)+~i';
 
@@ -185,12 +196,15 @@ final class FakeEfaktura
         $fullPath = '/' . ltrim(rawurldecode((string) ($parts['path'] ?? '/')), '/');
         parse_str((string) ($parts['query'] ?? ''), $query);
         $headers = self::normalizeHeaders($headers);
-        $params = self::parseBody($body);
+        $params = self::parseBody($body, $headers['content-type'] ?? '');
         $fault = null;
         $requestId = $this->nextRequestId();
 
-        if (!str_starts_with($fullPath, self::PREFIX . '/')) {
-            $response = FakeResponse::error(404, 'NOT_FOUND', 'FakeEfaktura serves only /v1/agent.');
+        if (FakeOAuth::handles($fullPath)) {
+            // The OAuth endpoints authenticate the client themselves and have no faults, limits or quota.
+            $response = $this->oauth()->handle($method, $fullPath, $query, $params, $headers);
+        } elseif (!str_starts_with($fullPath, self::PREFIX . '/')) {
+            $response = FakeResponse::error(404, 'NOT_FOUND', 'FakeEfaktura serves only /v1/agent and its OAuth endpoints.');
         } else {
             $fault = $this->takeFault($method, $fullPath);
             $request = new FakeRequest($method, substr($fullPath, strlen(self::PREFIX)), $query, $params, $headers);
@@ -206,14 +220,19 @@ final class FakeEfaktura
         $response = $this->stamp($response, $requestId);
         $idempotencyKey = $headers['idempotency-key'] ?? null;
 
+        $oauth = FakeOAuth::handles($fullPath) ? self::OAUTH_SECRET_KEYS : [];
         $this->state->journal[] = (new FakeCall(
             $method,
             $fullPath,
-            $this->journalSafe(array_map(static fn ($v) => is_array($v) ? (string) json_encode($v) : (string) $v, $query)),
-            is_array($params) ? $this->journalSafe($params) : self::MASK,
+            $this->journalSafe(array_map(static fn ($v) => is_array($v) ? (string) json_encode($v) : (string) $v, $query), $oauth),
+            is_array($params) ? $this->journalSafe($params, $oauth) : self::MASK,
             $response->status,
             $this->now()->format('Y-m-d\TH:i:s.vP'),
-            isset($headers['x-api-key']) ? 'api_key' : (str_starts_with(strtolower($headers['authorization'] ?? ''), 'bearer ') ? 'bearer' : null),
+            isset($headers['x-api-key']) ? 'api_key' : match (strtolower(strtok($headers['authorization'] ?? '', ' ') ?: '')) {
+                'bearer' => 'bearer',
+                'basic' => 'basic',
+                default => null,
+            },
             isset($headers['x-organization-id']) ? substr($headers['x-organization-id'], 0, 64) : null,
             $idempotencyKey !== null ? substr(hash('sha256', $idempotencyKey), 0, 8) : null,
             $fault?->kind,
@@ -289,9 +308,18 @@ final class FakeEfaktura
         $key = $request->headers['x-api-key'] ?? null;
         $bearer = preg_match('~^Bearer\s+(\S+)$~i', $request->headers['authorization'] ?? '', $m) === 1 ? $m[1] : null;
 
+        if ($key !== null && $bearer !== null) {
+            throw new FakeRejection(FakeResponse::error(400, 'BAD_REQUEST', 'Send either X-API-Key or a bearer token, not both.'));
+        }
+
         if ($key === null && $bearer !== null) {
             $row = $this->state->tokens[$bearer] ?? null;
             $challenge = 'Bearer error="invalid_token"';
+
+            if ($row !== null && ($row['resource'] ?? FakeOAuth::RESOURCE) !== FakeOAuth::RESOURCE) {
+                // Issued for efaktura.sk's MCP only (a client registered without the Agent API resource, A.56).
+                throw new FakeRejection(FakeResponse::error(401, 'UNAUTHORIZED', 'invalid_token')->withHeaders(['WWW-Authenticate' => $challenge . ', error_description="invalid_audience"']));
+            }
 
             if ($row !== null && ($row['revoked'] ?? false)) {
                 throw new FakeRejection(FakeResponse::error(401, 'UNAUTHORIZED', 'connection_revoked')
@@ -500,7 +528,7 @@ final class FakeEfaktura
 
     // ---- Switches and limits --------------------------------------------------------------------------------
 
-    public function switch(string $name, int|bool|null $value = true): self
+    public function switch(string $name, int|bool|string|null $value = true): self
     {
         if (!array_key_exists($name, self::SWITCHES)) {
             throw new \InvalidArgumentException("Unknown switch {$name}.");
@@ -511,7 +539,7 @@ final class FakeEfaktura
         return $this;
     }
 
-    public function switchValue(string $name): int|bool|null
+    public function switchValue(string $name): int|bool|string|null
     {
         return array_key_exists($name, $this->state->switches) ? $this->state->switches[$name] : (self::SWITCHES[$name] ?? null);
     }
@@ -560,6 +588,56 @@ final class FakeEfaktura
         return $this;
     }
 
+    /** The fake's OAuth endpoints: approve() and deny() play the user on efaktura.sk's consent screen. */
+    public function oauth(): FakeOAuth
+    {
+        return new FakeOAuth($this);
+    }
+
+    /** The user revokes the OAuth connection in efaktura.sk: every token of its grants answers `connection_revoked`. */
+    public function revokeConnection(?string $organization = null): self
+    {
+        $this->oauth()->revokeConnection($organization);
+
+        return $this;
+    }
+
+    /** Adds an organisation (invented data only) that keys or a Connect can then be given. */
+    public function addOrganization(string $id, string $environment, array $record, array|string|null $peppolStatus = null, string $numberPrefix = 'FA'): self
+    {
+        $this->state->organizations[$id] = [
+            'organization' => ['id' => $id] + $record,
+            'environment' => $environment,
+            'peppol_status' => $peppolStatus,
+            'number_prefix' => $numberPrefix,
+            'numbers' => [],
+            'invoices' => [],
+            'monthly_limit' => null,
+            'calls_month' => null,
+            'calls' => 0,
+        ];
+
+        return $this;
+    }
+
+    /** Registers a webhook endpoint of the organisation (EF06 installs them through the API). */
+    public function addWebhook(string $org, string $url, array $events = ['invoice.*']): self
+    {
+        $this->organization($org);
+        $this->state->organizations[$org]['webhooks'][] = ['id' => sprintf('wh-%04d', $this->nextSequence()), 'url' => $url, 'events' => array_values($events), 'active' => true];
+
+        return $this;
+    }
+
+    /** Sets the organisation's Peppol state (the record `organizations/{id}` answers). */
+    public function peppolStatus(string $org, array|string|null $status): self
+    {
+        $this->organization($org);
+        $this->state->organizations[$org]['peppol_status'] = $status;
+
+        return $this;
+    }
+
     /** The user revokes the connection in efaktura.sk (Settings → Integrations): its tokens answer `connection_revoked`. */
     public function revokeToken(string $token): self
     {
@@ -599,14 +677,15 @@ final class FakeEfaktura
      * addresses masked.
      *
      * @param array<array-key, mixed> $values
+     * @param list<string> $extra more keys to mask
      */
-    private function journalSafe(array $values): array
+    private function journalSafe(array $values, array $extra = []): array
     {
         foreach ($values as $key => $value) {
-            if (is_string($key) && in_array(strtolower($key), self::SECRET_KEYS, true)) {
+            if (is_string($key) && (in_array(strtolower($key), self::SECRET_KEYS, true) || in_array(strtolower($key), $extra, true))) {
                 $values[$key] = $value === '' || $value === null ? '' : self::MASK;
             } elseif (is_array($value)) {
-                $values[$key] = $this->journalSafe($value);
+                $values[$key] = $this->journalSafe($value, $extra);
             } elseif (is_string($value) && $value !== '') {
                 $values[$key] = (string) preg_replace(self::EMAIL, self::MASK, str_replace($this->knownSecrets(), self::MASK, $value));
             }
@@ -615,10 +694,15 @@ final class FakeEfaktura
         return $values;
     }
 
-    /** @return list<string> */
-    private function knownSecrets(): array
+    /** @return list<string> every credential the fake knows (keys, tokens, client secrets), to prove none leaks */
+    public function knownSecrets(): array
     {
-        return array_values(array_filter([...array_map('strval', array_keys($this->state->keys)), ...array_map('strval', array_keys($this->state->tokens))], static fn (string $s) => $s !== ''));
+        return array_values(array_filter([
+            ...array_map('strval', array_keys($this->state->keys)),
+            ...array_map('strval', array_keys($this->state->tokens)),
+            ...array_map('strval', array_keys($this->state->refreshTokens)),
+            ...array_map(static fn (array $c) => (string) $c['secret'], $this->state->clients),
+        ], static fn (string $s) => $s !== ''));
     }
 
     // ---- Clock ----------------------------------------------------------------------------------------------
@@ -779,11 +863,17 @@ final class FakeEfaktura
         return $normalized;
     }
 
-    /** JSON; anything else stays the raw string. */
-    private static function parseBody(string $body): array|string
+    /** JSON, or a form for the OAuth token endpoint; anything else stays the raw string. */
+    private static function parseBody(string $body, string $contentType = ''): array|string
     {
         if ($body === '') {
             return [];
+        }
+
+        if (str_contains(strtolower($contentType), 'application/x-www-form-urlencoded')) {
+            parse_str($body, $form);
+
+            return $form;
         }
 
         $data = json_decode($body, true);

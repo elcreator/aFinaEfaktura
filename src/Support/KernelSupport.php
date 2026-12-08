@@ -7,14 +7,15 @@ namespace Elcreator\aFinaEfaktura\Support;
 use Illuminate\Contracts\Container\Container;
 
 /**
- * Whether the installed aFina has the kernel APIs aFinaEfaktura calls: legal documents (K44) and validating
- * connection sources (K43). An older aFina is found here and said so in the log, instead of failing on the first
- * missing call; the package then registers nothing and the site keeps working.
+ * Whether the installed aFina has the kernel APIs aFinaEfaktura calls: validating connection sources (K43), legal
+ * documents (K44) and OAuth connect (K47). An older aFina is found here and said so in the log, instead of failing
+ * on the first missing call; the package then registers nothing (not even its connection kind, which implements a
+ * K47 interface) and the site keeps working.
  */
 final class KernelSupport
 {
     /** The oldest aFina the package works with. */
-    public const MINIMUM = 'aFina 0.1.4 (K43 validating connection sources, K44 legal documents)';
+    public const MINIMUM = 'aFina 0.1.7 (K43 validating connection sources, K44 legal documents, K47 OAuth connect)';
 
     /** Class or interface, and a method it must have (null: the type alone). Strings, so nothing loads early. */
     public const REQUIRED = [
@@ -24,6 +25,9 @@ final class KernelSupport
         ['Elcreator\\aFina\\Documents\\DocumentRegistry', 'attach'],
         ['Elcreator\\aFina\\Documents\\DocumentFiles', 'put'],
         ['Elcreator\\aFina\\Delivery\\DeliveryOutcome', 'park'],
+        ['Elcreator\\aFina\\Connections\\OAuth\\OAuthConnectionSource', 'oauthProfile'],
+        ['Elcreator\\aFina\\Connections\\OAuth\\OAuthTokens', 'forCheck'],
+        ['Elcreator\\aFina\\Connections\\OAuth\\OAuthTokens', 'reportRevoked'],
     ];
 
     /** @param list<array{0: string, 1: ?string}> $required */

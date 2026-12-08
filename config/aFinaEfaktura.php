@@ -29,6 +29,17 @@ return [
         'max_pages' => 100,
     ],
 
+    // "Connect with eFaktúra" (auth_mode oauth). aFina runs the flow; its own `oauth.*` settings hold the callback
+    // URL and the refresh margin.
+    'oauth' => [
+        // Only for the fake server, like http.base_url (null follows http.base_url).
+        'base_url' => null,
+        // Shown on efaktura.sk's consent screen; null: "aFinaEfaktura · <site name>".
+        'client_name' => null,
+        // Asked at Connect; openid and offline_access are always added. Changing them needs a new Connect.
+        'scopes' => ['invoice:read', 'invoice:create', 'invoice:update', 'invoice:send', 'invoice:download'],
+    ],
+
     // First matching rule picks the connection of an order (currency, language, domain, payer country).
     'routing' => ['rules' => []],
 

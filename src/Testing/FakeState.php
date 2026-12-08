@@ -25,6 +25,22 @@ final class FakeState
     public array $tokens = [];
 
     /**
+     * OAuth clients registered through DCR: secret, redirect URIs, resources, name.
+     *
+     * @var array<string, array<string, mixed>>
+     */
+    public array $clients = [];
+
+    /** Authorization codes waiting for their exchange: client, redirect URI, PKCE challenge, resource, scopes, organisations, expiry. */
+    public array $codes = [];
+
+    /** Refresh tokens: grant, client, used (rotated away). */
+    public array $refreshTokens = [];
+
+    /** Grants (one per consent): client, organisations, scopes, resource, environment, revoked. */
+    public array $grants = [];
+
+    /**
      * Per organisation id: `organization` (the record the API shows), `peppol_status`, `environment`,
      * `number_prefix`, `numbers` (last number per year), `invoices` by id, `monthly_limit`, `calls_month`, `calls`.
      *

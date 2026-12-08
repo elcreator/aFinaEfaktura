@@ -119,7 +119,7 @@ final class FakeHttpServer
                     return FakeResponse::json(200, ['ok' => true]);
                 case $method === 'POST' && $action === 'switches':
                     foreach ($input as $name => $value) {
-                        $fake->switch((string) $name, is_bool($value) || $value === null ? $value : (int) $value);
+                        $fake->switch((string) $name, is_bool($value) || $value === null || (is_string($value) && !is_numeric($value)) ? $value : (int) $value);
                     }
 
                     return FakeResponse::json(200, ['ok' => true]);

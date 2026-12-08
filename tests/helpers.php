@@ -298,3 +298,137 @@ function efakturaInvoiceBody(array $override = []): array
 {
     return array_replace(\Elcreator\aFinaEfaktura\Testing\FakeApi::sampleInvoice(), $override);
 }
+
+// ---- Connections and OAuth (EF02) ----------------------------------------------------------------------------
+
+/** The callback URL the kernel registers and sends the browser back to (nothing listens on it). */
+const EFAKTURA_TEST_CALLBACK = 'https://shop.example.test/afina-oauth/callback';
+
+/** The manager user who presses Connect. */
+const EFAKTURA_TEST_MANAGER = 7;
+
+/** The DIČ of the seeded organisations. */
+const EFAKTURA_DIC = '2099000100';
+const EFAKTURA_DIC_LIVE = '2099000400';
+
+/** A second live company of the same efaktura.sk user (invented). */
+const EFAKTURA_ORG_OTHER = '7d0f3c1e-0000-4000-8000-000000000009';
+
+/** Freezes the fake's clock and the kernel's (Carbon) at the same instant. */
+function efakturaFreeze(FakeEfaktura $fake, string $at): void
+{
+    $fake->freeze($at);
+    Carbon::setTestNow(Carbon::instance($fake->now()));
+}
+
+/** Moves both clocks on. */
+function efakturaTravel(FakeEfaktura $fake, int $seconds): void
+{
+    $fake->advance($seconds);
+    Carbon::setTestNow(Carbon::instance($fake->now()));
+}
+
+/**
+ * The package's connection services on the current container (efakturaBoot() first), with `$fake` as efaktura.sk
+ * and its clock as the package's, plus the kernel's OAuth connect over the same HTTP factory: repository, sources
+ * with the efaktura.sk kind, ConnectionManager, OAuthConnect, clients, quota, flags, snapshots, finder and logger.
+ *
+ * @return array{repo: ConnectionRepository, sources: \Elcreator\aFina\Connections\ConnectionSources, manager: \Elcreator\aFina\Connections\ConnectionManager, connect: \Elcreator\aFina\Connections\OAuth\OAuthConnect, clients: \Elcreator\aFinaEfaktura\Http\EfakturaClients, quota: \Elcreator\aFinaEfaktura\Quota\QuotaBudget, flags: \Elcreator\aFinaEfaktura\Quota\ConnectionFlags, snapshots: \Elcreator\aFinaEfaktura\Account\OrganizationSnapshots, connections: \Elcreator\aFinaEfaktura\Connections\EfakturaConnections, reviews: \Elcreator\aFinaEfaktura\Review\ReviewQueue, logger: \Psr\Log\AbstractLogger, http: Factory, settings: \Elcreator\aFinaEfaktura\Support\Settings}
+ */
+function efakturaServices(FakeEfaktura $fake, array $package = [], ?Factory $http = null, string $siteName = 'Demo Shop'): array
+{
+    $app = Container::getInstance();
+    $http ??= efakturaHttp($fake);
+    $settings = new \Elcreator\aFinaEfaktura\Support\Settings(efakturaPackage($package));
+    $repo = $app->make(ConnectionRepository::class);
+    $flags = new \Elcreator\aFinaEfaktura\Quota\ConnectionFlags(new Clock(fn () => $fake->now()));
+    $quota = new \Elcreator\aFinaEfaktura\Quota\QuotaBudget($settings, $flags);
+    $snapshots = new \Elcreator\aFinaEfaktura\Account\OrganizationSnapshots($repo, $flags);
+    $reviews = new \Elcreator\aFinaEfaktura\Review\ReviewQueue();
+    $logger = efakturaLogger();
+    $clients = new \Elcreator\aFinaEfaktura\Http\EfakturaClients($repo, $http, $settings, $quota, $snapshots, $logger, efakturaSleeper($fake), $reviews);
+    $sources = new \Elcreator\aFina\Connections\ConnectionSources();
+    $sources->add(new \Elcreator\aFinaEfaktura\Connections\EfakturaConnectionSource(static fn () => $clients, static fn () => $siteName));
+    $manager = new \Elcreator\aFina\Connections\ConnectionManager($repo, $sources);
+    $connections = new \Elcreator\aFinaEfaktura\Connections\EfakturaConnections($repo);
+    $oauthClient = new \Elcreator\aFina\Connections\OAuth\Hybrid\HybridOAuthClient($http);
+    $states = new \Elcreator\aFina\Connections\OAuth\OAuthStates($app->make(Crypt::class));
+    $connect = new \Elcreator\aFina\Connections\OAuth\OAuthConnect($repo, $manager, $states, $oauthClient, $logger);
+
+    $app->instance(\Elcreator\aFina\Connections\ConnectionSources::class, $sources);
+    $app->instance(\Elcreator\aFina\Connections\ConnectionManager::class, $manager);
+    $app->instance(\Elcreator\aFina\Connections\OAuth\OAuthClient::class, $oauthClient);
+    $app->instance(\Elcreator\aFina\Connections\OAuth\OAuthStates::class, $states);
+    $app->instance(\Elcreator\aFina\Connections\OAuth\OAuthConnect::class, $connect);
+    $app->instance(\Elcreator\aFinaEfaktura\Http\EfakturaClients::class, $clients);
+    $app->instance(\Elcreator\aFinaEfaktura\Connections\EfakturaConnections::class, $connections);
+
+    return compact('repo', 'sources', 'manager', 'connect', 'clients', 'quota', 'flags', 'snapshots', 'connections', 'reviews', 'logger', 'http', 'settings');
+}
+
+/**
+ * An API key connection created through the kernel's ConnectionManager (checked once on create when it has a key):
+ * the sandbox key and demo organisation by default.
+ */
+function efakturaKeyConnection(array $services, array $config = [], ?array $credentials = null, string $environment = 'test', ?string $account = null): \Elcreator\aFina\Connections\Connection
+{
+    $live = $environment === 'live';
+    $config += [
+        'label' => 'Demo shop',
+        'auth_mode' => 'api_key',
+        'organization_id' => $live ? FakeEfaktura::ORG_LIVE : FakeEfaktura::ORG,
+        'seller_dic' => $live ? EFAKTURA_DIC_LIVE : EFAKTURA_DIC,
+        'vat_payer' => 'yes',
+    ];
+    $credentials ??= ['api_key' => $live ? FakeEfaktura::KEY_LIVE : FakeEfaktura::KEY_TEST];
+
+    return $services['manager']->create('efaktura', '', $environment, $account ?? (string) ($config['organization_id'] ?? ''), $config, $credentials)->connection;
+}
+
+/** An OAuth connection as saved before Connect (live, no organisation, pending_auth). */
+function efakturaOAuthConnection(array $services, array $config = [], string $account = 'live-shop'): \Elcreator\aFina\Connections\Connection
+{
+    $config += ['label' => 'Live shop', 'auth_mode' => 'oauth', 'seller_dic' => EFAKTURA_DIC_LIVE, 'vat_payer' => 'yes'];
+
+    return $services['manager']->create('efaktura', '', 'live', $account, $config)->connection;
+}
+
+/**
+ * Connect as the kernel runs it: start (DCR on the first one, PKCE), the user approves on efaktura.sk choosing
+ * `$organizations`, the callback stores the grant and runs the check. Answers the kernel's outcome.
+ *
+ * @param list<string>|null $organizations
+ */
+function efakturaConnect(array $services, FakeEfaktura $fake, \Elcreator\aFina\Connections\Connection $connection, ?array $organizations = null): \Elcreator\aFina\Connections\OAuth\OAuthOutcome
+{
+    $started = $services['connect']->start($connection->id(), EFAKTURA_TEST_MANAGER, EFAKTURA_TEST_CALLBACK);
+
+    if ($started->outcome !== \Elcreator\aFina\Connections\OAuth\OAuthConnect::REDIRECT) {
+        return $started;
+    }
+
+    return $services['connect']->complete($fake->oauth()->approve((string) $started->url, $organizations), EFAKTURA_TEST_MANAGER, EFAKTURA_TEST_CALLBACK);
+}
+
+/** The connection as stored now. */
+function efakturaFresh(array $services, \Elcreator\aFina\Connections\Connection|string $connection): \Elcreator\aFina\Connections\Connection
+{
+    return $services['repo']->get($connection instanceof \Elcreator\aFina\Connections\Connection ? $connection->id() : $connection);
+}
+
+/** Runs a console command with its services and answers [exit code, output]. */
+function efakturaRun(\Illuminate\Console\Command $command, array $input, object ...$services): array
+{
+    $output = new \Symfony\Component\Console\Output\BufferedOutput();
+    $args = new \Symfony\Component\Console\Input\ArrayInput($input, $command->getDefinition());
+    $command->setInput($args);
+    $command->setOutput(new \Illuminate\Console\OutputStyle($args, $output));
+
+    return [$command->handle(...$services), trim($output->fetch())];
+}
+
+/** The fake's journal of Agent API calls only (no OAuth endpoints). */
+function efakturaAgentCalls(FakeEfaktura $fake): array
+{
+    return array_values(array_filter($fake->calls(), static fn ($call) => str_starts_with($call->path, FakeEfaktura::PREFIX . '/')));
+}

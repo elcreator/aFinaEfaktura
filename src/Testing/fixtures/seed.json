@@ -62,7 +62,8 @@
         "ico": "99000400",
         "dic": "2099000400",
         "ic_dph": "SK2099000400",
-        "country": "SK"
+        "country": "SK",
+        "plan": "pro"
       },
       "peppol_status": {"status": "enrolled", "participant_id": "0245:2099000400"},
       "number_prefix": "FL"

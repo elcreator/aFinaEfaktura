@@ -127,7 +127,7 @@ final class ClientConfig
     }
 
     /** The only way off api.efaktura.sk is the fake server; a live connection needs an explicit opt-in. */
-    private static function baseUrl(array $http, string $environment): string
+    public static function baseUrl(array $http, string $environment): string
     {
         $url = is_string($http['base_url'] ?? null) && trim($http['base_url']) !== '' ? rtrim(trim($http['base_url']), '/') : self::DEFAULT_BASE_URL;
 
