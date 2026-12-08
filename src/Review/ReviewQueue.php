@@ -179,6 +179,14 @@ final class ReviewQueue
         return $row === null ? null : self::hydrate($row);
     }
 
+    /** The newest item of a connection, code and subject, open or closed. */
+    public function latest(string $connectionId, string $code, string $subjectKey): ?ReviewItem
+    {
+        $row = $this->table()->where(['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey])->orderByDesc('id')->first();
+
+        return $row === null ? null : self::hydrate($row);
+    }
+
     /** The open item of a connection, code and subject, if any. */
     public function findOpen(string $connectionId, string $code, string $subjectKey): ?ReviewItem
     {

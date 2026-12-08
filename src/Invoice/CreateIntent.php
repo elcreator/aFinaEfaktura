@@ -18,6 +18,8 @@ final readonly class CreateIntent
         public ?\DateTimeImmutable $attemptAt,
         public ?string $invoiceId,
         public ?string $orderNumber = null,
+        /** @var list<string> */
+        public array $changedFields = [],
     ) {
     }
 
@@ -28,7 +30,8 @@ final readonly class CreateIntent
         return new self((int) $row->id, (string) $row->operation_key, substr((string) $row->issue_date, 0, 10), $row->order_revision === null ? null : (string) $row->order_revision,
             (string) $row->payload_hash, (string) $row->status, max(1, (int) ($row->attempt ?? 1)),
             $at === null ? null : new \DateTimeImmutable((string) $at, new \DateTimeZone('UTC')), $row->invoice_id === null ? null : (string) $row->invoice_id,
-            ($row->order_number ?? null) === null ? null : (string) $row->order_number);
+            ($row->order_number ?? null) === null ? null : (string) $row->order_number,
+            array_values(array_filter(explode(',', (string) ($row->changed_fields ?? '')), static fn (string $f) => $f !== '')));
     }
 
     /** The `Idempotency-Key` of the attempt: the operation key for the first, `/a<n>` after it (efaktura.sk takes 255). */

@@ -87,9 +87,11 @@ final class CreateIntents
         $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'updated_at' => Carbon::now()]);
     }
 
-    public function created(CreateIntent $intent, string $invoiceId): void
+    /** @param list<string> $changedFields what changed in the order since the attempt, when recovery adopted its invoice */
+    public function created(CreateIntent $intent, string $invoiceId, array $changedFields = []): void
     {
-        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['status' => self::CREATED, 'invoice_id' => $invoiceId, 'updated_at' => Carbon::now()]);
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['status' => self::CREATED, 'invoice_id' => $invoiceId, 'updated_at' => Carbon::now()]
+            + ($changedFields === [] ? [] : ['changed_fields' => implode(',', $changedFields)]));
     }
 
     public function reload(CreateIntent $intent): CreateIntent

@@ -194,6 +194,31 @@ it('holds the send and the payment of an invoice adopted for a changed order unt
         ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
 })->with(['resolve', 'dismiss']);
 
+it('keeps the hold of an adopted invoice when its review cannot be stored after the adoption counted as done', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->order)(['lines' => [efakturaLine(['unit' => 20000])], 'total' => 24600]);
+
+    // The review store fails right after the recovery has recorded the adoption.
+    \Illuminate\Support\Facades\Schema::rename('efaktura_reviews', 'efaktura_reviews_off');
+    $crashed = ($this->deliver)(['amount' => 24600]);
+    \Illuminate\Support\Facades\Schema::rename('efaktura_reviews_off', 'efaktura_reviews');
+    $intent = DB::table('efaktura_create_intents')->first();
+    $operation = DB::table('afina_operations')->where('idempotency_key', $intent->operation_key)->value('state');
+    $held = ($this->deliver)(['amount' => 24600]);
+    $invoice = ($this->invoices)()[0];
+
+    expect($crashed->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and([$intent->status, $intent->changed_fields])->toBe(['created', 'payload'])
+        ->and($operation)->toBe('succeeded')
+        ->and([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and(DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->value('status'))->toBe('open')
+        ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent')
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
+});
+
 it('finds the invoice of a lost create by the stored order number after the trust window, though the order number changed', function () {
     ($this->setUp)(['operations' => ['idempotency_trust_hours' => 1]]);
     ($this->order)();
@@ -527,6 +552,26 @@ it('issues nothing for a deposit and waits for the full payment', function () {
         ->and($outcome->code)->toBe('AWAITING_FULL_PAYMENT')
         ->and(($this->invoices)())->toBe([]);
 });
+
+it('counts only its own allocation of a payment split across orders, so half a payment does not cover the order', function (?int $finance) {
+    ($this->order)();
+    ($this->order)(['localId' => '1002', 'reference' => 'DEMO-1002', 'lines' => [efakturaLine(['unit' => 5000])], 'total' => 6150]);
+    // A Finance payment belongs to one order (aFina 0.1.7): the order's record of this payment holds only its share.
+    $payment = '0192a4f0-7c1e-7d3a-9b1e-00000000c001';
+    $this->s['financeHolder']['finance'] = $finance !== null ? [efakturaFinancePayment($finance, $payment)] : [];
+
+    $outcome = ($this->deliver)(['entityId' => $payment, 'amount' => 12300, 'allocations' => [[EFAKTURA_TEST_SOURCE, '1001', 6150], [EFAKTURA_TEST_SOURCE, '1002', 6150]]]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($outcome->code)->toBe('AWAITING_FULL_PAYMENT')
+        ->and(array_map(fn ($w) => $w->toArray(), $outcome->wakeOn))->toContain(['source' => EFAKTURA_TEST_SOURCE, 'entity_type' => 'order', 'entity_id' => '1001'])
+        ->and(array_column(($this->invoices)(), 'order_number'))->toBe(['DEMO-1002']);
+})->with([
+    'without Finance' => null,
+    'with the share in Finance' => 6150,
+    // Not stored so by aFina 0.1.7; the record of the capture still counts only up to its allocation.
+    'with the whole payment in Finance' => 12300,
+]);
 
 it('posts what is left after a refund: the net of the Finance payment', function () {
     ($this->order)();

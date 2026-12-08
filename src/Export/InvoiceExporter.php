@@ -356,7 +356,11 @@ final class InvoiceExporter
         }
 
         $records = array_values(array_filter($all, static fn (PaymentRecord $p) => $p->provider !== 'efaktura' && $p->currency === $order->currency));
-        $sum = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $records));
+        // A Finance record names one order (aFina 0.1.7). The record of this capture still counts at most this
+        // order's allocation, so a payment split across orders can never cover one of them with its whole amount.
+        $sum = array_sum(array_map(static fn (PaymentRecord $p) => $p->id === $capture->financePaymentId && $capture->money->currency === $order->currency
+            ? min(max(0, $p->capturedMinor - $p->refundedMinor), $capture->money->amount_minor)
+            : max(0, $p->capturedMinor - $p->refundedMinor), $records));
         $listed = $capture->financePaymentId !== null && in_array($capture->financePaymentId, array_map(static fn (PaymentRecord $p) => $p->id, $records), true);
 
         if (!$listed && $capture->money->currency === $order->currency) {

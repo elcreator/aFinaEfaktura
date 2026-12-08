@@ -67,14 +67,23 @@ return new class () extends Migration {
                 $table->string('order_number', 100)->nullable();
             });
         }
+
+        // What had changed in an order whose invoice recovery adopted: the durable mark of its hold before the send.
+        if (!Schema::hasColumn('efaktura_create_intents', 'changed_fields')) {
+            Schema::table('efaktura_create_intents', function (Blueprint $table) {
+                $table->string('changed_fields', 191)->nullable();
+            });
+        }
     }
 
     public function down(): void
     {
-        if (Schema::hasColumn('efaktura_create_intents', 'order_number')) {
-            Schema::table('efaktura_create_intents', function (Blueprint $table) {
-                $table->dropColumn('order_number');
-            });
+        foreach (['changed_fields', 'order_number'] as $column) {
+            if (Schema::hasColumn('efaktura_create_intents', $column)) {
+                Schema::table('efaktura_create_intents', function (Blueprint $table) use ($column) {
+                    $table->dropColumn($column);
+                });
+            }
         }
 
         if (Schema::hasColumn('efaktura_create_intents', 'attempt')) {
