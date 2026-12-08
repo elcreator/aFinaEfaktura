@@ -1086,6 +1086,23 @@ it('parks a delivery on any review raised while exporting, also one raised as in
         ->and(($this->invoices)())->toBe([]);
 });
 
+it('keeps both markers when the job gives up on the original while a delivery marks the send', function (string $first) {
+    ($this->order)();
+    $order = efakturaOrder();
+    $invoice = new \Elcreator\aFinaEfaktura\Invoice\IssuedInvoice('inv-race', '0001', 'FA', 'issued', 'invoice', 'EUR', 12300, 10000, 2300, '2026-12-08', '2026-12-08', null, null, 'DEMO-1001', null);
+    $refs = $this->s['orderRefs'];
+    $refs->attach($this->s['connection'], $order, $invoice, ['document_id' => 'doc-race']);
+    $job = fn () => $refs->update($this->s['connection'], $order->source, $order->localId, ['original' => \Elcreator\aFinaEfaktura\Export\OrderReferences::GIVEN_UP]);
+    $delivery = fn () => $refs->attach($this->s['connection'], $order, $invoice, ['sent' => true]);
+
+    // The other writer runs between this writer's read and its write.
+    $refs->interleave($first === 'job' ? $delivery : $job);
+    $first === 'job' ? $job() : $delivery();
+    $meta = $refs->metadata($this->s['connection'], $order);
+
+    expect([$meta['original'] ?? null, $meta['sent'] ?? null, $meta['document_id'] ?? null])->toBe(['given_up', true, 'doc-race']);
+})->with(['job', 'delivery']);
+
 it('recovers a lost on_status create of an order since cancelled before the status filters', function () {
     ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
     $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
