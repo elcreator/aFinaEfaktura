@@ -214,7 +214,7 @@ final class DocumentRecorder
      * document, never sent through Peppol, K44 `delivery: sent` by the operator (`source: operator`, the actor, dated
      * when this runs), the decision on the order's reference (who, when, the channel, how and when the buyer
      * consented; never the correspondence), the hourly status alert closed, and the job `efaktura.original` in its
-     * alternative mode (the UBL efaktura.sk serves, PDF as the rendering). Safe to run again.
+     * alternative mode (the UBL efaktura.sk serves, PDF as the rendering). Run again, it changes nothing.
      *
      * @param array{actor: string, at: string, channel?: string, basis?: string, consent_on?: string} $decision
      */
@@ -228,6 +228,13 @@ final class DocumentRecorder
 
         DB::connection()->transaction(function () use ($connection, $source, $localId, $invoice, $documentId, $decision, $at, $decidedAt, $subjectKey): void {
             self::lock($connection->id(), $invoice->id);
+
+            // Recorded before (a retry after the review's resolution failed): the decision, its job and any later
+            // delivery state stay as they are.
+            if (($this->references->metadataFor($connection, $source, $localId)['delivery_path'] ?? null) === HoldDeadlines::ALTERNATIVE) {
+                return;
+            }
+
             $document = $this->queries->find($documentId);
 
             if ($document !== null && $document->status(DocumentStatus::DELIVERY) !== DocumentStatus::SENT) {

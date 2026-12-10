@@ -264,6 +264,34 @@ it('records the alternative path on an issued invoice whose send was refused: de
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
 });
 
+it('repeats an alternative decision whose review was not resolved without touching what it recorded or a later delivery', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'RECEIVER_NOT_REGISTERED', 'Príjemca nie je registrovaný v sieti Peppol.'), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    $id = (int) ($this->review)('PEPPOL_NO_RECIPIENT')->id;
+    $meta = fn () => $this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder());
+    $jobs = fn () => DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->where('deduplication_key', 'like', '%:alternative')->count();
+
+    // The decision commits, the review's resolution fails after it.
+    DB::statement("CREATE TRIGGER ef07_no_resolve BEFORE UPDATE ON efaktura_reviews BEGIN SELECT RAISE(ABORT, 'crash'); END");
+    try {
+        $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $this->consent);
+    } catch (\Throwable) {
+    }
+    DB::statement('DROP TRIGGER ef07_no_resolve');
+    $decided = $meta()['alternative'];
+    efakturaTravel($this->fake, 60);
+    $this->manual->record($this->s['connection'], ($this->documentOf)()->id, 'delivery', 'delivered', 'manager:7', 'Buyer confirmed receipt.');
+    efakturaTravel($this->fake, 60);
+
+    $done = $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $this->consent);
+
+    expect($done['review'])->toBe('resolved')
+        ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED)
+        ->and($meta()['alternative'])->toBe($decided)
+        ->and($jobs())->toBe(1);
+});
+
 it('fetches the alternative original once after an accepted send turned out unregistered, and the Peppol-mode job never overwrites it', function () {
     $this->fake->switch('receiver_not_registered_on', 'status');
     ($this->order)();
