@@ -280,3 +280,41 @@ it('wakes a parked deposit when the final payment records the invoice, and posts
         ->and(array_column($invoice['payments'], 'amount_minor'))->toEqualCanonicalizing([5000, 7300])
         ->and($invoice['status'])->toBe('paid');
 });
+
+it('ends a refund that waited for its invoice up to refunds.no_invoice_review_days as REFUND_NO_INVOICE, before the kernel\'s park deadline', function () {
+    ($this->setUp)(['refunds' => ['no_invoice_review_days' => 10]]);
+    $this->s['orders']->put(efakturaOrder(['customer' => efakturaPerson()]));
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new \Elcreator\aFina\Delivery\DeliveryWorker($this->s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+        new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+    $refund = \Elcreator\aFina\Events\Payments\PaymentEvents::refunded('afina', '0192a4f0-7c1e-7d3a-9b1e-00000000beef', '2026-12-08T09:45:00.000Z',
+        new \Elcreator\aFina\Events\Money(12300, 'EUR'), 'final', 'card', 're_1', 'test', null,
+        [new \Elcreator\aFina\Events\Payments\PaymentAllocation(EFAKTURA_TEST_SOURCE, '1001', 12300)], [], [], 'card', 'refund-fact-1');
+    $row = fn () => DB::table('afina_deliveries')->where('event_id', $refund->event_id)->where('consumer_id', 'like', '%/refunds.v1')->first();
+
+    $this->s['publisher']->publish($refund);
+    $worker();
+    $parked = $row();
+    efakturaTravel($this->fake, 9 * 86400);
+    $worker();
+    $still = $row();
+    efakturaTravel($this->fake, 86400 + 60);
+    $worker();
+    $review = DB::table('efaktura_reviews')->where('code', 'REFUND_NO_INVOICE')->first();
+
+    expect([$parked->status, $parked->park_code])->toBe(['parked', 'AWAITING_INVOICE'])
+        ->and([$still->status, $still->park_code])->toBe(['parked', 'AWAITING_INVOICE'])
+        ->and($row()->status)->toBe('succeeded')
+        ->and(json_decode((string) $row()->remote_receipt, true))->toMatchArray(['review' => 'REFUND_NO_INVOICE'])
+        ->and(json_decode((string) $review->details, true))->toMatchArray(['order_id' => '1001', 'reason' => 'not_peppol', 'amount_minor' => 12300]);
+});
+
+it('keeps the refund review limit a day short of the kernel\'s park limit of the refunds consumer', function () {
+    $parks = fn (\Elcreator\aFina\Delivery\Parking $parking) => new \Elcreator\aFinaEfaktura\Refunds\RefundParks(null, $parking);
+
+    expect($parks(new \Elcreator\aFina\Delivery\Parking(90))->limitHours('c1', 30))->toBe(720)
+        ->and($parks(new \Elcreator\aFina\Delivery\Parking(10))->limitHours('c1', 30))->toBe(216)
+        ->and($parks(new \Elcreator\aFina\Delivery\Parking(90, 21600, ['afinaefaktura/c1/refunds.v1' => 5]))->limitHours('c1', 30))->toBe(96)
+        ->and($parks(new \Elcreator\aFina\Delivery\Parking(1))->limitHours('c1', 30))->toBe(12);
+});

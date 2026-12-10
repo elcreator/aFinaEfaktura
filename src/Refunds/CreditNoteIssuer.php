@@ -45,8 +45,8 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *
  * - The invoice is found by the order's reference, never by reading the order (a refunded order is usually
  *   cancelled). No reference: the refund waits on the order (a create may have landed, or the capture is not
- *   processed yet) unless the order is known never to be invoiced here (unknown to the shop, deleted, cancelled,
- *   another environment or connection, outside Peppol under `peppol_only`): `skipped: no_invoice`.
+ *   processed yet) unless the order can never be invoiced here (unknown to the shop, another environment, pinned to
+ *   another connection): `skipped: no_invoice`. A wait past `refunds.no_invoice_review_days` is REFUND_NO_INVOICE.
  * - A pending create of the refund is recovered first. For a new credit note the invoice is read fresh: a cancelled
  *   one is skipped, another currency is a review. The refunds of one invoice never add up past its total
  *   (REFUND_EXCEEDS_INVOICE): the amount is reserved before the send.
@@ -68,6 +68,9 @@ final class CreditNoteIssuer
     public const SIGN_NEGATIVE = 'negative';
     private const BUYER_KEYS = ['name', 'ico', 'dic', 'ic_dph', 'address', 'email', 'phone', 'made_up_details'];
     private const HEADER_KEYS = ['currency', 'exchange_rate', 'language', 'payment_method', 'exemption_reason', 'order_number'];
+    /** The reasons that rule out an invoice here for good; any other reason (cancelled, outside Peppol, routed elsewhere) may change. */
+    public const NEVER_INVOICED = ['order_not_found', 'other_environment', 'other_connection'];
+    public const REVIEW_DAYS = 30;
 
     public function __construct(
         private readonly OperationRunner $runner,
@@ -82,6 +85,7 @@ final class CreditNoteIssuer
         private readonly Clock $clock,
         private readonly SendWindow $window,
         private readonly InvoiceExporter $exporter,
+        private readonly RefundParks $parks = new RefundParks(),
     ) {
     }
 
@@ -102,18 +106,14 @@ final class CreditNoteIssuer
         $invoice = IssuedInvoice::fromArray((array) ($meta['invoice'] ?? []));
 
         if ($invoice->id === '') {
-            if ($this->issuer->unsettledFor($connection, $part->commerceSource, $part->orderLocalId) !== null) {
-                throw new WaitingFor(WaitingFor::AWAITING_INVOICE, "The invoice of order {$part->orderLocalId} may be in efaktura.sk already; its refund is credited once it is known.", [$orderSubject]);
+            $unsettled = $this->issuer->unsettledFor($connection, $part->commerceSource, $part->orderLocalId) !== null;
+            $never = $unsettled ? null : $this->neverInvoiced($connection, $part);
+
+            if (in_array($never, self::NEVER_INVOICED, true)) {
+                return ['skipped' => 'no_invoice', 'order_local_id' => $part->orderLocalId, 'reason' => $never];
             }
 
-            $never = $this->neverInvoiced($connection, $part);
-
-            if ($never === null) {
-                // A refund delivered before its capture: it waits for the invoice, woken when the invoice is recorded.
-                throw new WaitingFor(WaitingFor::AWAITING_INVOICE, "Order {$part->orderLocalId} has no invoice yet; its refund is credited once the invoice is recorded.", [$orderSubject]);
-            }
-
-            return ['skipped' => 'no_invoice', 'order_local_id' => $part->orderLocalId, 'reason' => $never];
+            throw $this->awaitInvoice($connection, $part, $unsettled ? 'invoice_unsettled' : ($never ?? 'awaiting_invoice'), $subjectKey, $orderSubject);
         }
 
         $invoiceDocument = is_string($meta['document_id'] ?? null) && $meta['document_id'] !== '' ? $meta['document_id'] : null;
@@ -172,7 +172,30 @@ final class CreditNoteIssuer
         return $receipt;
     }
 
-    /** Why the order of a refund will never have an invoice here; null when it may still get one. */
+    /**
+     * A refund without an invoice waits on the order, woken when the invoice is recorded: only a reason in
+     * NEVER_INVOICED acks it, as a cancelled order or a Peppol decision may change, and an invoice worker that read the
+     * order before it changed may still create one. Parked longer than `refunds.no_invoice_review_days` (before the
+     * kernel's park deadline), it ends as REFUND_NO_INVOICE for a person.
+     *
+     * @param array{source: string, entity_type: string, entity_id: string} $orderSubject
+     */
+    private function awaitInvoice(Connection $connection, RefundPart $part, string $reason, string $subjectKey, array $orderSubject): EfakturaException
+    {
+        $since = $this->parks->since($connection->id(), $part->eventId);
+        $hours = $this->parks->limitHours($connection->id(), max(1, (int) $this->settings->get($connection, 'refunds.no_invoice_review_days', self::REVIEW_DAYS)));
+
+        if ($since !== null && $since->modify("+{$hours} hours") <= $this->clock->now()) {
+            return new ReviewRequired(ReviewRequired::REFUND_NO_INVOICE, "The refund of order {$part->orderLocalId} waited {$hours} hours for an invoice ({$reason}); no credit note was issued.",
+                $subjectKey, ['order_id' => $part->orderLocalId, 'reason' => $reason, 'amount_minor' => $part->money->amount_minor]);
+        }
+
+        return new WaitingFor(WaitingFor::AWAITING_INVOICE, $reason === 'invoice_unsettled'
+            ? "The invoice of order {$part->orderLocalId} may be in efaktura.sk already; its refund is credited once it is known."
+            : "Order {$part->orderLocalId} has no invoice yet ({$reason}); its refund is credited once the invoice is recorded.", [$orderSubject]);
+    }
+
+    /** Why the order of a refund has no invoice here: a reason in NEVER_INVOICED, one that may change, or null. */
     private function neverInvoiced(Connection $connection, RefundPart $part): ?string
     {
         try {
