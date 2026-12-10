@@ -133,7 +133,9 @@ return [
     // invoice items (aFina sends none yet, KR-50); until then one line `line_name` (by the invoice's language) at the
     // invoice's only VAT rate, and a review for an invoice of several rates. `amount_sign`: the sign of the credit
     // note's prices, `positive` or `negative` (not published by efaktura.sk; docs/efaktura-api-notes.md).
-    'refunds' => ['mode' => 'lines', 'line_name' => ['en' => 'Refund'], 'amount_sign' => 'positive'],
+    // `no_invoice_review_days` (package policy): a refund waiting that long for its order's invoice opens
+    // REFUND_NO_INVOICE, never later than a day before the kernel's park limit (`delivery.park.max_days`).
+    'refunds' => ['mode' => 'lines', 'line_name' => ['en' => 'Refund'], 'amount_sign' => 'positive', 'no_invoice_review_days' => 30],
 
     // Sent invoices are read by the send's age (every `minutes` for 2 hours, then hourly, then daily up to 14 days).
     // From `events_from` (local date; LB-SK-EINV-START, docs/legal-basis.md) the Peppol event list backs up the report webhooks every `events_minutes`

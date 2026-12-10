@@ -10,6 +10,7 @@ use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Console\Schedules;
+use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Documents\DocumentQueries;
@@ -76,6 +77,7 @@ use Elcreator\aFinaEfaktura\Peppol\FirstTries;
 use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
+use Elcreator\aFinaEfaktura\Refunds\RefundParks;
 use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
 use Elcreator\aFinaEfaktura\Refunds\OrderCancellations;
 use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
@@ -352,6 +354,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(Clock::class),
             $app->make(SendWindow::class),
             $app->make(InvoiceExporter::class),
+            new RefundParks($app->make(DeliveryQueries::class), $app->make(Parking::class)),
         ));
         $this->app->singleton(OriginalFetchJob::class, static fn ($app) => new OriginalFetchJob(
             $app->make(ConnectionRepository::class),

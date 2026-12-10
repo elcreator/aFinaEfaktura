@@ -470,10 +470,16 @@ A refund becomes a credit note (`type=credit_note`, `original_invoice_id`) on th
 money of:
 
 - The invoice is found by the order's reference, never by reading the order (a refunded order is usually
-  cancelled). Without an invoice the refund waits on the order (a refund delivered before its capture is credited
-  once the invoice is recorded), unless the order will never be invoiced here: unknown to the shop, deleted,
-  cancelled, of another environment or connection, or outside Peppol under `invoice.scope = peppol_only`, which is
-  `{skipped: no_invoice, reason}`. An invoice cancelled in efaktura.sk is skipped.
+  cancelled). Without an invoice the refund waits on the order (`AWAITING_INVOICE`; a refund delivered before its
+  capture is credited once the invoice is recorded). Only an order that can never be invoiced here is
+  `{skipped: no_invoice, reason}`: of another environment (`other_environment`) or pinned to another connection
+  (`other_connection`). A cancelled, deleted or vanished order (`order_not_found`), a buyer outside Peppol under
+  `invoice.scope = peppol_only` or routing to another connection by the current rules (`routed_elsewhere`) may
+  still change, and an invoice worker that read the order before it changed may still create its invoice, so these
+  wait too (the reason is named in the park). A refund parked longer than `refunds.no_invoice_review_days` (30; never
+  later than a day before the kernel's `delivery.park.max_days` for the refunds consumer) ends with the review
+  `REFUND_NO_INVOICE` (details: the order, the reason, the amount) instead of `PARKED_EXPIRED`. An invoice cancelled
+  in efaktura.sk is skipped.
 - One credit note per refund: a refund is keyed by its fact id, so a redelivery issues nothing more, and two refunds
   of the same amount on the same day issue two. Partial refunds add up; the one that would credit more than the
   invoice opens `REFUND_EXCEEDS_INVOICE` and issues nothing. A refund in another currency opens
@@ -518,10 +524,18 @@ Each review is raised once per invoice; a later update of the order does not rai
   refund of the same amount still in doubt could own) open `IN_DOUBT_AMBIGUOUS`.
 - A credit note's send refused for a buyer outside Peppol goes through the invoice's refusal path; an order gone
   from the shop after the credit note was issued keeps it unsent.
-- A refund of an order that is never invoiced although none of the reasons above says so (a trigger that never
-  fires, a Peppol decision or routing that stays unknown, an operator who never issues under `manual`) waits on the
-  order until the kernel's park deadline and then ends `PARKED_EXPIRED`, visible in the deliveries; it is never
-  acked silently.
+- A refund of an order that is never invoiced (cancelled, outside Peppol, a trigger that never fires, an operator who
+  never issues under `manual`) waits the full `refunds.no_invoice_review_days` before its review; a shop with many
+  refunds of uninvoiced orders sees one `REFUND_NO_INVOICE` per order and connection (each connection of a shop
+  with several consumes every refund: `not_peppol` on the routed one, `routed_elsewhere` on the others until the
+  order is pinned). An invoice created after that review gets no credit note by itself, also not from a refund of
+  several orders still waiting on another order (a credit note issued by hand is never doubled): credit it in
+  efaktura.sk and resolve the review.
+- The reason of a waiting refund (`not_peppol`, `routed_elsewhere`, `order_cancelled`) is read from the current
+  order, buyer, routing rules and settings, not from those at the capture; only the route pin, stored before an
+  invoice is created, is a durable decision. The reason only labels the wait and the review; it never acks a refund.
+- The review's age counts from when the kernel parked the delivery in its current wait (a retry in between starts
+  it again, as it does the kernel's deadline); a refund run outside the kernel's deliveries never reaches it.
 - How `already_paid`, the sign of the amounts and the number of credit notes per invoice behave in efaktura.sk is
   not published (docs/efaktura-api-notes.md).
 

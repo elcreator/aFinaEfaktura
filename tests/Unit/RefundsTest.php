@@ -107,6 +107,42 @@ it('writes the credit note price in the minor units of its currency', function (
         ->and([$credit['currency'], $credit['items'][0]['unit_price'], $credit['total']])->toBe(['JPY', '1626', 2000.0]);
 });
 
+it('runs a refund in a currency of three decimals (KWD) from capture and payment to the credit note and its K44 record', function () {
+    ($this->setUp)(['currency' => ['rate_source' => 'fixed', 'fixed' => ['KWD' => '2.9800']]]);
+    ($this->order)(['currency' => 'KWD', 'lines' => [efakturaLine(['currency' => 'KWD'])]]);
+    ($this->deliver)(['currency' => 'KWD']);
+    efakturaRunOriginalJob($this->s);
+    ($this->deliver)(['currency' => 'KWD']);
+    $invoice = ($this->invoice)();
+
+    $outcome = ($this->refund)(['amount' => 2000, 'currency' => 'KWD']);
+    $credit = ($this->credits)()[0] ?? null;
+    $document = $this->s['queries']->find($outcome->receipt['document_id']);
+
+    expect($invoice['currency'])->toBe('KWD')
+        ->and($invoice['status'])->toBe('paid')
+        ->and(array_column($this->fake->invoice($invoice['id'])['payments'], 'amount'))->toBe([12.3])
+        ->and($outcome->receipt)->toHaveKey('credit_note_id')
+        ->and($outcome->receipt)->not->toHaveKey('total_mismatch')
+        // 1.626 net + 23 % VAT (0.374) is exactly the refunded 2.000 dinars.
+        ->and([$credit['currency'], $credit['items'][0]['unit_price'], $credit['total']])->toBe(['KWD', '1.626', 2.0])
+        ->and([$document->totals->total->amount_minor, $document->totals->total->currency])->toBe([2000, 'KWD']);
+});
+
+it('posts the fake\'s payments in the minor units of the invoice currency, outside EUR too', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all'], 'currency' => ['rate_source' => 'fixed', 'fixed' => ['JPY' => '0.0061', 'KWD' => '2.9800']]]);
+    $paid = [];
+
+    foreach (['JPY' => '1001', 'KWD' => '1002'] as $currency => $id) {
+        ($this->order)(['localId' => $id, 'customer' => efakturaPerson(), 'currency' => $currency, 'lines' => [efakturaLine(['currency' => $currency])]]);
+        ($this->deliver)(['currency' => $currency, 'orderId' => $id, 'factId' => 'fact-' . $currency]);
+        $invoice = array_values(array_filter($this->fake->invoices(), static fn (array $i) => $i['currency'] === $currency))[0];
+        $paid[$currency] = [$invoice['status'], array_column($this->fake->invoice($invoice['id'])['payments'], 'amount'), $invoice['total']];
+    }
+
+    expect($paid)->toBe(['JPY' => ['paid', [12300.0], 12300.0], 'KWD' => ['paid', [12.3], 12.3]]);
+});
+
 it('issues one credit note per refund ref: a redelivery adds none, two refunds of the same amount and day add two', function () {
     ($this->paid)();
 
@@ -149,7 +185,7 @@ it('raises REFUND_MIXED_RATES for an invoice of several rates and issues nothing
         ->and(DB::table(CreditNotes::TABLE)->count())->toBe(0);
 });
 
-it('skips a refund of an order without an invoice, and of an invoice cancelled in efaktura.sk', function () {
+it('parks a refund of an order unknown to the shop, and skips one of an invoice cancelled in efaktura.sk', function () {
     $none = ($this->refund)();
     ($this->setUp)(['invoice' => ['scope' => 'all']]);
     ($this->order)(['customer' => efakturaPerson()]);
@@ -159,7 +195,9 @@ it('skips a refund of an order without an invoice, and of an invoice cancelled i
 
     $cancelled = ($this->refund)();
 
-    expect($none->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'order_not_found'])
+    // A hard-deleted order may still be invoiced by a worker that read it before; only the review ends the wait.
+    expect([$none->kind, $none->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_INVOICE'])
+        ->and($none->error)->toContain('(order_not_found)')
         ->and($cancelled->receipt)->toMatchArray(['skipped' => 'invoice_cancelled'])
         ->and(($this->credits)())->toBe([]);
 });
@@ -181,7 +219,41 @@ it('parks a refund delivered before its capture on the order and credits it once
         ->and(($this->credits)())->toHaveCount(1);
 });
 
-it('skips a refund before any invoice only when the order is known never to be invoiced here', function () {
+it('ends a refund part whose REFUND_NO_INVOICE review was raised even when its park age was cleared by a retry', function () {
+    ($this->order)();
+    $part = \Elcreator\aFinaEfaktura\Refunds\RefundPart::fromEvent(efakturaRefunded())[0];
+    $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', CreditNoteIssuer::reviewSubject($part), ['order_id' => '1001']);
+
+    $outcome = ($this->refund)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toMatchArray(['skipped' => 'reviewed', 'order_local_id' => '1001'])
+        ->and(($this->reviews)('REFUND_NO_INVOICE'))->toBe(1);
+});
+
+it('issues no credit note for a reviewed refund part once its invoice appears, nor parks it on the invoice\'s send', function () {
+    $raise = function (): void {
+        $part = \Elcreator\aFinaEfaktura\Refunds\RefundPart::fromEvent(efakturaRefunded())[0];
+        $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', CreditNoteIssuer::reviewSubject($part), ['order_id' => '1001']);
+    };
+    ($this->order)();
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    $raise();
+    $unsent = ($this->refund)();
+    ($this->setUp)();
+    ($this->paid)();
+    $raise();
+    $invoiced = ($this->refund)();
+
+    expect([$unsent->kind, $invoiced->kind])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and($unsent->receipt)->toMatchArray(['skipped' => 'reviewed', 'order_local_id' => '1001'])
+        ->and($invoiced->receipt)->toMatchArray(['skipped' => 'reviewed', 'invoice_id' => ($this->invoice)()['id']])
+        ->and(($this->credits)())->toBe([])
+        ->and(DB::table(CreditNotes::TABLE)->count())->toBe(0);
+});
+
+it('parks a refund before any invoice while the order may still be invoiced: outside Peppol, cancelled or deleted', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
     ($this->order)(['customer' => efakturaPerson()]);
     $person = ($this->refund)();
@@ -190,13 +262,67 @@ it('skips a refund before any invoice only when the order is known never to be i
     ($this->order)(['deleted' => true]);
     $deleted = ($this->refund)();
 
-    expect($person->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'not_peppol'])
-        ->and($cancelled->receipt)->toMatchArray(['skipped' => 'no_invoice', 'reason' => 'order_cancelled'])
-        ->and($deleted->receipt)->toMatchArray(['skipped' => 'no_invoice', 'reason' => 'order_deleted'])
+    expect(array_map(static fn ($o) => [$o->kind, $o->code], [$person, $cancelled, $deleted]))->toBe(array_fill(0, 3, [DeliveryOutcome::PARKED, 'AWAITING_INVOICE']))
+        ->and($person->error)->toContain('(not_peppol)')
+        ->and($cancelled->error)->toContain('(order_cancelled)')
+        ->and($deleted->error)->toContain('(order_deleted)')
         ->and(($this->credits)())->toBe([]);
 });
 
-it('treats an unknown Peppol decision before any invoice as the exporter does: held while block_on_unknown, else no invoice', function () {
+it('credits a refund that arrived while the buyer was outside Peppol once the corrected order is invoiced', function () {
+    ($this->order)(['customer' => efakturaPerson()]);
+    $early = ($this->refund)();
+    ($this->paid)();
+    $later = ($this->refund)();
+
+    expect([$early->kind, $early->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_INVOICE'])
+        ->and($later->receipt)->toHaveKey('credit_note_id')
+        ->and(($this->credits)())->toHaveCount(1);
+});
+
+it('keeps a refund parked when the order is cancelled while an invoice worker still creates its invoice', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']], 'invoice' => ['delivery_date' => 'trigger_date']]);
+    $read = ($this->order)();
+    ($this->order)(['status' => 5]);
+
+    $raced = ($this->refund)();
+    // The worker that read the order before the cancel creates the invoice from that snapshot.
+    $this->s['exporter']->export($this->s['connection'], $read, $this->s['client'], \Elcreator\aFinaEfaktura\Export\InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    efakturaRunOriginalJob($this->s);
+    $this->s['exporter']->export($this->s['connection'], $read, $this->s['client'], \Elcreator\aFinaEfaktura\Export\InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $later = ($this->refund)();
+
+    expect([$raced->kind, $raced->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_INVOICE'])
+        ->and($later->receipt)->toHaveKey('credit_note_id')
+        ->and(($this->credits)())->toHaveCount(1);
+});
+
+it('parks a refund of an order routed to another connection by the current rules, and skips it once pinned there', function () {
+    $other = efakturaBareConnection('org_other_demo');
+    ($this->setUp)(['routing' => ['rules' => [['match' => [], 'connection' => 'org_other_demo']]]]);
+    $order = ($this->order)();
+    $routed = ($this->refund)();
+    $this->s['router']->pin($order, new \Elcreator\aFinaEfaktura\Routing\RouteDecision($other->id(), 'rule:0'));
+    $pinned = ($this->refund)();
+
+    expect([$routed->kind, $routed->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_INVOICE'])
+        ->and($routed->error)->toContain('(routed_elsewhere)')
+        ->and($pinned->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'other_connection']);
+});
+
+it('skips a refund before any invoice only for an order pinned to another connection or of another environment', function () {
+    $order = ($this->order)();
+    $this->s['router']->pin($order, new \Elcreator\aFinaEfaktura\Routing\RouteDecision('0192a4f0-7c1e-7d3a-9b1e-0000000000ee', 'rule'));
+    $pinned = ($this->refund)();
+    ($this->order)(['environment' => 'prod', 'localId' => '1002']);
+    $other = ($this->refund)(['orderId' => '1002']);
+
+    expect($pinned->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'other_connection'])
+        ->and($other->receipt)->toMatchArray(['skipped' => 'no_invoice', 'reason' => 'other_environment'])
+        ->and(CreditNoteIssuer::NEVER_INVOICED)->toBe(['other_environment', 'other_connection']);
+});
+
+it('parks a refund before any invoice on an unknown Peppol decision, whether it would be held or issue nothing', function () {
     ($this->order)(['customer' => efakturaCustomer(['taxId' => null, 'vatId' => null])]);
     $held = ($this->refund)();
     ($this->setUp)(['peppol' => ['block_on_unknown' => false]]);
@@ -204,7 +330,8 @@ it('treats an unknown Peppol decision before any invoice as the exporter does: h
     $open = ($this->refund)();
 
     expect($held->kind)->toBe(DeliveryOutcome::PARKED)
-        ->and($open->receipt)->toMatchArray(['skipped' => 'no_invoice', 'reason' => 'not_peppol']);
+        ->and([$open->kind, $open->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_INVOICE'])
+        ->and($open->error)->toContain('(not_peppol)');
 });
 
 it('raises REFUND_CURRENCY_MISMATCH for a refund in another currency than the invoice', function () {

@@ -54,6 +54,8 @@ final class ReviewRequired extends EfakturaException
     public const REFUND_EXCEEDS_INVOICE = 'REFUND_EXCEEDS_INVOICE';
     public const REFUND_CURRENCY_MISMATCH = 'REFUND_CURRENCY_MISMATCH';
     public const REFUND_TOTAL_MISMATCH = 'REFUND_TOTAL_MISMATCH';
+    // EF08c: a refund that waited for its invoice up to `refunds.no_invoice_review_days`.
+    public const REFUND_NO_INVOICE = 'REFUND_NO_INVOICE';
     public const CANCEL_UNSENT_INVOICE = 'CANCEL_UNSENT_INVOICE';
     public const CANCEL_SENT_INVOICE = 'CANCEL_SENT_INVOICE';
 

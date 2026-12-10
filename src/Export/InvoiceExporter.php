@@ -334,15 +334,19 @@ final class InvoiceExporter
     }
 
     /**
-     * Why this connection will never invoice an order without an invoice or a pending create, as far as is known now
-     * without a request: another connection's (routing) or no invoice outside Peppol (`invoice.scope = peppol_only`);
-     * null when it may still be invoiced, also when routing or the Peppol decision cannot tell yet.
+     * Why this connection would not invoice an order without an invoice or a pending create, as far as is known now
+     * without a request: pinned to another connection (`other_connection`, for good), routed to another by the
+     * current rules (`routed_elsewhere`) or outside Peppol under `invoice.scope = peppol_only` (`not_peppol`); null
+     * when it may be invoiced, also when routing or the Peppol decision cannot tell yet. Only the pin is durable: the
+     * rules, the buyer and the settings may still change.
      */
     public function neverInvoiced(Connection $connection, OrderSnapshot $order): ?string
     {
         try {
-            if (!$this->router->route($order)->isFor($connection)) {
-                return 'other_connection';
+            $route = $this->router->route($order);
+
+            if (!$route->isFor($connection)) {
+                return $route->pinned ? 'other_connection' : 'routed_elsewhere';
             }
 
             $decision = $this->eligibility->forOrder($connection, $order, $this->clock->now(), self::DOCUMENT_TYPE);
