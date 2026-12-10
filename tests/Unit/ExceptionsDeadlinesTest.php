@@ -446,6 +446,94 @@ it('checks every open row in one run, page after page, also when the first page 
         ->and(DB::table(HoldDeadlines::TABLE)->where('order_local_id', (string) (5001 + DeadlineWatcher::BATCH))->value('status'))->toBe(HoldDeadlines::MISSED);
 });
 
+it('writes the watches of invoices in flight at the upgrade once, from their send and issue dates', function () {
+    ($this->setUp)(['deadlines' => ['report_days' => 5]]);
+    $this->fake->switch('peppol_settle_seconds', 999999);
+    ($this->order)();
+    ($this->deliver)();
+    $sentAt = (string) DB::table('efaktura_sent_documents')->value('sent_at');
+    // Before the upgrade: no watch rows, and no backfill done yet.
+    DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->delete();
+    efakturaTravel($this->fake, 3600);
+
+    $first = $this->watcher->run($this->s['connection']);
+    $rows = DB::table('efaktura_deadlines')->pluck('due_on', 'kind')->all();
+    $statusDue = DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::STATUS_BY)->value('due_at');
+    $again = $this->watcher->backfill($this->s['connection']);
+    DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->delete();
+    $second = $this->watcher->run($this->s['connection']);
+
+    expect($first['backfilled'])->toBe(2)
+        ->and(substr((string) $rows[HoldDeadlines::REPORT_BY], 0, 10))->toBe('2026-12-13')
+        ->and($statusDue)->toBe(\Carbon\Carbon::parse($sentAt, 'UTC')->addHours(4)->format('Y-m-d H:i:s'))
+        ->and($first['PEPPOL_STATUS_UNKNOWN'])->toBe(0)
+        ->and($again)->toBe(0)
+        ->and($second['backfilled'])->toBe(0)
+        ->and(DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->count())->toBe(0);
+});
+
+it('backfills the report deadline of an issued invoice that was never sent through Peppol', function () {
+    ($this->setUp)(['deadlines' => ['report_days' => 5]]);
+    ($this->order)();
+    ($this->deliver)();
+    DB::table('efaktura_sent_documents')->delete();
+    DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->delete();
+
+    $report = $this->watcher->run($this->s['connection']);
+
+    expect($report['backfilled'])->toBe(1)
+        ->and(DB::table('efaktura_deadlines')->pluck('kind')->all())->not->toContain(HoldDeadlines::STATUS_BY)
+        ->and(DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->value('document_id'))->toBe(($this->documentOf)()->id);
+});
+
+it('backfills no watch for a settled send, nor a report deadline for a reported invoice or without report_days', function () {
+    ($this->setUp)(['deadlines' => ['report_days' => 5]]);
+    ($this->order)();
+    ($this->deliver)();
+    DB::table('efaktura_sent_documents')->update(['settled_at' => '2026-12-08 10:01:00']);
+    $this->s['registry']->transition(($this->documentOf)()->id, new \Elcreator\aFina\Documents\StatusReport(DocumentStatus::REPORTING, DocumentStatus::REPORTED, '2026-12-08T10:02:00.000Z', null, 'efaktura'));
+    DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->delete();
+    $reported = $this->watcher->run($this->s['connection']);
+    ($this->setUp)();
+    ($this->order)();
+    ($this->deliver)();
+    DB::table('efaktura_sent_documents')->update(['settled_at' => '2026-12-08 10:01:00']);
+    DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->delete();
+    $unset = $this->watcher->run($this->s['connection']);
+
+    expect($reported['backfilled'])->toBe(0)
+        ->and($unset['backfilled'])->toBe(0)
+        ->and(DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->count())->toBe(0);
+});
+
+it('watches the issue deadline of an order held before the upgrade, from its row as EF05 wrote it', function () {
+    ($this->order)();
+    DB::table('efaktura_deadlines')->insert(['connection_id' => $this->s['connection']->id(), 'environment' => $this->s['connection']->environment(), 'order_local_id' => '1001',
+        'commerce_source' => efakturaOrder()->source, 'kind' => HoldDeadlines::ISSUE_BY, 'due_on' => '2026-12-09', 'status' => 'open', 'created_at' => '2026-12-01 10:00:00',
+        'updated_at' => '2026-12-01 10:00:00']);
+    efakturaFreeze($this->fake, '2026-12-10T08:00:00Z');
+
+    $report = $this->watcher->run($this->s['connection']);
+
+    expect($report['backfilled'])->toBe(0)
+        ->and($report['ISSUE_DEADLINE_MISSED'])->toBe(1)
+        ->and(DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::ISSUE_BY)->value('status'))->toBe(HoldDeadlines::MISSED);
+});
+
+it('counts no backfilled row as a raised review in the console summary', function () {
+    ($this->setUp)(['deadlines' => ['report_days' => 5]]);
+    $this->fake->switch('peppol_settle_seconds', 999999);
+    ($this->order)();
+    ($this->deliver)();
+    DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->delete();
+
+    [$code, $out] = efakturaRun(new \Elcreator\aFinaEfaktura\Console\DeadlinesCommand(), [], $this->s['connections'], $this->watcher, $this->s['settings']);
+
+    expect($code)->toBe(0)
+        ->and($out)->toBe('Checked the deadlines of 1 connections; 0 reviews raised.')
+        ->and(DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->count())->toBe(2);
+});
+
 it('closes the issue deadline of a held order once its invoice exists, raising nothing', function () {
     ($this->hold)();
     $this->fake->registerParticipant(...EF07_PARTICIPANTS);

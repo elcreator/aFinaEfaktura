@@ -5,14 +5,21 @@
 namespace Elcreator\aFinaEfaktura\Deadlines;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Checkpoints\Checkpoint;
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
+use Elcreator\aFinaEfaktura\Inbound\SentDocuments;
+use Elcreator\aFinaEfaktura\Invoice\CreateIntents;
+use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Clock;
 use Elcreator\aFinaEfaktura\Support\Settings;
@@ -33,6 +40,11 @@ use Illuminate\Support\Facades\DB;
  *   deliverable, cancelled or on the alternative path → met (those have their own reviews); past it →
  *   PEPPOL_STATUS_UNKNOWN.
  * - A row whose K44 document is gone → void.
+ *
+ * Once per connection, on its first run after the upgrade, it writes the watches of invoices already in flight
+ * (backfill()): the package's settings and the kernel's documents are read through their APIs, which a migration
+ * could not do per connection, and the pass is idempotent (one row per order and kind) and marked done only at its
+ * end, so an interrupted one runs again. Held orders need none: their `issue_by` row came with the hold (EF05).
  */
 final class DeadlineWatcher
 {
@@ -46,14 +58,15 @@ final class DeadlineWatcher
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly CheckpointRepository $checkpoints = new CheckpointRepository(),
     ) {
     }
 
     /** @return array<string, int> rows moved, by what they became */
     public function run(Connection $connection, int $limit = self::BATCH): array
     {
-        $report = ['met' => 0, 'void' => 0, 'rejected' => 0, ReviewRequired::ISSUE_DEADLINE_NEAR => 0, ReviewRequired::ISSUE_DEADLINE_MISSED => 0,
-            ReviewRequired::REPORT_STATUS_UNKNOWN => 0, ReviewRequired::PEPPOL_STATUS_UNKNOWN => 0];
+        $report = ['backfilled' => $this->backfill($connection), 'met' => 0, 'void' => 0, 'rejected' => 0, ReviewRequired::ISSUE_DEADLINE_NEAR => 0,
+            ReviewRequired::ISSUE_DEADLINE_MISSED => 0, ReviewRequired::REPORT_STATUS_UNKNOWN => 0, ReviewRequired::PEPPOL_STATUS_UNKNOWN => 0];
         $now = $this->clock->now();
         $today = $now->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
 
@@ -79,6 +92,80 @@ final class DeadlineWatcher
         } while (count($rows) >= max(1, $limit));
 
         return $report;
+    }
+
+    /**
+     * The watches of invoices in flight before this watch existed, once per connection, as the live path writes them
+     * (DocumentRecorder): `status_by` for an accepted send whose state efaktura.sk has not settled, counted from its
+     * send; `report_by`, when the seller set `deadlines.report_days`, for an issued document not reported yet, from
+     * its issue date. Rows already there stay as they are. How many rows it wrote.
+     */
+    public function backfill(Connection $connection): int
+    {
+        $scope = self::backfillScope($connection);
+
+        if (is_string($this->checkpoints->get($scope)?->cursor['done_at'] ?? null)) {
+            return 0;
+        }
+
+        $hours = max(0, (int) $this->settings->get($connection, 'peppol.status_alert_hours', 4));
+        $zone = $this->settings->timeZone($connection);
+        $written = 0;
+
+        foreach ($this->pages(SentDocuments::TABLE, $connection, static fn ($q) => $q->whereNull('settled_at')) as $row) {
+            if ((string) $row->commerce_source !== '' && (string) $row->order_local_id !== '') {
+                $due = Carbon::parse((string) $row->sent_at, 'UTC')->addHours($hours)->toDateTimeImmutable();
+                $written += (int) $this->holds->trackFor($connection, (string) $row->commerce_source, (string) $row->order_local_id, HoldDeadlines::STATUS_BY,
+                    $due->setTimezone($zone)->format('Y-m-d'), $due, (string) $row->document_id, (string) $row->invoice_id);
+            }
+        }
+
+        $reportDays = $this->settings->get($connection, 'deadlines.report_days');
+
+        if (is_numeric($reportDays) && (int) $reportDays >= 0) {
+            foreach ($this->pages(CreateIntents::TABLE, $connection, static fn ($q) => $q->where('status', CreateIntents::CREATED)) as $row) {
+                $meta = $this->references->metadataFor($connection, (string) $row->commerce_source, (string) $row->order_local_id);
+                $documentId = $meta['document_id'] ?? null;
+                $document = is_string($documentId) && $documentId !== '' ? $this->queries->find($documentId) : null;
+
+                if ($document === null || in_array($document->status(DocumentStatus::REPORTING), [DocumentStatus::REPORTED, DocumentStatus::REJECTED], true)) {
+                    continue;
+                }
+
+                $invoice = IssuedInvoice::fromArray((array) ($meta['invoice'] ?? []));
+                $issued = substr((string) ($invoice->issueDate ?? $row->issue_date), 0, 10);
+                $dueOn = (new \DateTimeImmutable($issued))->modify('+' . (int) $reportDays . ' days')->format('Y-m-d');
+                $written += (int) $this->holds->trackFor($connection, (string) $row->commerce_source, (string) $row->order_local_id, HoldDeadlines::REPORT_BY, $dueOn, null,
+                    $document->id, (string) ($invoice->id ?: $row->invoice_id));
+            }
+        }
+
+        $at = SentDocuments::utc($this->clock->now());
+        $this->checkpoints->locked($scope, static fn (Checkpoint $checkpoint): array => ['done_at' => $at, 'written' => $written] + $checkpoint->cursor);
+
+        return $written;
+    }
+
+    /** @return \Generator<object> the connection's rows of `$table`, page by page by id */
+    private function pages(string $table, Connection $connection, \Closure $filter): \Generator
+    {
+        $afterId = 0;
+
+        do {
+            $rows = $filter(DB::connection()->table($table)->where('connection_id', $connection->id())->where('environment', $connection->environment()))
+                ->where('id', '>', $afterId)->orderBy('id')->limit(self::BATCH)->get()->all();
+
+            foreach ($rows as $row) {
+                $afterId = (int) $row->id;
+
+                yield $row;
+            }
+        } while (count($rows) >= self::BATCH);
+    }
+
+    public static function backfillScope(Connection $connection): CheckpointScope
+    {
+        return new CheckpointScope(aFinaEfakturaServiceProvider::SOURCE . '/' . $connection->id() . '/deadlines', 'backfill', $connection->id(), '', $connection->environment());
     }
 
     private function issueBy(Connection $connection, object $row, string $today): ?string

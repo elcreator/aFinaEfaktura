@@ -45,7 +45,7 @@ class DeadlinesCommand extends Command
 
         foreach ($list as $connection) {
             $report = $watcher->run($connection);
-            $raised += array_sum(array_diff_key($report, ['met' => 0, 'void' => 0, 'rejected' => 0]));
+            $raised += array_sum(array_diff_key($report, ['backfilled' => 0, 'met' => 0, 'void' => 0, 'rejected' => 0]));
         }
 
         $this->line(Lang::get('console_deadlines_done', ['connections' => count($list), 'raised' => $raised]));

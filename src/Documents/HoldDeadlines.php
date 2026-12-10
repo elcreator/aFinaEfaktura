@@ -60,6 +60,19 @@ final class HoldDeadlines
         ]);
     }
 
+    /** As track(), by the order's source and id (the upgrade backfill has no order snapshot). */
+    public function trackFor(Connection $connection, string $source, string $localId, string $kind, string $dueOn, ?\DateTimeInterface $dueAt, string $documentId, string $invoiceId): bool
+    {
+        $before = $this->findFor($connection, $source, $localId, $kind) !== null;
+        $this->insert($connection, $source, $localId, $kind, $dueOn, [
+            'due_at' => $dueAt === null ? null : Carbon::instance($dueAt)->utc()->format('Y-m-d H:i:s'),
+            'document_id' => $documentId,
+            'invoice_id' => mb_strcut($invoiceId, 0, 64, 'UTF-8'),
+        ]);
+
+        return !$before;
+    }
+
     public function met(Connection $connection, OrderSnapshot $order): void
     {
         $this->close($connection, $order->source, $order->localId, self::ISSUE_BY, self::MET);

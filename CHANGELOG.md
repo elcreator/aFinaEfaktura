@@ -11,8 +11,9 @@ All notable changes to this package are recorded here. The format follows
   Peppol (a fresh lookup; issue and send once; another channel with the buyer's consent recorded, no Peppol send,
   `delivery: sent` by the operator and the UBL as the original, no payment posted), the decision kept with the hold
   row; the hold review names its due date and actions; `aFinaEfaktura.ReviewRaised` on every new review;
-  `efaktura:deadlines` hourly (`ISSUE_DEADLINE_NEAR`, `ISSUE_DEADLINE_MISSED`, `REPORT_STATUS_UNKNOWN` when
-  `deadlines.report_days` is set, `PEPPOL_STATUS_UNKNOWN` after `peppol.status_alert_hours`);
+  `efaktura:deadlines` hourly (a one-off backfill of the watches of invoices in flight at the upgrade, then
+  `ISSUE_DEADLINE_NEAR`, `ISSUE_DEADLINE_MISSED`, `REPORT_STATUS_UNKNOWN` when `deadlines.report_days` is set,
+  `PEPPOL_STATUS_UNKNOWN` after `peppol.status_alert_hours`);
   `efaktura:peppol:record` for a delivery state or the buyer's answer by hand; the setting
   `peppol.alternative_until`; the review `PAYMENT_WITHOUT_SENT`; the migration extending `efaktura_deadlines`; the
   fake's switch `unsent_ubl_download`; LB-SK-EINV-CONSENT (§ 85o ods. 2 quoted, consent of any form,
