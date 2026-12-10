@@ -396,6 +396,9 @@ final class DocumentRecorder
             $this->sent?->track($connection, $invoice->id, $documentId, $order->source, $order->localId, BuyerPayload::subjectKey($order), $now,
                 SentDocuments::nextPoll($now, $now, (int) $this->settings->get($connection, 'poll.minutes', 5)) ?? $now);
         });
+
+        // A refund parked on the unsettled send (CreditNoteIssuer::channel) decides its credit note's channel now.
+        self::wakeOriginal($connection->id(), $invoice->id);
     }
 
     /**

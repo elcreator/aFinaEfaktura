@@ -10,6 +10,7 @@ use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
 use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
 use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
@@ -318,6 +319,35 @@ it('adopts no credit note found by amount while another refund of the same amoun
         ->and(($this->reviews)('IN_DOUBT_AMBIGUOUS'))->toBe(1)
         ->and($adopted->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and($adopted->receipt['credit_note_id'] ?? null)->toBe(($this->credits)()[0]['id']);
+});
+
+it('parks a refund while the invoice\'s Peppol send is still retrying and credits through Peppol once it is sent', function () {
+    ($this->order)();
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
+    $retrying = ($this->deliver)();
+
+    $waiting = ($this->refund)();
+    $rowsWhileWaiting = DB::table(CreditNotes::TABLE)->count();
+    $sendKey = \Elcreator\aFina\Delivery\Subject::of(DocumentRecorder::originalSubject($this->s['connection']->id(), ($this->invoice)()['id']))->key();
+    $woken = [];
+    DB::listen(function ($q) use (&$woken): void {
+        if (str_contains($q->sql, 'afina_delivery_wakes')) {
+            $woken = [...$woken, ...$q->bindings];
+        }
+    });
+    ($this->deliver)();
+    $credited = ($this->refund)();
+    $credit = ($this->credits)()[0];
+
+    expect($retrying->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and([$waiting->kind, $waiting->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_SENT'])
+        ->and($rowsWhileWaiting)->toBe(0)
+        ->and(array_map(fn ($w) => $w->key(), $waiting->wakeOn))->toContain($sendKey)
+        // The send itself wakes what parked on it.
+        ->and($woken)->toContain($sendKey)
+        ->and($credited->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($credited->receipt)->toMatchArray(['credit_note_id' => $credit['id'], 'sent' => 'queued'])
+        ->and($this->fake->calls('POST', 'peppol/send/' . $credit['id']))->toHaveCount(1);
 });
 
 it('recovers a credit note whose answer was lost before it looks at an invoice cancelled since', function () {

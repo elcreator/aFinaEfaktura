@@ -14,6 +14,7 @@ use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
+use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Exceptions\Conflict;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
@@ -52,8 +53,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *   unchanged under the same `Idempotency-Key` while efaktura.sk keeps it; after that the credit notes of the invoice
  *   are read.
  * - Recorded in K44 as `credit_note` linked `corrects` to the invoice's document and `refund` to the payment; sent
- *   through Peppol when the invoice was (A.29), else only issued like the invoice. A new Peppol credit note waits
- *   for the send window (SendWindow), so it is issued and sent on one day.
+ *   through Peppol when the invoice was (A.29), else only issued like the invoice; a Peppol invoice whose send is not
+ *   settled yet parks the refund (AWAITING_SENT). A new Peppol credit note waits for the send window (SendWindow),
+ *   so it is issued and sent on one day.
  */
 final class CreditNoteIssuer
 {
@@ -111,9 +113,9 @@ final class CreditNoteIssuer
         $row = $this->notes->find($connection, $part->ref);
         // A pending create (it may have landed) is recovered first; the checks below are for a new credit note only.
         $fresh = $row === null || $row->status === CreditNotes::FAILED;
-        $peppol = ($meta['sent'] ?? false) === true;
+        $peppol = $fresh ? $this->channel($connection, $part, $invoice, $meta, $invoiceDocument, $orderSubject) : null;
 
-        if ($peppol && $fresh) {
+        if ($peppol === true) {
             $this->window->beforeCreate($connection); // only before a create that cannot have landed
         }
 
@@ -137,6 +139,8 @@ final class CreditNoteIssuer
         }
 
         $row = $this->notes->reload($row);
+        $peppol ??= $row->documentId !== null ? ($meta['sent'] ?? false) === true
+            : $this->channel($connection, $part, $invoice, $meta, $invoiceDocument, $orderSubject);
         $documentId = $row->documentId ?? $this->documents->recordCreditNote($connection, $part->commerceSource, $part->orderLocalId, $credit, $invoiceDocument, $peppol, $part->paymentId);
 
         if ($row->documentId === null) {
@@ -154,6 +158,30 @@ final class CreditNoteIssuer
         }
 
         return $receipt;
+    }
+
+    /**
+     * Whether the credit note goes through Peppol: as the invoice did (A.29), decided only once the invoice's own
+     * delivery is settled. A Peppol invoice not sent yet (held, retrying or in doubt) parks the refund until it is
+     * sent, refused for a buyer outside Peppol, or handed over on the alternative path.
+     *
+     * @param array<string, mixed> $meta
+     * @param array{source: string, entity_type: string, entity_id: string} $orderSubject
+     * @throws WaitingFor AWAITING_SENT
+     */
+    private function channel(Connection $connection, RefundPart $part, IssuedInvoice $invoice, array $meta, string $invoiceDocument, array $orderSubject): bool
+    {
+        if (($meta['sent'] ?? false) === true) {
+            return true;
+        }
+
+        if (($meta['peppol']['expected'] ?? false) !== true || ($meta['delivery_path'] ?? null) === HoldDeadlines::ALTERNATIVE
+            || $this->documents->sendRefused($connection, $invoiceDocument)) {
+            return false;
+        }
+
+        throw new WaitingFor(WaitingFor::AWAITING_SENT, "The Peppol send of invoice {$invoice->label()} is not settled yet; the refund of order {$part->orderLocalId} is credited once it is.",
+            [$orderSubject, DocumentRecorder::originalSubject($connection->id(), $invoice->id)]);
     }
 
     /**
