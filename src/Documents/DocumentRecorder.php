@@ -148,6 +148,7 @@ final class DocumentRecorder
         if ($existing !== null) {
             $this->references->attach($connection, $order, $invoice, ['document_id' => $existing->id]);
             self::wakeOrder($order);
+                        $this->trackReport($connection, $order, $invoice, $existing->id); // idempotent: a document recovered after the backfill
 
             if (!$peppol && !self::hasOriginal($existing)) {
                 $this->enqueue($connection, $order, $invoice, $existing->id, false);

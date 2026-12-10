@@ -718,6 +718,20 @@ it('writes no report_by by default', function () {
         ->and(collect(($this->documentOf)()->deadlines)->firstWhere('kind', 'report_by'))->toBeNull();
 });
 
+it('watches the report deadline of an existing document recorded again after the backfill, once', function () {
+    ($this->setUp)(['deadlines' => ['report_days' => 5]]);
+    ($this->order)();
+    ($this->deliver)();
+    $document = ($this->documentOf)();
+    $invoice = \Elcreator\aFinaEfaktura\Invoice\IssuedInvoice::fromArray((array) $this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder())['invoice']);
+    DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->delete();
+
+    $this->s['recorder']->record($this->s['connection'], efakturaOrder(), $invoice, true, null);
+    $this->s['recorder']->record($this->s['connection'], efakturaOrder(), $invoice, true, null);
+
+    expect(DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->pluck('document_id')->all())->toBe([$document->id]);
+});
+
 it('with deadlines.report_days alerts once the day ended without a reported state', function () {
     ($this->setUp)(['deadlines' => ['report_days' => 5]]);
     ($this->order)();
