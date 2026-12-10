@@ -93,6 +93,20 @@ it('only issues the credit note of an invoice that never went through Peppol, in
         ->and($document->format)->toBe(LegalDocument::PDF);
 });
 
+it('writes the credit note price in the minor units of its currency', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all'], 'currency' => ['rate_source' => 'fixed', 'fixed' => ['JPY' => '0.0061']]]);
+    ($this->order)(['customer' => efakturaPerson(), 'currency' => 'JPY', 'lines' => [efakturaLine(['currency' => 'JPY'])]]);
+    ($this->deliver)(['currency' => 'JPY']);
+
+    $outcome = ($this->refund)(['amount' => 2000, 'currency' => 'JPY']);
+    $credit = ($this->credits)()[0] ?? null;
+
+    expect($outcome->receipt)->toHaveKey('credit_note_id')
+        ->and($outcome->receipt)->not->toHaveKey('total_mismatch')
+        // 1626 net + 23 % VAT (374) is exactly the refunded 2000 yen, which has no minor unit.
+        ->and([$credit['currency'], $credit['items'][0]['unit_price'], $credit['total']])->toBe(['JPY', '1626', 2000.0]);
+});
+
 it('issues one credit note per refund ref: a redelivery adds none, two refunds of the same amount and day add two', function () {
     ($this->paid)();
 

@@ -5,6 +5,7 @@
 namespace Elcreator\aFinaEfaktura\Refunds;
 
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\OperationNotSentException;
@@ -309,7 +310,7 @@ final class CreditNoteIssuer
                 'description' => $this->lineName($connection, is_string($original['language'] ?? null) ? $original['language'] : null),
                 'quantity' => '1',
                 'unit' => $unit ?? 'ks',
-                ($gross ? 'unit_price_gross' : 'unit_price') => self::decimal($sign * $amount),
+                ($gross ? 'unit_price_gross' : 'unit_price') => (new Money($sign * $amount, $part->money->currency))->toDecimalString(),
             ] + $tax],
         ] + $buyer;
     }
@@ -506,10 +507,5 @@ final class CreditNoteIssuer
         }
 
         return $estimate;
-    }
-
-    private static function decimal(int $minor): string
-    {
-        return ($minor < 0 ? '-' : '') . intdiv(abs($minor), 100) . '.' . str_pad((string) (abs($minor) % 100), 2, '0', STR_PAD_LEFT);
     }
 }

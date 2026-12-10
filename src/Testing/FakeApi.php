@@ -477,7 +477,9 @@ final class FakeApi
     private function build(string $org, array $input, ?string $number): array
     {
         $grossMode = ($input['prices_include_vat'] ?? false) === true;
-        [$base, $vat] = $this->totals(is_array($input['items'] ?? null) ? $input['items'] : [], $grossMode);
+        $currency = (string) ($input['currency'] ?? 'EUR');
+        $exp = self::exponent($currency);
+        [$base, $vat] = $this->totals(is_array($input['items'] ?? null) ? $input['items'] : [], $grossMode, $exp);
 
         $id = $number === null ? null : sprintf('5e1c0d2a-0000-4000-b000-%012d', $this->fake->nextSequence());
         $issueDate = (string) ($input['issue_date'] ?? $this->fake->today());
@@ -493,7 +495,7 @@ final class FakeApi
             'issue_date' => $issueDate,
             'delivery_date' => (string) ($input['delivery_date'] ?? $issueDate),
             'due_date' => (string) ($input['due_date'] ?? (new \DateTimeImmutable($issueDate))->modify('+' . (int) ($input['due_days'] ?? 14) . ' days')->format('Y-m-d')),
-            'currency' => (string) ($input['currency'] ?? 'EUR'),
+            'currency' => $currency,
             'order_number' => isset($input['order_number']) ? (string) $input['order_number'] : null,
             'original_invoice_id' => $input['original_invoice_id'] ?? null,
             'prices_include_vat' => $grossMode,
@@ -502,9 +504,9 @@ final class FakeApi
             'language' => $input['language'] ?? null,
             'payment_method' => $input['payment_method'] ?? null,
             'note' => $input['note'] ?? null,
-            'total_without_vat' => round($base / 100, 2),
-            'vat_total' => round($vat / 100, 2),
-            'total' => round(($base + $vat) / 100, 2),
+            'total_without_vat' => round($base / 10 ** $exp, $exp),
+            'vat_total' => round($vat / 10 ** $exp, $exp),
+            'total' => round(($base + $vat) / 10 ** $exp, $exp),
             'customer' => is_array($input['customer'] ?? null) ? $input['customer'] : ['id' => $input['customer_id'] ?? null],
             'items' => array_values(is_array($input['items'] ?? null) ? $input['items'] : []),
             'peppol_status' => 'not_sent',
@@ -522,7 +524,7 @@ final class FakeApi
      * @param array<array-key, mixed> $items
      * @return array{0: int, 1: int}
      */
-    private function totals(array $items, bool $grossMode): array
+    private function totals(array $items, bool $grossMode, int $exp): array
     {
         $perRate = [];
         $base = 0;
@@ -535,7 +537,7 @@ final class FakeApi
             }
 
             $rate = self::scaled((string) ($item['vat_rate'] ?? '0'), 4);
-            $amount = self::round(self::scaled((string) ($item[$grossMode ? 'unit_price_gross' : 'unit_price'] ?? '0'), 2) * self::scaled((string) ($item['quantity'] ?? '0'), 6), 1000000);
+            $amount = self::round(self::scaled((string) ($item[$grossMode ? 'unit_price_gross' : 'unit_price'] ?? '0'), $exp) * self::scaled((string) ($item['quantity'] ?? '0'), 6), 1000000);
 
             if ($byLine) {
                 [$lineBase, $lineVat] = self::split($amount, $rate, $grossMode);
@@ -568,6 +570,19 @@ final class FakeApi
         }
 
         return [$amount, self::round($amount * $rate, 1000000)];
+    }
+
+    /**
+     * The minor-unit digits of a currency (ISO 4217), two for the rest. Its own list: the fake also runs standalone
+     * (fake-efaktura-router.php), without the kernel's CurrencyTable.
+     */
+    private static function exponent(string $currency): int
+    {
+        return match (true) {
+            in_array($currency, ['BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'PYG', 'RWF', 'UGX', 'UYI', 'VND', 'VUV', 'XAF', 'XOF', 'XPF'], true) => 0,
+            in_array($currency, ['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND'], true) => 3,
+            default => 2,
+        };
     }
 
     /** A decimal string (or number) × 10^$places as an integer, rounded half away from zero. */
@@ -773,7 +788,8 @@ final class FakeApi
             return $replay;
         }
 
-        $amount = is_numeric($input['amount'] ?? null) ? (int) round((float) $input['amount'] * 100) : 0;
+        $exp = self::exponent((string) ($invoice['currency'] ?? 'EUR'));
+        $amount = is_numeric($input['amount'] ?? null) ? self::scaled((string) $input['amount'], $exp) : 0;
         $date = is_string($input[$field] ?? null) && preg_match('~^\d{4}-\d{2}-\d{2}$~', $input[$field]) === 1 ? $input[$field] : null;
 
         if ($amount <= 0 || $date === null) {
@@ -787,14 +803,14 @@ final class FakeApi
             return FakeResponse::error(422, 'INVOICE_CANCELLED', 'Faktúra je stornovaná.');
         }
 
-        $total = (int) round($invoice['total'] * 100);
+        $total = self::scaled(number_format((float) $invoice['total'], $exp, '.', ''), $exp);
         $paid = array_sum(array_column($invoice['payments'] ?? [], 'amount_minor'));
 
         if ($paid >= $total) {
             return FakeResponse::error(422, 'ALREADY_PAID', 'Faktúra je už uhradená.');
         }
 
-        $payment = ['id' => sprintf('9a7b0c1d-0000-4000-a000-%012d', $this->fake->nextSequence()), 'amount' => round($amount / 100, 2),
+        $payment = ['id' => sprintf('9a7b0c1d-0000-4000-a000-%012d', $this->fake->nextSequence()), 'amount' => round($amount / 10 ** $exp, $exp),
             $field => $date, 'created_at' => $this->fake->now()->format('Y-m-d\TH:i:s\Z'), 'amount_minor' => $amount];
         $stored = &$this->fake->state()->organizations[$org]['invoices'][$invoice['id']];
         $stored['payments'][] = $payment;
