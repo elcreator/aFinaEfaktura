@@ -676,6 +676,8 @@ it('refuses a hand-made submission state, a future time, another connection\'s d
         ->and(fn () => $this->manual->record($this->s['connection'], $id, 'delivery', 'sent', 'manager:7', 'x'))->toThrow(InvalidArgumentException::class, 'Only delivery')
         ->and(fn () => $this->manual->record($this->s['connection'], $id, 'delivery', 'delivered', 'manager:7', 'x', new DateTimeImmutable('2026-12-08T11:00:00Z')))
         ->toThrow(InvalidArgumentException::class, 'future')
+        ->and(fn () => $this->manual->record($this->s['connection'], $id, 'delivery', 'delivered', 'manager:7', 'x', new DateTimeImmutable('2026-12-08T10:01:00Z')))
+        ->toThrow(InvalidArgumentException::class, 'future')
         ->and(fn () => $this->manual->record($other, $id, 'delivery', 'delivered', 'manager:7', 'x'))->toThrow(InvalidArgumentException::class, 'not an efaktura.sk document')
         ->and(fn () => $this->manual->record($this->s['connection'], $id, 'delivery', 'delivered', 'manager:7', ''))->toThrow(InvalidArgumentException::class, 'reason');
 });

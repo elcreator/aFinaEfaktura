@@ -39,9 +39,6 @@ final class ManualStatus
         DocumentStatus::RESPONSE => [DocumentStatus::ACCEPTED, DocumentStatus::REJECTED],
     ];
 
-    /** How far ahead of this site's clock a given time may be. */
-    private const FUTURE_SECONDS = 300;
-
     public function __construct(
         private readonly DocumentQueries $queries,
         private readonly DocumentRegistry $registry,
@@ -66,7 +63,7 @@ final class ManualStatus
         $now = $this->clock->now();
         $at ??= $now;
 
-        if ($at->getTimestamp() > $now->getTimestamp() + self::FUTURE_SECONDS) {
+        if ($at->getTimestamp() > $now->getTimestamp()) {
             throw new \InvalidArgumentException(Lang::get('record_time_future'));
         }
 
