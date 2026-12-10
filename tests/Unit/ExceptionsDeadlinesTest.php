@@ -486,12 +486,45 @@ it('records no alternative delivery for a create recovered after the transitiona
     $recovered = ($this->deliver)();
 
     expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
-        // Issued the day before, so the Peppol send-day rule holds it now.
-        ->and([$recovered->kind, $recovered->code])->toBe([DeliveryOutcome::PARKED, 'SEND_DAY_MISSED'])
+        // The buyer is still outside Peppol: held before the send.
+        ->and([$recovered->kind, $recovered->code])->toBe([DeliveryOutcome::PARKED, 'PEPPOL_NO_RECIPIENT'])
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([])
         ->and(($this->invoices)())->toHaveCount(1)
         ->and($this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder()))->not->toHaveKey('delivery_path')
         ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->not->toBe(DocumentStatus::SENT)
         ->and(DB::table('efaktura_deadlines')->where('kind', 'issue_by')->value('decision'))->toBe('alternative');
+});
+
+it('holds an invoice issued under an alternative decision set aside before it was carried out while the buyer is not in Peppol, and sends it once registered', function () {
+    // Ended before 2027, so the same-day send rule does not hold the send back.
+    ($this->setUp)(['peppol' => ['alternative_until' => '2026-12-08']]);
+    $id = ($this->hold)();
+    $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', ['channel' => 'email', 'basis' => 'written', 'consent_on' => '2026-12-08']);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaFreeze($this->fake, '2026-12-09T10:00:00Z');
+
+    // The recovery and then the invoice on record (the reference path), both after the cutoff.
+    $recovered = ($this->deliver)();
+    $again = ($this->deliver)();
+    $review = ($this->review)('PEPPOL_NO_RECIPIENT');
+    $item = $this->s['reviews']->find((int) $review->id);
+
+    expect([$recovered->kind, $recovered->code])->toBe([DeliveryOutcome::PARKED, 'PEPPOL_NO_RECIPIENT'])
+        ->and([$again->kind, $again->code])->toBe([DeliveryOutcome::PARKED, 'PEPPOL_NO_RECIPIENT'])
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([])
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and((int) $review->id)->not->toBe($id)
+        ->and($item->isOpen())->toBeTrue()
+        ->and($item->details)->toMatchArray(['peppol_id' => '9915:2099000001', 'order_id' => '1001', 'actions' => NoRecipientActions::AFTER_ISSUE])
+        ->and($item->details['invoice_id'] ?? null)->toBeString();
+
+    $this->fake->registerParticipant(...EF07_PARTICIPANTS);
+    ($this->deliver)();
+    ($this->deliver)();
+
+    expect($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
+        ->and(($this->invoices)())->toHaveCount(1);
 });
 
 // ---- the deadline watch -------------------------------------------------------------------------------------

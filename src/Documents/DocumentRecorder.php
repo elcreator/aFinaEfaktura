@@ -475,8 +475,7 @@ final class DocumentRecorder
      */
     public function notRegistered(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, array $wakeOn = [], ?\DateTimeImmutable $at = null): ReviewRequired
     {
-        $recipient = $this->queries->find($documentId)?->recipient;
-        $participant = $recipient?->peppolScheme !== null && $recipient->peppolId !== null ? $recipient->peppolScheme . ':' . $recipient->peppolId : null;
+        $participant = $this->participant($documentId);
         $at ??= $this->clock->now();
 
         DB::connection()->transaction(function () use ($connection, $documentId, $participant, $at): void {
@@ -521,6 +520,14 @@ final class DocumentRecorder
         }
 
         return null;
+    }
+
+    /** The Peppol participant the K44 document names as its recipient, or null. */
+    public function participant(string $documentId): ?string
+    {
+        $recipient = $this->queries->find($documentId)?->recipient;
+
+        return $recipient?->peppolScheme !== null && $recipient->peppolId !== null ? $recipient->peppolScheme . ':' . $recipient->peppolId : null;
     }
 
     /** The review of an issued invoice whose buyer is not in Peppol, parked on the original and `$wakeOn`; no side effect. */

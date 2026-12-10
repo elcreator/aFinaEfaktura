@@ -118,6 +118,7 @@ final class InvoiceExporter
         $receipt = [];
         $check = null;
         $earlier = $invoice === null ? $this->issuer->unsettled($connection, $order) : null;
+        $issuedNow = false;
 
         if ($earlier !== null) {
             // An attempt that may have landed is recovered first: the gates below hold back only a new create.
@@ -145,6 +146,7 @@ final class InvoiceExporter
             }
 
             [$invoice, $drift, $check] = $issued;
+            $issuedNow = true;
             $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
         }
 
@@ -158,7 +160,8 @@ final class InvoiceExporter
         // The operator's alternative path for a buyer outside Peppol, read on every path that reaches here (a recovered
         // create skips issue()): never sent through Peppol.
         $decision = $peppol && ($meta['sent'] ?? false) !== true ? $this->holds->decision($connection, $order) : null;
-        $decision = ($meta['delivery_path'] ?? null) !== HoldDeadlines::ALTERNATIVE && $this->alternativeEnded($connection, $decision) ? null : $decision;
+        $setAside = ($meta['delivery_path'] ?? null) !== HoldDeadlines::ALTERNATIVE && $this->alternativeEnded($connection, $decision);
+        $decision = $setAside ? null : $decision;
         $alternative = ($meta['delivery_path'] ?? null) === HoldDeadlines::ALTERNATIVE || ($decision['action'] ?? null) === HoldDeadlines::ALTERNATIVE;
         // A send refused for a buyer outside Peppol is never repeated (A.19), also once the buyer registers.
         $sending = $peppol && !$alternative && ($meta['sent'] ?? false) !== true && !$this->documents->sendRefused($connection, $documentId);
@@ -180,6 +183,11 @@ final class InvoiceExporter
             $this->documents->alternativeDelivery($connection, $order->source, $order->localId, $invoice, $documentId, $decision, BuyerPayload::subjectKey($order));
         } elseif ($alternative) {
             $this->documents->ensureAlternativeOriginal($connection, $order, $invoice, $documentId);
+        }
+
+        if ($sending && $setAside && !$issuedNow) {
+            // Issued under the set-aside decision, so issue() never looked the buyer up for this send.
+            $this->recipientForSend($connection, $order, $invoice, $documentId);
         }
 
         if ($sending) {
@@ -476,6 +484,33 @@ final class InvoiceExporter
             paymentMethodCode: $context['method'] ?? null,
             documentType: self::DOCUMENT_TYPE,
         ));
+    }
+
+    /**
+     * An invoice issued under an alternative decision that was set aside before it was carried out: sent through
+     * Peppol only to a buyer the lookup finds registered; one not registered, or an unknown answer, holds it
+     * (PEPPOL_NO_RECIPIENT, the actions of an issued invoice) with nothing sent.
+     *
+     * @throws ReviewRequired PEPPOL_NO_RECIPIENT
+     */
+    private function recipientForSend(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): void
+    {
+        $participant = ParticipantId::parse((string) $this->documents->participant($documentId));
+
+        try {
+            $found = $participant !== null && $this->lookup->lookup($connection, $participant, true)->found();
+        } catch (EfakturaException) {
+            $found = false;
+        }
+
+        if ($found) {
+            return;
+        }
+
+        throw new ReviewRequired(ReviewRequired::PEPPOL_NO_RECIPIENT, "The buyer of order {$order->localId} is not found registered in Peppol" . ($participant !== null ? " ({$participant})" : '')
+            . "; invoice {$invoice->label()} stays issued and was not sent: its alternative path ended before it was carried out. Re-check the buyer (efaktura:hold).",
+            BuyerPayload::subjectKey($order), array_filter(['invoice_id' => $invoice->id, 'document_id' => $documentId, 'peppol_id' => $participant !== null ? (string) $participant : null,
+                'order_id' => $order->localId, 'actions' => NoRecipientActions::AFTER_ISSUE], static fn ($v) => $v !== null), true, [self::orderSubject($order)]);
     }
 
     /** @param list<array<string, string>> $wakeOn */
