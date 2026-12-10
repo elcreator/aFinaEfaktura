@@ -219,6 +219,18 @@ it('parks a refund delivered before its capture on the order and credits it once
         ->and(($this->credits)())->toHaveCount(1);
 });
 
+it('ends a refund part whose REFUND_NO_INVOICE review was raised even when its park age was cleared by a retry', function () {
+    ($this->order)();
+    $part = \Elcreator\aFinaEfaktura\Refunds\RefundPart::fromEvent(efakturaRefunded())[0];
+    $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', CreditNoteIssuer::reviewSubject($part), ['order_id' => '1001']);
+
+    $outcome = ($this->refund)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toMatchArray(['skipped' => 'reviewed', 'order_local_id' => '1001'])
+        ->and(($this->reviews)('REFUND_NO_INVOICE'))->toBe(1);
+});
+
 it('parks a refund before any invoice while the order may still be invoiced: outside Peppol, cancelled or deleted', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
     ($this->order)(['customer' => efakturaPerson()]);

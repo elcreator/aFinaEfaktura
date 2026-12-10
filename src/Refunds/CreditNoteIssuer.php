@@ -116,7 +116,7 @@ final class CreditNoteIssuer
                 return ['skipped' => 'no_invoice', 'order_local_id' => $part->orderLocalId, 'reason' => $never];
             }
 
-            $wait = $this->awaitInvoice($connection, $part, $unsettled ? 'invoice_unsettled' : ($never ?? 'awaiting_invoice'), $subjectKey, $orderSubject);
+            $wait = $this->awaitInvoice($connection, $part, $unsettled ? 'invoice_unsettled' : ($never ?? 'awaiting_invoice'), $orderSubject);
 
             if (is_array($wait)) {
                 return $wait;
@@ -189,18 +189,19 @@ final class CreditNoteIssuer
      *
      * @param array{source: string, entity_type: string, entity_id: string} $orderSubject
      */
-    private function awaitInvoice(Connection $connection, RefundPart $part, string $reason, string $subjectKey, array $orderSubject): EfakturaException|array
+    private function awaitInvoice(Connection $connection, RefundPart $part, string $reason, array $orderSubject): EfakturaException|array
     {
+        // A refund of several orders is retried whole while another part waits (a retry clears its park age); a review
+        // raised (or resolved) stays final.
+        if ($this->reviewed($connection, $part)) {
+            return ['skipped' => 'reviewed', 'order_local_id' => $part->orderLocalId, 'reason' => $reason];
+        }
+
         $since = $this->parks->since($connection->id(), $part->eventId);
         $hours = $this->parks->limitHours($connection->id(), max(1, (int) $this->settings->get($connection, 'refunds.no_invoice_review_days', self::REVIEW_DAYS)));
 
         if ($since !== null && $since->modify("+{$hours} hours") <= $this->clock->now()) {
-            $review = ReviewQueue::subject($subjectKey . ':refund:' . rawurlencode($part->ref));
-
-            // A refund of several orders is retried whole while another part waits; a review raised (or resolved) stays final.
-            if ($this->reviews->raised($connection->id(), ReviewRequired::REFUND_NO_INVOICE, $review)) {
-                return ['skipped' => 'reviewed', 'order_local_id' => $part->orderLocalId, 'reason' => $reason];
-            }
+            $review = self::reviewSubject($part);
 
             // One review per refund: refunds of an order differ in what is to be redelivered or credited by hand.
             return new ReviewRequired(ReviewRequired::REFUND_NO_INVOICE, "The refund of order {$part->orderLocalId} waited {$hours} hours for an invoice ({$reason}); no credit note was issued.",
@@ -210,6 +211,17 @@ final class CreditNoteIssuer
         return new WaitingFor(WaitingFor::AWAITING_INVOICE, $reason === 'invoice_unsettled'
             ? "The invoice of order {$part->orderLocalId} may be in efaktura.sk already; its refund is credited once it is known."
             : "Order {$part->orderLocalId} has no invoice yet ({$reason}); its refund is credited once the invoice is recorded.", [$orderSubject]);
+    }
+
+    /** The subject of the refund part's REFUND_NO_INVOICE review. */
+    public static function reviewSubject(RefundPart $part): string
+    {
+        return ReviewQueue::subject(BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId) . ':refund:' . rawurlencode($part->ref));
+    }
+
+    private function reviewed(Connection $connection, RefundPart $part): bool
+    {
+        return $this->reviews->raised($connection->id(), ReviewRequired::REFUND_NO_INVOICE, self::reviewSubject($part));
     }
 
     /** Why the order of a refund has no invoice here: a reason in NEVER_INVOICED, one that may change, or null. */
