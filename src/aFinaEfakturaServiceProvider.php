@@ -26,19 +26,24 @@ use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnections;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnectionSource;
+use Elcreator\aFinaEfaktura\Console\DeadlinesCommand;
 use Elcreator\aFinaEfaktura\Console\DoctorCommand;
+use Elcreator\aFinaEfaktura\Console\HoldCommand;
 use Elcreator\aFinaEfaktura\Console\InvoiceCommand;
 use Elcreator\aFinaEfaktura\Console\MappingsCheckCommand;
 use Elcreator\aFinaEfaktura\Console\MappingsExportCommand;
 use Elcreator\aFinaEfaktura\Console\MappingsImportCommand;
 use Elcreator\aFinaEfaktura\Console\OrganizationsCommand;
 use Elcreator\aFinaEfaktura\Console\PollCommand;
+use Elcreator\aFinaEfaktura\Console\RecordCommand;
 use Elcreator\aFinaEfaktura\Console\WebhooksInstallCommand;
 use Elcreator\aFinaEfaktura\Console\WebhooksRotateCommand;
+use Elcreator\aFinaEfaktura\Deadlines\DeadlineWatcher;
 use Elcreator\aFinaEfaktura\Delivery\Consumers;
 use Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
+use Elcreator\aFinaEfaktura\Documents\ManualStatus;
 use Elcreator\aFinaEfaktura\Documents\OriginalFetchJob;
 use Elcreator\aFinaEfaktura\Export\InvoiceExporter;
 use Elcreator\aFinaEfaktura\Export\OrderPayments;
@@ -68,6 +73,7 @@ use Elcreator\aFinaEfaktura\Payments\PaymentPoster;
 use Elcreator\aFinaEfaktura\Peppol\EfakturaTransport;
 use Elcreator\aFinaEfaktura\Peppol\Eligibility;
 use Elcreator\aFinaEfaktura\Peppol\FirstTries;
+use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
 use Elcreator\aFinaEfaktura\Peppol\SendWindow;
@@ -180,6 +186,33 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $webhooks->register(self::PROVIDER, $app->make(WebhookVerifier::class), $app->make(WebhookProcessor::class));
         });
         $this->registerInbound();
+        $this->registerExceptions();
+    }
+
+    /** Operator actions, manual records and the deadline watch (EF07): all lazy. */
+    private function registerExceptions(): void
+    {
+        $this->app->singleton(NoRecipientActions::class, static fn ($app) => new NoRecipientActions(
+            $app->make(ReviewQueue::class),
+            $app->make(HoldDeadlines::class),
+            $app->make(RecipientLookup::class),
+            $app->make(ConnectionRepository::class),
+            $app->make(DocumentQueries::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(OrderReferences::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(ManualStatus::class, static fn ($app) => new ManualStatus($app->make(DocumentQueries::class), $app->make(DocumentRegistry::class), $app->make(Clock::class)));
+        $this->app->singleton(DeadlineWatcher::class, static fn ($app) => new DeadlineWatcher(
+            $app->make(HoldDeadlines::class),
+            $app->make(DocumentQueries::class),
+            $app->make(OrderReferences::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+            $app->make(CheckpointRepository::class),
+        ));
     }
 
     /** Webhooks, polling and delivery states (EF06): all lazy. */
@@ -318,10 +351,15 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([OrganizationsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
-            WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class]);
+            WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, HoldCommand::class, RecordCommand::class, DeadlinesCommand::class]);
 
         if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true) && class_exists(Schedules::class) && KernelSupport::of($this->app)->supported()) {
             Schedules::everyMinute($this->app, 'efaktura:poll');
+
+            // Hourly: the hold deadlines are days, the Peppol status alert is `peppol.status_alert_hours`.
+            if (method_exists(Schedules::class, 'every')) {
+                Schedules::every($this->app, 'efaktura:deadlines', 60);
+            }
         }
     }
 

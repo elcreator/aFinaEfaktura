@@ -133,6 +133,9 @@ final class FakeEfaktura
         'peppol_deliver_seconds' => 60,
         'fs_report_seconds' => 3600,
         'events_continuation' => null,
+        // EF07: what `GET invoices/{id}/xml` gives for an invoice never sent through Peppol (U): `preview` (the UBL
+        // as a preview) or `none` (404).
+        'unsent_ubl_download' => 'preview',
     ];
 
     /** Keys of `customer` and of its address the fake accepts while `customer_address_strict` is on. */

@@ -604,6 +604,11 @@ final class FakeApi
     private function xml(FakeRequest $request): FakeResponse
     {
         $invoice = $this->find($request);
+
+        if ($invoice['peppol_status'] !== 'SENT' && $this->fake->switchValue('unsent_ubl_download') === 'none') {
+            return FakeResponse::error(404, 'NOT_FOUND', 'UBL nie je k dispozícii.');
+        }
+
         $name = $invoice['number_prefix'] . $invoice['number'];
         $xml = strtr((string) file_get_contents(FakeEfaktura::fixturePath('ubl-invoice.xml')), [
             '{{ID}}' => htmlspecialchars($name, ENT_XML1),

@@ -105,8 +105,14 @@ return [
         // Owner decision (Q3, 2026-12-08): a buyer not on Peppol is put on hold with a notification, a deadline
         // and a required operator action. Never a silent PDF, never a second invoice.
         'on_not_registered' => 'hold',
+        // The operator's alternative path for a held invoice (efaktura:hold … alternative: the same structured invoice sent
+        // outside Peppol with the buyer's consent, § 85o ods. 2) is offered until the transitional regime of § 85o ods. 1 ends
+        // (LB-SK-EINV-CONSENT, docs/legal-basis.md).
+        'alternative_until' => '2030-06-30',
         'preflight' => true,
         'lookup_retry_minutes' => 60,
+        // Package policy, not law: a Peppol send not confirmed SENT this many hours after it was accepted raises
+        // PEPPOL_STATUS_UNKNOWN (efaktura:deadlines, hourly).
         'status_alert_hours' => 4,
     ],
 
@@ -118,6 +124,7 @@ return [
     // days of § 85o ods. 6 until 2030-06-30 (LB-SK-EINV-ISSUE). `report_days` is null on purpose: handing the invoice
     // to the delivery service fulfils the duty (§ 85o ods. 11; ods. 9: five days from issue; LB-SK-EINV-DEADLINE),
     // so `report_by = issue + 5 days` is not universal. Set it only on your adviser's instruction.
+    // `alert_days_before` (package policy): ISSUE_DEADLINE_NEAR that many days before a held invoice's issue_by.
     'deadlines' => ['issue_days' => 15, 'report_days' => null, 'alert_days_before' => 3],
 
     'original' => ['max_wait_hours' => 24],

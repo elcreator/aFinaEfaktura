@@ -46,6 +46,7 @@ it('ships the §22 migration, the connection flags, organisation locks and payme
         '2026_12_08_200004_create_efaktura_payment_tables.php',
         '2026_12_08_200005_create_efaktura_inbound_tables.php',
         '2026_12_08_200006_create_efaktura_leases.php',
+        '2026_12_08_200007_extend_efaktura_deadlines.php',
     ]);
 
     ($this->migration)()->up();
@@ -209,4 +210,25 @@ it('creates the payment intents, the named locks and the lookup windows, adds th
         ->and(Schema::hasColumn('efaktura_create_intents', 'hold_review_id'))->toBeFalse()
         ->and(Schema::hasColumn('efaktura_create_intents', 'recipient'))->toBeFalse()
         ->and(Schema::hasTable('efaktura_create_intents'))->toBeTrue();
+});
+
+it('extends the deadline rows with the watch and the hold decision, harmless twice and reversible, without personal data', function () {
+    ($this->migration)()->up();
+    $extend = require efakturaPath('database/migrations/2026_12_08_200007_extend_efaktura_deadlines.php');
+    $extend->up();
+    $extend->up();
+    DB::table('efaktura_deadlines')->insert(['connection_id' => EFAKTURA_CONNECTION, 'environment' => 'test', 'order_local_id' => '813', 'commerce_source' => 'shop',
+        'kind' => 'status_by', 'due_on' => '2026-12-08', 'due_at' => '2026-12-08 14:00:00', 'document_id' => '0192a4f0-0000-7000-8000-000000000001', 'invoice_id' => 'inv-1']);
+    $added = ['due_at', 'document_id', 'invoice_id', 'warned_at', 'alerted_at', 'decision', 'decision_review_id', 'decided_by', 'decided_at', 'decision_details'];
+
+    expect(Schema::hasColumns('efaktura_deadlines', $added))->toBeTrue()
+        ->and(preg_grep('~name|email|phone|address|street|city|ico|dic|vat|customer|buyer|recipient~i', $added))->toBe([])
+        ->and(DB::table('efaktura_deadlines')->value('due_at'))->toBe('2026-12-08 14:00:00');
+
+    $extend->down();
+
+    expect(Schema::getColumnListing('efaktura_deadlines'))->toEqualCanonicalizing([
+        'id', 'connection_id', 'environment', 'order_local_id', 'commerce_source', 'kind', 'due_on', 'status', 'created_at', 'updated_at',
+    ])
+        ->and(DB::table('efaktura_deadlines')->count())->toBe(1);
 });

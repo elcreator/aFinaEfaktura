@@ -43,6 +43,7 @@ use Elcreator\aFinaEfaktura\Inbound\ProviderTime;
 use Elcreator\aFinaEfaktura\Inbound\SentDocuments;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Orders\OrderReader;
+use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
 use Elcreator\aFinaEfaktura\Peppol\PeppolStatus;
 use Elcreator\aFinaEfaktura\Peppol\Transport;
 use Elcreator\aFinaEfaktura\Support\Clock;
@@ -83,6 +84,13 @@ final class DocumentRecorder
     public const SEND_NOT_REGISTERED = 'not_registered';
     public const SEND_PENDING = 'pending';
     public const SEND_MISSING = 'missing';
+
+    /** The K44 reason of a Peppol send efaktura.sk refused for a buyer outside Peppol: such a send is never repeated. */
+    public const REASON_NOT_REGISTERED = 'recipient_not_registered';
+
+    /** The rule each K44 deadline follows (docs/legal-basis.md). */
+    public const BASIS_ISSUE = 'SK 222/2004 § 85o ods. 6 (LB-SK-EINV-ISSUE)';
+    public const BASIS_REPORT = 'deadlines.report_days, seller setting (LB-SK-EINV-DEADLINE)';
 
     public function __construct(
         private readonly DocumentRegistry $registry,
@@ -140,6 +148,7 @@ final class DocumentRecorder
         if ($existing !== null) {
             $this->references->attach($connection, $order, $invoice, ['document_id' => $existing->id]);
             self::wakeOrder($order);
+                        $this->trackReport($connection, $order, $invoice, $existing->id); // idempotent: a document recovered after the backfill
 
             if (!$peppol && !self::hasOriginal($existing)) {
                 $this->enqueue($connection, $order, $invoice, $existing->id, false);
@@ -180,10 +189,108 @@ final class DocumentRecorder
 
             $this->references->attach($connection, $order, $invoice, ['document_id' => $document->id]);
             $this->holds->met($connection, $order);
+            $this->trackReport($connection, $order, $invoice, $document->id);
             self::wakeOrder($order);
 
             return $document->id;
         });
+    }
+
+    /**
+     * The package's watched deadlines of a newly recorded document (Deadlines\DeadlineWatcher): `status_by` for a
+     * Peppol invoice (`peppol.status_alert_hours` after it was recorded, package policy) and `report_by` only when
+     * the seller set `deadlines.report_days` (LB-SK-EINV-DEADLINE).
+     */
+    private function trackReport(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): void
+    {
+        $reportDays = $this->settings->get($connection, 'deadlines.report_days');
+
+        if (is_numeric($reportDays) && (int) $reportDays >= 0 && $invoice->issueDate !== null) {
+            $this->holds->track($connection, $order, HoldDeadlines::REPORT_BY, self::plusDays((string) $invoice->issueDate, (int) $reportDays), null, $documentId, $invoice->id);
+        }
+    }
+
+    /**
+     * The alternative path an operator chose for a buyer outside Peppol (spec §14.4, LB-SK-EINV-CONSENT): the same
+     * document, never sent through Peppol, K44 `delivery: sent` by the operator (`source: operator`, the actor, dated
+     * when this runs), the decision on the order's reference (who, when, the channel, how and when the buyer
+     * consented; never the correspondence), the hourly status alert closed, and the job `efaktura.original` in its
+     * alternative mode (the UBL efaktura.sk serves, PDF as the rendering). Run again, it changes nothing.
+     *
+     * @param array{actor: string, at: string, channel?: string, basis?: string, consent_on?: string} $decision
+     */
+    public function alternativeDelivery(Connection $connection, string $source, string $localId, IssuedInvoice $invoice, string $documentId, array $decision, string $subjectKey): void
+    {
+        // `sent` records the operator's decision to hand the invoice over (dated now; the decision keeps its own time),
+        // not a receipt: a later manual `delivered` records that. § 85o deems no delivery (LB-SK-EINV-CONSENT).
+        $at = $this->clock->now();
+        $decidedAt = Timestamp::parse((string) ($decision['at'] ?? '')) ?? (strtotime((string) ($decision['at'] ?? '')) !== false
+            ? new \DateTimeImmutable((string) $decision['at'], new \DateTimeZone('UTC')) : $at);
+
+        DB::connection()->transaction(function () use ($connection, $source, $localId, $invoice, $documentId, $decision, $at, $decidedAt, $subjectKey): void {
+            self::lock($connection->id(), $invoice->id);
+
+            // Recorded before (a retry after the review's resolution failed): the decision, its job and any later
+            // delivery state stay as they are.
+            if (($this->references->metadataFor($connection, $source, $localId)['delivery_path'] ?? null) === HoldDeadlines::ALTERNATIVE) {
+                return;
+            }
+
+            $document = $this->queries->find($documentId);
+
+            if ($document !== null && $document->status(DocumentStatus::DELIVERY) !== DocumentStatus::SENT) {
+                $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::SENT, $at, 'alternative_channel', 'operator',
+                    mb_substr((string) $decision['actor'], 0, 64)));
+            }
+
+            $this->references->update($connection, $source, $localId, ['delivery_path' => HoldDeadlines::ALTERNATIVE, 'alternative' => array_filter([
+                'actor' => (string) $decision['actor'],
+                'at' => Timestamp::format($decidedAt),
+                'channel' => $decision['channel'] ?? null,
+                'basis' => $decision['basis'] ?? null,
+                'consent_on' => $decision['consent_on'] ?? null,
+            ], static fn ($v) => $v !== null)]);
+            $this->holds->close($connection, $source, $localId, HoldDeadlines::STATUS_BY, HoldDeadlines::MET);
+            // The original job commits with the decision (the task queue is in the database): never one without the other.
+            $this->enqueueAlternative($connection, $source, $localId, $invoice, $documentId, $subjectKey);
+        });
+
+        self::wakeOriginal($connection->id(), $invoice->id);
+    }
+
+    /**
+     * On a later export of an order on the alternative path: queues its original job when no original is kept and
+     * no job was queued for it (a decision written before the job joined its transaction). Whether it queued one.
+     */
+    public function ensureAlternativeOriginal(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): bool
+    {
+        $queued = DB::connection()->transaction(function () use ($connection, $order, $invoice, $documentId): bool {
+            self::lock($connection->id(), $invoice->id);
+            $meta = $this->references->metadata($connection, $order);
+            $document = $this->queries->find($documentId);
+
+            if (($meta['delivery_path'] ?? null) !== HoldDeadlines::ALTERNATIVE || isset($meta['alternative_original']) || $document === null || self::hasOriginal($document)) {
+                return false;
+            }
+
+            $this->enqueueAlternative($connection, $order->source, $order->localId, $invoice, $documentId, BuyerPayload::subjectKey($order));
+
+            return true;
+        });
+
+        if ($queued) {
+            self::wakeOriginal($connection->id(), $invoice->id);
+        }
+
+        return $queued;
+    }
+
+    /** The alternative-mode original job and its marker on the reference; inside the caller's transaction. */
+    private function enqueueAlternative(Connection $connection, string $source, string $localId, IssuedInvoice $invoice, string $documentId, string $subjectKey): void
+    {
+        $this->enqueueRound($connection, ['connection_id' => $connection->id(), 'document_id' => $documentId, 'invoice' => $invoice->toArray(), 'peppol' => true, 'alternative' => true,
+            'subject_key' => $subjectKey, 'commerce_source' => $source, 'order_id' => $localId, 'queued_at' => Timestamp::format($this->clock->now())], 0, 1);
+        $this->references->update($connection, $source, $localId, ['alternative_original' => 'queued']);
     }
 
     /** After efaktura.sk accepted the send: `submission: pending` and the job that confirms it and fetches the UBL. */
@@ -198,6 +305,12 @@ final class DocumentRecorder
 
             $this->references->attach($connection, $order, $invoice, ['sent' => true]);
             $this->enqueue($connection, $order, $invoice, $documentId, true);
+
+            // The status alert counts from the send, not the issue: an invoice held before its send has its own review.
+            $hours = max(0, (int) $this->settings->get($connection, 'peppol.status_alert_hours', 4));
+            $due = $this->clock->now()->modify('+' . $hours . ' hours');
+            $this->holds->track($connection, $order, HoldDeadlines::STATUS_BY, $due->setTimezone($this->settings->timeZone($connection))->format('Y-m-d'), $due, $documentId,
+                $invoice->id);
 
             // Watched from now on: webhooks and the poller read the send's state (EF06).
             $now = $this->clock->now();
@@ -362,19 +475,30 @@ final class DocumentRecorder
      */
     public function notRegistered(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, array $wakeOn = [], ?\DateTimeImmutable $at = null): ReviewRequired
     {
-        $recipient = $this->queries->find($documentId)?->recipient;
-        $participant = $recipient?->peppolScheme !== null && $recipient->peppolId !== null ? $recipient->peppolScheme . ':' . $recipient->peppolId : null;
+        $participant = $this->participant($documentId);
         $at ??= $this->clock->now();
 
-        DB::connection()->transaction(function () use ($documentId, $participant, $at): void {
+        DB::connection()->transaction(function () use ($connection, $documentId, $participant, $at): void {
             $document = $this->queries->find($documentId);
 
-            if ($document === null || self::stale($document, DocumentStatus::DELIVERY, $at)) {
+            if ($document === null) {
+                return;
+            }
+
+            // The refusal itself, whatever K44 holds (a failure recorded by hand, a later state): never sent again.
+            $order = self::orderLink($document);
+
+            if ($order !== null && ($this->references->metadataFor($connection, $order->source, $order->id)['send_refused']['document_id'] ?? null) !== $documentId) {
+                $this->references->update($connection, $order->source, $order->id, ['send_refused' => ['document_id' => $documentId, 'at' => Timestamp::format($at),
+                    'reason' => self::REASON_NOT_REGISTERED]]);
+            }
+
+            if (self::stale($document, DocumentStatus::DELIVERY, $at)) {
                 return;
             }
 
             if ($document->status(DocumentStatus::DELIVERY) !== DocumentStatus::FAILED) {
-                $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $at, 'recipient_not_registered', aFinaEfakturaServiceProvider::PROVIDER));
+                $this->registry->transition($documentId, new StatusReport(DocumentStatus::DELIVERY, DocumentStatus::FAILED, $at, self::REASON_NOT_REGISTERED, aFinaEfakturaServiceProvider::PROVIDER));
             }
 
             if ($participant !== null) {
@@ -386,12 +510,55 @@ final class DocumentRecorder
         return $this->noRecipient($connection, $documentId, $invoice, $subjectKey, $participant, $wakeOn);
     }
 
+    /** The order a K44 document was recorded for. */
+    private static function orderLink(LegalDocument $document): ?DocumentLink
+    {
+        foreach ($document->links as $link) {
+            if ($link instanceof DocumentLink && $link->type === DocumentLink::ORDER) {
+                return $link;
+            }
+        }
+
+        return null;
+    }
+
+    /** The Peppol participant the K44 document names as its recipient, or null. */
+    public function participant(string $documentId): ?string
+    {
+        $recipient = $this->queries->find($documentId)?->recipient;
+
+        return $recipient?->peppolScheme !== null && $recipient->peppolId !== null ? $recipient->peppolScheme . ':' . $recipient->peppolId : null;
+    }
+
     /** The review of an issued invoice whose buyer is not in Peppol, parked on the original and `$wakeOn`; no side effect. */
     private function noRecipient(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, ?string $participant, array $wakeOn = []): ReviewRequired
     {
         return new ReviewRequired(ReviewRequired::PEPPOL_NO_RECIPIENT, "efaktura.sk could not deliver invoice {$invoice->label()} through Peppol: the buyer is not registered. The invoice stays issued; nothing was issued or sent again.",
-            $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $documentId, 'peppol_id' => $participant], true,
+            $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $documentId, 'peppol_id' => $participant, 'actions' => NoRecipientActions::AFTER_ISSUE], true,
             [...$wakeOn, self::originalSubject($connection->id(), $invoice->id)]);
+    }
+
+    /**
+     * Whether efaktura.sk refused the document's Peppol send for a buyer outside Peppol: the order reference's
+     * `send_refused` marker written by notRegistered(), or (refusals recorded before the marker) the K44 failure with
+     * that reason from efaktura.sk. That send is not tried again. A `delivery: failed` recorded by hand does not count.
+     */
+    public function sendRefused(Connection $connection, string $documentId): bool
+    {
+        $document = $this->queries->find($documentId);
+        $order = $document === null ? null : self::orderLink($document);
+
+        if ($order !== null && ($this->references->metadataFor($connection, $order->source, $order->id)['send_refused']['document_id'] ?? null) === $documentId) {
+            return true;
+        }
+
+        foreach ($this->queries->history($documentId, DocumentStatus::DELIVERY) as $report) {
+            if ($report->status === DocumentStatus::FAILED && $report->reason === self::REASON_NOT_REGISTERED && $report->source === aFinaEfakturaServiceProvider::PROVIDER) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -432,6 +599,12 @@ final class DocumentRecorder
 
         if ($document === null) {
             throw self::missing($connection, $order, $invoice, $documentId); // never a pass
+        }
+
+        // Delivered on the alternative path: never confirmed SENT, so never posted (owner decision 8).
+        if (($this->references->metadata($connection, $order)['delivery_path'] ?? null) === HoldDeadlines::ALTERNATIVE) {
+            throw new ReviewRequired(ReviewRequired::PAYMENT_WITHOUT_SENT, "Invoice {$invoice->label()} was delivered on the alternative path, so efaktura.sk never confirms a Peppol send;"
+                . " the payment of order {$order->localId} is not posted automatically.", $subjectKey, ['invoice_id' => $invoice->id, 'document_id' => $documentId, 'order_id' => $order->localId]);
         }
 
         if ($peppol && $document->status(DocumentStatus::SUBMISSION) !== DocumentStatus::ACCEPTED) {
@@ -489,7 +662,8 @@ final class DocumentRecorder
             1,
             $round === 0 ? $payload : ['round' => $round] + $payload,
             new ExecutionContext(aFinaEfakturaServiceProvider::SOURCE, $connection->id(), $connection->environment()),
-            'original:' . $connection->id() . ':' . rawurlencode($invoiceId) . ($round === 0 ? '' : ':r' . $round),
+            // The alternative mode has its own key: a queued or finished Peppol-mode job must not swallow it.
+            'original:' . $connection->id() . ':' . rawurlencode($invoiceId) . (($payload['alternative'] ?? false) === true ? ':alternative' : '') . ($round === 0 ? '' : ':r' . $round),
             Carbon::instance($this->clock->now())->addSeconds(max(1, $delaySeconds))->toIso8601String(),
             new RetryPolicy(self::JOB_ATTEMPTS, self::JOB_DELAY_SECONDS, self::JOB_MAX_DELAY_SECONDS),
         ));
@@ -539,11 +713,12 @@ final class DocumentRecorder
         $issue = (string) $invoice->issueDate;
         $supply = (string) $invoice->deliveryDate;
         $deadlines = [new DocumentDeadline(DocumentDeadline::ISSUE_BY, self::plusDays($supply, max(0, (int) $this->settings->get($connection, 'deadlines.issue_days', 15))),
-            $zone->getName(), null, [DocumentStatus::LIFECYCLE => [DocumentStatus::ISSUED]])];
+            $zone->getName(), self::BASIS_ISSUE, [DocumentStatus::LIFECYCLE => [DocumentStatus::ISSUED]])];
         $reportDays = $this->settings->get($connection, 'deadlines.report_days');
 
         if (is_numeric($reportDays) && (int) $reportDays >= 0) {
-            $deadlines[] = new DocumentDeadline(DocumentDeadline::REPORT_BY, self::plusDays($issue, (int) $reportDays), $zone->getName(), null, [DocumentStatus::REPORTING => [DocumentStatus::REPORTED]]);
+            $deadlines[] = new DocumentDeadline(DocumentDeadline::REPORT_BY, self::plusDays($issue, (int) $reportDays), $zone->getName(), self::BASIS_REPORT,
+                [DocumentStatus::REPORTING => [DocumentStatus::REPORTED]]);
         }
 
         $issuedAt = $invoice->createdAt !== null && strtotime($invoice->createdAt) !== false ? Timestamp::format(new \DateTimeImmutable($invoice->createdAt)) : null;

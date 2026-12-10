@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\ConnectionInterface as AfinaConnection;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Http\Redactor;
@@ -54,6 +55,9 @@ final class ReviewQueue
         'payment_ids' => 'ids',
         'amount_minor' => 'int',
         'paid_on' => 'date',
+        // EF07: the deadline a notice names and the operator actions a hold offers.
+        'due_on' => 'date',
+        'actions' => 'tokens',
     ];
 
     /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
@@ -62,6 +66,8 @@ final class ReviewQueue
         'path' => 'token',
         'basis' => 'token',
         'consent_at' => 'datetime',
+        // EF07: the day the buyer consented to the alternative path (LB-SK-EINV-CONSENT).
+        'consent_on' => 'date',
         'invoice_id' => 'id',
         'document_id' => 'id',
     ];
@@ -81,6 +87,9 @@ final class ReviewQueue
 
     /** Entity type of the subject a delivery parked on a review waits on (`afinaefaktura/review/<id>`). */
     public const SUBJECT_TYPE = 'review';
+
+    /** Soft event fired once when an item opens (not when it is counted again): `{review_id, code, connection_id, environment, subject_key, at}`. */
+    public const EVENT_RAISED = 'aFinaEfaktura.ReviewRaised';
 
     public function __construct(private readonly ?string $db = null, private readonly ?Parking $parking = null)
     {
@@ -130,20 +139,61 @@ final class ReviewQueue
         $key = ['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey, 'open_marker' => true];
         $counted = fn () => $this->table()->where($key)->update(['count' => DB::raw('count + 1'), 'details' => $json, 'updated_at' => $now]);
 
-        if ($counted() === 0 && $this->table()->insertOrIgnore($key + [
-            'environment' => $environment,
-            'details' => $json,
-            'count' => 1,
-            'status' => ReviewItem::OPEN,
-            'created_at' => $now,
-            'updated_at' => $now,
-        ]) === 0) {
-            $counted();
+        $opened = false;
+
+        if ($counted() === 0) {
+            $opened = $this->table()->insertOrIgnore($key + [
+                'environment' => $environment,
+                'details' => $json,
+                'count' => 1,
+                'status' => ReviewItem::OPEN,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]) > 0;
+
+            if (!$opened) {
+                $counted();
+            }
         }
 
-        return $this->findOpen($connectionId, $code, $subjectKey)
+        $item = $this->findOpen($connectionId, $code, $subjectKey)
             // Closed between the write and this read: the problem is still there, so it opens again.
             ?? $this->raise($connectionId, $environment, $code, $subjectKey, $details);
+
+        if ($opened) {
+            $this->announce($item);
+        }
+
+        return $item;
+    }
+
+    /**
+     * The notice of a new item (spec §14.4: the operator is told), once its row is committed. A listener never changes
+     * what happens here (SoftEvents); the payload holds ids and codes only.
+     */
+    private function announce(ReviewItem $item): void
+    {
+        $fire = static function () use ($item): void {
+            if (!class_exists(SoftEvents::class)) {
+                return;
+            }
+
+            SoftEvents::fire(self::EVENT_RAISED, ['review_id' => $item->id, 'code' => $item->code, 'connection_id' => $item->connectionId,
+                'environment' => $item->environment, 'subject_key' => $item->subjectKey, 'at' => SoftEvents::now()]);
+        };
+        $connection = $this->connection();
+
+        try {
+            if ($connection->transactionLevel() > 0 && method_exists($connection, 'afterCommit')) {
+                $connection->afterCommit($fire);
+
+                return;
+            }
+        } catch (\RuntimeException) {
+            // No transactions manager in this process: told now rather than never.
+        }
+
+        $fire();
     }
 
     /**
