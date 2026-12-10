@@ -470,8 +470,10 @@ A refund becomes a credit note (`type=credit_note`, `original_invoice_id`) on th
 money of:
 
 - The invoice is found by the order's reference, never by reading the order (a refunded order is usually
-  cancelled). No invoice: `{skipped: no_invoice}`; an invoice that may still be landing, or is not recorded in aFina
-  yet, makes the refund wait on the order. An invoice cancelled in efaktura.sk is skipped.
+  cancelled). Without an invoice the refund waits on the order (a refund delivered before its capture is credited
+  once the invoice is recorded), unless the order will never be invoiced here: unknown to the shop, deleted,
+  cancelled, of another environment or connection, or outside Peppol under `invoice.scope = peppol_only`, which is
+  `{skipped: no_invoice, reason}`. An invoice cancelled in efaktura.sk is skipped.
 - One credit note per refund: a refund is keyed by its fact id, so a redelivery issues nothing more, and two refunds
   of the same amount on the same day issue two. Partial refunds add up; the one that would credit more than the
   invoice opens `REFUND_EXCEEDS_INVOICE` and issues nothing. A refund in another currency opens
@@ -516,6 +518,10 @@ Each review is raised once per invoice; a later update of the order does not rai
   refund of the same amount still in doubt could own) open `IN_DOUBT_AMBIGUOUS`.
 - A credit note's send refused for a buyer outside Peppol goes through the invoice's refusal path; an order gone
   from the shop after the credit note was issued keeps it unsent.
+- A refund of an order that is never invoiced although none of the reasons above says so (a trigger that never
+  fires, a Peppol decision or routing that stays unknown, an operator who never issues under `manual`) waits on the
+  order until the kernel's park deadline and then ends `PARKED_EXPIRED`, visible in the deliveries; it is never
+  acked silently.
 - How `already_paid`, the sign of the amounts and the number of credit notes per invoice behave in efaktura.sk is
   not published (docs/efaktura-api-notes.md).
 
