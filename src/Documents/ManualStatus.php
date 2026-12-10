@@ -67,17 +67,21 @@ final class ManualStatus
             throw new \InvalidArgumentException(Lang::get('record_time_future'));
         }
 
-        $document = $this->queries->find($documentId);
+        $known = $this->queries->find($documentId);
 
-        if ($document === null || $document->provider !== aFinaEfakturaServiceProvider::PROVIDER || $document->connectionId !== $connection->id()
-            || $document->environment !== $connection->environment()) {
+        if ($known === null || $known->provider !== aFinaEfakturaServiceProvider::PROVIDER || $known->connectionId !== $connection->id()
+            || $known->environment !== $connection->environment()) {
             throw new \InvalidArgumentException(Lang::get('record_document_unknown', ['id' => $documentId]));
         }
 
-        $stale = DocumentRecorder::stale($document, $dimension, $at);
+        // Staleness is decided on the row read under the invoice lock, so a concurrent update cannot skew the outcome.
+        $stale = false;
+        $document = $known;
 
-        DB::connection()->transaction(function () use ($connection, $document, $dimension, $status, $actor, $reason, $at): void {
-            DocumentRecorder::lock($connection->id(), $document->externalId);
+        DB::connection()->transaction(function () use ($connection, $known, $dimension, $status, $actor, $reason, $at, &$stale, &$document): void {
+            DocumentRecorder::lock($connection->id(), $known->externalId);
+            $document = $this->queries->find($known->id) ?? $known;
+            $stale = DocumentRecorder::stale($document, $dimension, $at);
             $this->registry->transition($document->id, new StatusReport($dimension, $status, $at, Redactor::text($reason, [], 191), 'operator', $actor));
         });
 

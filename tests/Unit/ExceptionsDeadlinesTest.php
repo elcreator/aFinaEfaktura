@@ -725,6 +725,26 @@ it('keeps an older hand record in the history only, and lets a later provider st
         ->and($this->s['queries']->find($id)->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED);
 });
 
+it('decides staleness after taking the invoice lock', function () {
+    ($this->order)();
+    ($this->deliver)();
+    $id = ($this->documentOf)()->id;
+    $done = false;
+    // A provider state newer than the hand record lands between the first read and the lock.
+    DB::listen(function () use (&$done, $id) {
+        if (!$done && DB::transactionLevel() > 0) {
+            $done = true;
+            $this->s['registry']->transition($id, new \Elcreator\aFina\Documents\StatusReport(DocumentStatus::DELIVERY, DocumentStatus::DELIVERED, '2026-12-08T09:59:00.000Z', null, 'efaktura'));
+        }
+    });
+
+    $result = $this->manual->record($this->s['connection'], $id, 'delivery', 'failed', 'manager:7', 'Late entry', new DateTimeImmutable('2026-12-08T09:50:00Z'));
+
+    expect($done)->toBeTrue()
+        ->and($result['applied'])->toBeFalse()
+        ->and($this->s['queries']->find($id)->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED);
+});
+
 // ---- console ------------------------------------------------------------------------------------------------
 
 it('runs the actions, the manual record and the deadline watch from the console', function () {
