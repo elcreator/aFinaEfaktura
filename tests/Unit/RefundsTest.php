@@ -295,6 +295,30 @@ it('sends the buyer frozen with the draft again after a lost answer, even when t
         ->and(json_decode((string) DB::table(CreditNotes::TABLE)->value('draft'), true))->not->toHaveKey('customer');
 });
 
+it('adopts no credit note found by amount while another refund of the same amount and invoice is in doubt too', function () {
+    ($this->paid)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->refund)(['amount' => 1000, 'factId' => 'refund-a']);
+    $this->fake->inject(Fault::serverError(502, 'BAD_GATEWAY'), 'POST', 'invoices');
+    ($this->refund)(['amount' => 1000, 'factId' => 'refund-b']);
+    $status = fn () => DB::table(CreditNotes::TABLE)->orderBy('id')->pluck('status')->all();
+    $pending = $status();
+    efakturaTravel($this->fake, 25 * 3600);
+
+    $ambiguous = ($this->refund)(['amount' => 1000, 'factId' => 'refund-a']);
+    $held = DB::table(CreditNotes::TABLE)->whereNotNull('credit_note_id')->count();
+    // Without the rival (its try proven not sent), the only candidate is adopted.
+    DB::table(CreditNotes::TABLE)->where('refund_ref', 'like', 'refund-b%')->update(['status' => CreditNotes::FAILED]);
+    $adopted = ($this->refund)(['amount' => 1000, 'factId' => 'refund-a']);
+
+    expect($pending)->toBe([CreditNotes::PENDING, CreditNotes::PENDING])
+        ->and(($this->credits)())->toHaveCount(1)
+        ->and($ambiguous->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($held)->toBe(0)
+        ->and($adopted->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($adopted->receipt['credit_note_id'] ?? null)->toBe(($this->credits)()[0]['id']);
+});
+
 it('refuses a refund whose view lacks the allocations: the minimisation policy is too narrow', function () {
     $event = efakturaRefunded();
     $payload = $event->payload;

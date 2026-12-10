@@ -329,7 +329,8 @@ final class CreditNoteIssuer
     /**
      * Within `operations.idempotency_trust_hours` the same key and body are sent again (efaktura.sk answers the
      * credit note it kept); after that the invoice's credit notes are read, and exactly one of this amount that no
-     * other refund holds is adopted. None proves nothing (as for invoices, never absent after the trust window).
+     * other refund holds is adopted, unless another unsettled refund of the invoice could own it too. None proves
+     * nothing (as for invoices, never absent after the trust window).
      */
     private function recover(Connection $connection, EfakturaClient $client, CreditNote $row, RefundPart $part, OperationContext $context): Recovery
     {
@@ -359,7 +360,14 @@ final class CreditNoteIssuer
             && (string) ($r['original_invoice_id'] ?? '') === $row->invoiceId && !in_array((string) ($r['id'] ?? ''), $held, true)
             && abs((int) IssuedInvoice::minor($r['total'] ?? null, $part->money->currency)) === $part->money->amount_minor));
 
-        return count($found) === 1 ? Recovery::found(IssuedInvoice::fromApi($found[0], $part->money->currency, true)->toArray()) : Recovery::inconclusive('credit notes found: ' . count($found));
+        if (count($found) !== 1) {
+            return Recovery::inconclusive('credit notes found: ' . count($found));
+        }
+
+        $rivals = $this->notes->rivals($connection, $row);
+
+        return $rivals === 0 ? Recovery::found(IssuedInvoice::fromApi($found[0], $part->money->currency, true)->toArray())
+            : Recovery::inconclusive('credit notes found: 1, refunds of this amount in doubt: ' . ($rivals + 1));
     }
 
     /**

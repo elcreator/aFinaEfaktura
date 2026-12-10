@@ -110,6 +110,13 @@ final class CreditNotes
             ->whereNotNull('credit_note_id')->pluck('credit_note_id')->all());
     }
 
+    /** The other parts of the invoice of the same amount whose create is still unsettled: each could own a found credit note. */
+    public function rivals(Connection $connection, CreditNote $row): int
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('invoice_id', $row->invoiceId)->where('id', '!=', $row->id)
+            ->where('amount_minor', $row->amountMinor)->where('status', self::PENDING)->whereNull('credit_note_id')->count();
+    }
+
     public function reload(CreditNote $row): CreditNote
     {
         return CreditNote::hydrate($this->db()->table(self::TABLE)->where('id', $row->id)->first());
