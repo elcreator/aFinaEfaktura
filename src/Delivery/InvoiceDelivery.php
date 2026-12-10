@@ -52,7 +52,8 @@ final class InvoiceDelivery
 
     /**
      * `refunds.v1` (spec §13.1): each order part of a refund becomes a credit note on that order's invoice. Several
-     * orders are taken one after the other: a part done is found by its ref when the event runs again.
+     * orders are each taken on their own, as the captures of several orders are (several()): a part that waits or
+     * needs a person holds back none of the others, and a part done is found by its ref when the event runs again.
      */
     public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
@@ -67,15 +68,16 @@ final class InvoiceDelivery
                 return DeliveryOutcome::succeeded(['skipped' => 'not_wired']);
             }
 
-            $receipts = [];
+            $parts = RefundPart::fromEvent($event);
+            $credit = fn (RefundPart $part): array => $this->ourSource($connection, $part->commerceSource)
+                ? $this->credits->refund($connection, $part, $this->clients->forConnection($connection))
+                : ['skipped' => 'other_source', 'order_local_id' => $part->orderLocalId];
 
-            foreach (RefundPart::fromEvent($event) as $part) {
-                $receipts[] = $this->ourSource($connection, $part->commerceSource)
-                    ? $this->credits->refund($connection, $part, $this->clients->forConnection($connection))
-                    : ['skipped' => 'other_source', 'order_local_id' => $part->orderLocalId];
+            if (count($parts) === 1) {
+                return DeliveryOutcome::succeeded($credit($parts[0]));
             }
 
-            return DeliveryOutcome::succeeded(count($receipts) === 1 ? $receipts[0] : ['orders' => $receipts]);
+            return $this->several($connection, array_map(static fn (RefundPart $p) => [$p->commerceSource, $p->orderLocalId, static fn () => $credit($p)], $parts));
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
@@ -105,48 +107,48 @@ final class InvoiceDelivery
                 return DeliveryOutcome::succeeded($this->capture($connection, $captures[0]));
             }
 
-            return $this->several($connection, $captures);
+            return $this->several($connection, array_map(fn (Capture $c): array => [$c->commerceSource, $c->orderLocalId, fn (): array => $this->capture($connection, $c)], $captures));
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
     }
 
     /**
-     * A payment of several orders: each order on its own, so one that waits or fails holds back none of the others.
+     * A payment or a refund of several orders: each order on its own, so one that waits or fails holds back none of the others.
      * An order that fails permanently gets a review on its own subject with the failure's code (durable and visible),
      * and the event still parks on the subjects of the waiting orders, including those parked on a review (held for
      * Peppol), so resolving that review resumes them; it fails permanently only when none is left waiting. A failure
      * that may pass retries the whole event. When it runs again, the orders already done are found by their references
      * and payments, without a write to efaktura.sk.
      *
-     * @param list<Capture> $captures
+     * @param list<array{0: string, 1: string, 2: \Closure(): array<string, mixed>}> $orders each order's source, id and delivery
      */
-    private function several(Connection $connection, array $captures): DeliveryOutcome
+    private function several(Connection $connection, array $orders): DeliveryOutcome
     {
         $receipts = [];
         $waits = [];
         $retry = null;
         $permanent = null;
 
-        foreach ($captures as $capture) {
+        foreach ($orders as [$source, $localId, $deliver]) {
             try {
-                $receipts[] = $this->capture($connection, $capture);
+                $receipts[] = $deliver();
             } catch (WaitingFor $e) {
                 $waits[] = $e;
-                $receipts[] = ['order_local_id' => $capture->orderLocalId, 'waiting' => $e->errorCode];
+                $receipts[] = ['order_local_id' => $localId, 'waiting' => $e->errorCode];
             } catch (ReviewRequired $e) {
                 $settled = $this->reviews->settle($e, $connection);
 
                 if ($settled->kind === DeliveryOutcome::PARKED) {
-                    $order = ['source' => $capture->commerceSource, 'entity_type' => 'order', 'entity_id' => $capture->orderLocalId];
+                    $order = ['source' => $source, 'entity_type' => 'order', 'entity_id' => $localId];
                     $waits[] = new WaitingFor($e->errorCode, $e->getMessage(),
                         [$order, ...array_map(static fn ($w) => is_array($w) ? $w : $w->toArray(), $settled->wakeOn)]);
-                    $receipts[] = ['order_local_id' => $capture->orderLocalId, 'waiting' => $e->errorCode];
+                    $receipts[] = ['order_local_id' => $localId, 'waiting' => $e->errorCode];
 
                     continue;
                 }
 
-                $receipts[] = ['order_local_id' => $capture->orderLocalId] + (array) $settled->receipt;
+                $receipts[] = ['order_local_id' => $localId] + (array) $settled->receipt;
             } catch (\Throwable $e) {
                 $outcome = $this->fail($connection, $e);
 
@@ -160,8 +162,8 @@ final class InvoiceDelivery
                 $code = strtoupper((string) $outcome->code);
                 $code = preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', $code) === 1 ? $code : 'DELIVERY_FAILED';
                 $item = $this->reviews->raise($connection->id(), $connection->environment(), $code,
-                    ReviewQueue::subject('order:' . rawurlencode($capture->commerceSource) . ':' . rawurlencode($capture->orderLocalId)), ['order_id' => $capture->orderLocalId]);
-                $receipts[] = ['order_local_id' => $capture->orderLocalId, 'failed' => $code, 'review_id' => $item->id];
+                    ReviewQueue::subject('order:' . rawurlencode($source) . ':' . rawurlencode($localId)), ['order_id' => $localId]);
+                $receipts[] = ['order_local_id' => $localId, 'failed' => $code, 'review_id' => $item->id];
             }
         }
 

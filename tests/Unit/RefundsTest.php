@@ -211,6 +211,55 @@ it('issues no Peppol credit note after the send cut-off: it waits for 00:05', fu
         ->and(DB::table(CreditNotes::TABLE)->count())->toBe(0);
 });
 
+it('credits each order of a refund of several orders on its own: a review on one holds back none of the others', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all']]);
+    ($this->order)(['customer' => efakturaPerson(), 'lines' => [efakturaLine(), efakturaLine(['lineKey' => 'l2', 'sku' => 'BK-1', 'name' => 'Book', 'taxRate' => '5', 'unit' => 2000])],
+        'total' => 14400]);
+    ($this->deliver)(['amount' => 14400, 'factId' => 'cap-1001']);
+    ($this->order)(['localId' => '1002', 'customer' => efakturaPerson(), 'reference' => 'DEMO-1002']);
+    $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured(['orderId' => '1002', 'factId' => 'cap-1002']));
+
+    $outcome = ($this->refund)(['amount' => 3000, 'allocations' => [[EFAKTURA_TEST_SOURCE, '1001', 1000], [EFAKTURA_TEST_SOURCE, '1002', 2000]]]);
+    $credit = ($this->credits)()[0];
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt['orders'][0])->toMatchArray(['order_local_id' => '1001', 'review' => 'REFUND_MIXED_RATES'])
+        ->and($outcome->receipt['orders'][1])->toMatchArray(['order_local_id' => '1002', 'credit_note_id' => $credit['id']])
+        ->and(($this->credits)())->toHaveCount(1)
+        ->and($credit['total'])->toBe(20.0)
+        ->and(DB::table(CreditNotes::TABLE)->pluck('refund_ref')->all())->toBe(['refund-fact-1:' . rawurlencode(EFAKTURA_TEST_SOURCE) . ':1002']);
+});
+
+it('leaves out a rounding line of the invoice when it picks the rate', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all']]);
+    ($this->order)(['customer' => efakturaPerson(), 'total' => 12301]);
+    ($this->deliver)(['amount' => 12301]);
+
+    $outcome = ($this->refund)(['amount' => 1000]);
+
+    expect(($this->invoice)()['items'])->toHaveCount(2)
+        ->and($outcome->receipt)->toHaveKey('credit_note_id')
+        ->and(($this->credits)()[0]['items'][0]['vat_rate'])->toBe('23');
+});
+
+it('builds a new draft after a credit note proven not sent: today\'s date under the next key', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all']]);
+    ($this->order)(['customer' => efakturaPerson()]);
+    ($this->deliver)();
+    $this->fake->inject(Fault::timeout(), 'POST', 'invoices');
+
+    $unsent = ($this->refund)();
+    efakturaFreeze($this->fake, '2026-12-09T10:00:00Z');
+    $again = ($this->refund)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect($unsent->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($again->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->credits)()[0]['issue_date'])->toBe('2026-12-09')
+        ->and(DB::table(CreditNotes::TABLE)->value('attempt'))->toBe(2)
+        ->and($posts[count($posts) - 1]->body['issue_date'] ?? null)->toBe('2026-12-09');
+});
+
 it('releases the amount of a credit note efaktura.sk refused and issues it when the part is tried again', function () {
     ($this->paid)();
     $this->fake->switch('credit_note_sign', 'negative');
@@ -237,7 +286,9 @@ it('recovers a credit note whose answer was lost by sending the same key and bod
     expect($lost->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
         ->and($recovered->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->credits)())->toHaveCount(1)
-        ->and($posts[count($posts) - 1]->headers['idempotency-key'] ?? null)->toBe($posts[count($posts) - 2]->headers['idempotency-key'] ?? null);
+        ->and($posts[count($posts) - 1]->idempotencyKey)->not->toBeNull()
+        ->and($posts[count($posts) - 1]->idempotencyKey)->toBe($posts[count($posts) - 2]->idempotencyKey)
+        ->and($posts[count($posts) - 1]->body)->toBe($posts[count($posts) - 2]->body);
 });
 
 it('refuses a refund whose view lacks the allocations: the minimisation policy is too narrow', function () {

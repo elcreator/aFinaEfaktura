@@ -258,8 +258,9 @@ All entries were checked on 2026-12-08 against these sources. The research was d
   K44; a refund held on a review (`REFUND_MIXED_RATES`, `REFUND_EXCEEDS_INVOICE`, `REFUND_CURRENCY_MISMATCH`) is
   for a person to credit within that period.
 - **Version relied on:** consolidated texts from 2026-01-01 and 2027-01-01.
-- **Checked:** 2026-12-10 (taken over from aFinaFakturoid's entries LB-SK-VAT-25-1, LB-SK-VAT-71-2,
-  LB-SK-VAT-73-1E, LB-SK-VAT-74-3C, LB-SK-VAT-85O-6C of 2026-12-08).
+- **Checked:** 2026-12-08, by aFinaFakturoid's entries LB-SK-VAT-25-1, LB-SK-VAT-71-2, LB-SK-VAT-73-1E,
+  LB-SK-VAT-74-3C and LB-SK-VAT-85O-6C; the quotes are from the version in force from 2026-01-01 and were not read
+  again for this package.
 - **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf;
   https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html#paragraf-85o
 - **Used in:** `Refunds\CreditNoteIssuer` (one credit note per refund, `delivery_date`, issue date),

@@ -194,11 +194,13 @@ final class CreditNoteIssuer
         $gross = ($original['prices_include_vat'] ?? false) === true;
         $taxes = [];
         $unit = null;
+        // A rounding line (spec §9.4, at 0 %) is no rate of the goods: lines within the rounding tolerance are left out.
+        $rounding = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
 
         foreach (is_array($original['items'] ?? null) ? $original['items'] : [] as $item) {
             $price = is_array($item) ? ($item['unit_price_gross'] ?? $item['unit_price'] ?? null) : null;
 
-            if (!is_array($item) || !is_numeric($price) || (float) $price === 0.0) {
+            if (!is_array($item) || !is_numeric($price) || abs((float) $price * (is_numeric($item['quantity'] ?? null) ? (float) $item['quantity'] : 1.0)) * 100 <= $rounding) {
                 continue;
             }
 
@@ -278,6 +280,8 @@ final class CreditNoteIssuer
                         throw $e;
                     }
 
+                    // Proven unsent: the next try builds a new draft (today's date, the send window) under a new key.
+                    $this->notes->failed($row);
                     $refused = $e;
 
                     throw new OperationNotSentException($e->getMessage());
