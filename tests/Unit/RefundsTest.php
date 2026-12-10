@@ -107,6 +107,42 @@ it('writes the credit note price in the minor units of its currency', function (
         ->and([$credit['currency'], $credit['items'][0]['unit_price'], $credit['total']])->toBe(['JPY', '1626', 2000.0]);
 });
 
+it('runs a refund in a currency of three decimals (KWD) from capture and payment to the credit note and its K44 record', function () {
+    ($this->setUp)(['currency' => ['rate_source' => 'fixed', 'fixed' => ['KWD' => '2.9800']]]);
+    ($this->order)(['currency' => 'KWD', 'lines' => [efakturaLine(['currency' => 'KWD'])]]);
+    ($this->deliver)(['currency' => 'KWD']);
+    efakturaRunOriginalJob($this->s);
+    ($this->deliver)(['currency' => 'KWD']);
+    $invoice = ($this->invoice)();
+
+    $outcome = ($this->refund)(['amount' => 2000, 'currency' => 'KWD']);
+    $credit = ($this->credits)()[0] ?? null;
+    $document = $this->s['queries']->find($outcome->receipt['document_id']);
+
+    expect($invoice['currency'])->toBe('KWD')
+        ->and($invoice['status'])->toBe('paid')
+        ->and(array_column($this->fake->invoice($invoice['id'])['payments'], 'amount'))->toBe([12.3])
+        ->and($outcome->receipt)->toHaveKey('credit_note_id')
+        ->and($outcome->receipt)->not->toHaveKey('total_mismatch')
+        // 1.626 net + 23 % VAT (0.374) is exactly the refunded 2.000 dinars.
+        ->and([$credit['currency'], $credit['items'][0]['unit_price'], $credit['total']])->toBe(['KWD', '1.626', 2.0])
+        ->and([$document->totals->total->amount_minor, $document->totals->total->currency])->toBe([2000, 'KWD']);
+});
+
+it('posts the fake\'s payments in the minor units of the invoice currency, outside EUR too', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all'], 'currency' => ['rate_source' => 'fixed', 'fixed' => ['JPY' => '0.0061', 'KWD' => '2.9800']]]);
+    $paid = [];
+
+    foreach (['JPY' => '1001', 'KWD' => '1002'] as $currency => $id) {
+        ($this->order)(['localId' => $id, 'customer' => efakturaPerson(), 'currency' => $currency, 'lines' => [efakturaLine(['currency' => $currency])]]);
+        ($this->deliver)(['currency' => $currency, 'orderId' => $id, 'factId' => 'fact-' . $currency]);
+        $invoice = array_values(array_filter($this->fake->invoices(), static fn (array $i) => $i['currency'] === $currency))[0];
+        $paid[$currency] = [$invoice['status'], array_column($this->fake->invoice($invoice['id'])['payments'], 'amount'), $invoice['total']];
+    }
+
+    expect($paid)->toBe(['JPY' => ['paid', [12300.0], 12300.0], 'KWD' => ['paid', [12.3], 12.3]]);
+});
+
 it('issues one credit note per refund ref: a redelivery adds none, two refunds of the same amount and day add two', function () {
     ($this->paid)();
 
