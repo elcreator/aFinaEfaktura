@@ -102,14 +102,18 @@ it('only issues the credit note of an invoice that never went through Peppol, in
     ($this->setUp)(['invoice' => ['scope' => 'all']]);
     ($this->order)(['customer' => efakturaPerson()]);
     ($this->deliver)();
+    efakturaFreeze($this->fake, '2026-12-20T10:00:00Z');
 
-    $outcome = ($this->refund)(['amount' => 2000]);
+    $outcome = ($this->refund)(['amount' => 2000, 'refundedAt' => '2026-12-20T09:00:00.000Z']);
     $credit = ($this->credits)()[0];
     $document = $this->s['queries']->find($outcome->receipt['document_id']);
 
     expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and($outcome->receipt)->not->toHaveKey('sent')
         ->and($credit['peppol_status'])->toBe('not_sent')
+        // Issued today, with the supply date of the invoice it corrects (LB-SK-VAT-74-3C).
+        ->and([$credit['issue_date'], $credit['delivery_date']])->toBe(['2026-12-20', ($this->invoice)()['delivery_date']])
+        ->and(($this->invoice)()['delivery_date'])->toBe('2026-12-08')
         // 16.26 net + 23 % VAT (3.74) is exactly the refunded 20.00.
         ->and([$credit['items'][0]['unit_price'], $credit['total']])->toBe(['16.26', 20.0])
         ->and($this->fake->calls('POST', 'peppol/send/' . $credit['id']))->toBe([])

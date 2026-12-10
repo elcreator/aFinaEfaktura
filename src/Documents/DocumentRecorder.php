@@ -199,8 +199,8 @@ final class DocumentRecorder
     /**
      * Records a credit note (spec §15.1): `credit_note` in the format of the invoice it corrects, linked to the order,
      * `corrects` the invoice's document and `refund` the payment, to the buyer the invoice was issued to. No deadline
-     * is stamped (no credit note deadline is sourced yet: LB-SK-VAT-CORRECTION). The order's invoice reference is
-     * never touched. Idempotent by efaktura.sk's id.
+     * is stamped: the credit note is issued when the refund arrives (LB-SK-VAT-73-1E, LB-SK-VAT-85O-6C). The order's
+     * invoice reference is never touched. Idempotent by efaktura.sk's id.
      *
      * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE, INVOICE_DATE_UNKNOWN, ISSUED_RECIPIENT_UNKNOWN
      */

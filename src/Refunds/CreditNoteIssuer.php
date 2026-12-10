@@ -226,8 +226,9 @@ final class CreditNoteIssuer
             'original_invoice_id' => (string) $original['id'],
             'prices_include_vat' => $gross,
             'issue_date' => $this->clock->now()->setTimezone($zone)->format('Y-m-d'),
-            // The day the refund happened: the event the correction stands for (LB-SK-VAT-CORRECTION, unverified).
-            'delivery_date' => $part->refundedAt->setTimezone($zone)->format('Y-m-d'),
+            // A corrective invoice keeps the supply date of the invoice it changes (LB-SK-VAT-74-3C).
+            'delivery_date' => is_string($original['delivery_date'] ?? null) && $original['delivery_date'] !== ''
+                ? substr($original['delivery_date'], 0, 10) : $part->refundedAt->setTimezone($zone)->format('Y-m-d'),
             'items' => [[
                 'description' => $this->lineName($connection, is_string($original['language'] ?? null) ? $original['language'] : null),
                 'quantity' => '1',
