@@ -231,6 +231,28 @@ it('ends a refund part whose REFUND_NO_INVOICE review was raised even when its p
         ->and(($this->reviews)('REFUND_NO_INVOICE'))->toBe(1);
 });
 
+it('issues no credit note for a reviewed refund part once its invoice appears, nor parks it on the invoice\'s send', function () {
+    $raise = function (): void {
+        $part = \Elcreator\aFinaEfaktura\Refunds\RefundPart::fromEvent(efakturaRefunded())[0];
+        $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', CreditNoteIssuer::reviewSubject($part), ['order_id' => '1001']);
+    };
+    ($this->order)();
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    $raise();
+    $unsent = ($this->refund)();
+    ($this->setUp)();
+    ($this->paid)();
+    $raise();
+    $invoiced = ($this->refund)();
+
+    expect([$unsent->kind, $invoiced->kind])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and($unsent->receipt)->toMatchArray(['skipped' => 'reviewed', 'order_local_id' => '1001'])
+        ->and($invoiced->receipt)->toMatchArray(['skipped' => 'reviewed', 'invoice_id' => ($this->invoice)()['id']])
+        ->and(($this->credits)())->toBe([])
+        ->and(DB::table(CreditNotes::TABLE)->count())->toBe(0);
+});
+
 it('parks a refund before any invoice while the order may still be invoiced: outside Peppol, cancelled or deleted', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
     ($this->order)(['customer' => efakturaPerson()]);

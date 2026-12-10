@@ -379,7 +379,7 @@ return [
     'remedy_refund_exceeds_invoice' => 'Compare the refunds with the invoice and its credit notes in efaktura.sk; credit any rest by hand, then resolve the review.',
     'remedy_refund_currency_mismatch' => 'Issue the credit note in efaktura.sk by hand in the invoice currency, then resolve the review.',
     'remedy_refund_total_mismatch' => 'Compare the credit note with the refund in efaktura.sk and correct it with your accountant, then resolve the review.',
-    'remedy_refund_no_invoice' => 'If the order was invoiced after all, redeliver the refund or issue the credit note in efaktura.sk by hand; otherwise nothing is owed. Then resolve the review.',
+    'remedy_refund_no_invoice' => 'If the order was invoiced after all, issue the credit note in efaktura.sk by hand: the package issues none for this refund any more. Then resolve the review.',
     'remedy_cancel_unsent_invoice' => 'Decide with your accountant: cancel the invoice in efaktura.sk (storno is allowed while it is unpaid and unsent) or keep it, then resolve the review.',
     'remedy_cancel_sent_invoice' => 'A sent invoice is never cancelled: issue a credit note (refund the payment, or create it in efaktura.sk), then resolve the review.',
 ];

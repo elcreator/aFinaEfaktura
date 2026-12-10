@@ -528,8 +528,9 @@ Each review is raised once per invoice; a later update of the order does not rai
   never issues under `manual`) waits the full `refunds.no_invoice_review_days` before its review; a shop with many
   refunds of uninvoiced orders sees one `REFUND_NO_INVOICE` per order and connection (each connection of a shop
   with several consumes every refund: `not_peppol` on the routed one, `routed_elsewhere` on the others until the
-  order is pinned). An invoice created after that review gets no credit note by itself: redeliver the refund (or
-  credit it in efaktura.sk) and resolve the review.
+  order is pinned). An invoice created after that review gets no credit note by itself, also not from a refund of
+  several orders still waiting on another order (a credit note issued by hand is never doubled): credit it in
+  efaktura.sk and resolve the review.
 - The reason of a waiting refund (`not_peppol`, `routed_elsewhere`, `order_cancelled`) is read from the current
   order, buyer, routing rules and settings, not from those at the capture; only the route pin, stored before an
   invoice is created, is a durable decision. The reason only labels the wait and the review; it never acks a refund.

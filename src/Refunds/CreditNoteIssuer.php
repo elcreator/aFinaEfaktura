@@ -46,7 +46,8 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * - The invoice is found by the order's reference, never by reading the order (a refunded order is usually
  *   cancelled). No reference: the refund waits on the order (a create may have landed, or the capture is not
  *   processed yet) unless the order can never be invoiced here (another environment, pinned to another
- *   connection): `skipped: no_invoice`. A wait past `refunds.no_invoice_review_days` is REFUND_NO_INVOICE.
+ *   connection): `skipped: no_invoice`. A wait past `refunds.no_invoice_review_days` is REFUND_NO_INVOICE, after which
+ *   the refund gets no credit note by itself (`skipped: reviewed`), even once its invoice appears.
  * - A pending create of the refund is recovered first. For a new credit note the invoice is read fresh: a cancelled
  *   one is skipped, another currency is a review. The refunds of one invoice never add up past its total
  *   (REFUND_EXCEEDS_INVOICE): the amount is reserved before the send.
@@ -125,15 +126,21 @@ final class CreditNoteIssuer
             throw $wait;
         }
 
+        $row = $this->notes->find($connection, $part->ref);
+        // A pending create (it may have landed) is recovered first; the checks below are for a new credit note only.
+        $fresh = $row === null || $row->status === CreditNotes::FAILED;
+
+        // After REFUND_NO_INVOICE a person credits or settles the refund: a later invoice never gets a second one.
+        if ($fresh && $this->reviewed($connection, $part)) {
+            return ['skipped' => 'reviewed', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
+        }
+
         $invoiceDocument = is_string($meta['document_id'] ?? null) && $meta['document_id'] !== '' ? $meta['document_id'] : null;
 
         if ($invoiceDocument === null) {
             throw new WaitingFor(WaitingFor::AWAITING_INVOICE, "Invoice {$invoice->label()} of order {$part->orderLocalId} is not recorded in aFina yet; its refund is credited once it is.", [$orderSubject]);
         }
 
-        $row = $this->notes->find($connection, $part->ref);
-        // A pending create (it may have landed) is recovered first; the checks below are for a new credit note only.
-        $fresh = $row === null || $row->status === CreditNotes::FAILED;
         $peppol = $fresh ? $this->channel($connection, $part, $invoice, $meta, $invoiceDocument, $orderSubject) : null;
 
         if ($peppol === true) {
