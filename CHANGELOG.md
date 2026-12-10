@@ -9,8 +9,8 @@ All notable changes to this package are recorded here. The format follows
 
 - Refunds without an invoice (EF08c): a refund of a cancelled or deleted order, of a buyer outside Peppol or of an
   order routed elsewhere by the current rules is no longer acknowledged as `no_invoice`, as an invoice may still be
-  created for it (also by a worker that read the order before the change); it waits on the order. Only an order
-  unknown to the shop, of another environment or pinned to another connection is skipped. A refund that waited
+  created for it (also by a worker that read the order before the change), nor one of an order unknown to the
+  shop; it waits on the order. Only an order of another environment or pinned to another connection is skipped. A refund that waited
   longer than the new setting `refunds.no_invoice_review_days` (30, kept a day short of the kernel's park limit)
   ends as the new review `REFUND_NO_INVOICE` instead of the kernel's `PARKED_EXPIRED`. Tests for a three-decimal
   currency (KWD) through the refund path and for the fake's payments outside EUR.

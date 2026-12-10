@@ -185,7 +185,7 @@ it('raises REFUND_MIXED_RATES for an invoice of several rates and issues nothing
         ->and(DB::table(CreditNotes::TABLE)->count())->toBe(0);
 });
 
-it('skips a refund of an order without an invoice, and of an invoice cancelled in efaktura.sk', function () {
+it('parks a refund of an order unknown to the shop, and skips one of an invoice cancelled in efaktura.sk', function () {
     $none = ($this->refund)();
     ($this->setUp)(['invoice' => ['scope' => 'all']]);
     ($this->order)(['customer' => efakturaPerson()]);
@@ -195,7 +195,9 @@ it('skips a refund of an order without an invoice, and of an invoice cancelled i
 
     $cancelled = ($this->refund)();
 
-    expect($none->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'order_not_found'])
+    // A hard-deleted order may still be invoiced by a worker that read it before; only the review ends the wait.
+    expect([$none->kind, $none->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_INVOICE'])
+        ->and($none->error)->toContain('(order_not_found)')
         ->and($cancelled->receipt)->toMatchArray(['skipped' => 'invoice_cancelled'])
         ->and(($this->credits)())->toBe([]);
 });
@@ -261,7 +263,20 @@ it('keeps a refund parked when the order is cancelled while an invoice worker st
         ->and(($this->credits)())->toHaveCount(1);
 });
 
-it('skips a refund before any invoice only for an order pinned to another connection, unknown to the shop or of another environment', function () {
+it('parks a refund of an order routed to another connection by the current rules, and skips it once pinned there', function () {
+    $other = efakturaBareConnection('org_other_demo');
+    ($this->setUp)(['routing' => ['rules' => [['match' => [], 'connection' => 'org_other_demo']]]]);
+    $order = ($this->order)();
+    $routed = ($this->refund)();
+    $this->s['router']->pin($order, new \Elcreator\aFinaEfaktura\Routing\RouteDecision($other->id(), 'rule:0'));
+    $pinned = ($this->refund)();
+
+    expect([$routed->kind, $routed->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_INVOICE'])
+        ->and($routed->error)->toContain('(routed_elsewhere)')
+        ->and($pinned->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'other_connection']);
+});
+
+it('skips a refund before any invoice only for an order pinned to another connection or of another environment', function () {
     $order = ($this->order)();
     $this->s['router']->pin($order, new \Elcreator\aFinaEfaktura\Routing\RouteDecision('0192a4f0-7c1e-7d3a-9b1e-0000000000ee', 'rule'));
     $pinned = ($this->refund)();
@@ -270,7 +285,7 @@ it('skips a refund before any invoice only for an order pinned to another connec
 
     expect($pinned->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'other_connection'])
         ->and($other->receipt)->toMatchArray(['skipped' => 'no_invoice', 'reason' => 'other_environment'])
-        ->and(CreditNoteIssuer::NEVER_INVOICED)->toBe(['order_not_found', 'other_environment', 'other_connection']);
+        ->and(CreditNoteIssuer::NEVER_INVOICED)->toBe(['other_environment', 'other_connection']);
 });
 
 it('parks a refund before any invoice on an unknown Peppol decision, whether it would be held or issue nothing', function () {

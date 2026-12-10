@@ -45,8 +45,8 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *
  * - The invoice is found by the order's reference, never by reading the order (a refunded order is usually
  *   cancelled). No reference: the refund waits on the order (a create may have landed, or the capture is not
- *   processed yet) unless the order can never be invoiced here (unknown to the shop, another environment, pinned to
- *   another connection): `skipped: no_invoice`. A wait past `refunds.no_invoice_review_days` is REFUND_NO_INVOICE.
+ *   processed yet) unless the order can never be invoiced here (another environment, pinned to another
+ *   connection): `skipped: no_invoice`. A wait past `refunds.no_invoice_review_days` is REFUND_NO_INVOICE.
  * - A pending create of the refund is recovered first. For a new credit note the invoice is read fresh: a cancelled
  *   one is skipped, another currency is a review. The refunds of one invoice never add up past its total
  *   (REFUND_EXCEEDS_INVOICE): the amount is reserved before the send.
@@ -68,8 +68,11 @@ final class CreditNoteIssuer
     public const SIGN_NEGATIVE = 'negative';
     private const BUYER_KEYS = ['name', 'ico', 'dic', 'ic_dph', 'address', 'email', 'phone', 'made_up_details'];
     private const HEADER_KEYS = ['currency', 'exchange_rate', 'language', 'payment_method', 'exemption_reason', 'order_number'];
-    /** The reasons that rule out an invoice here for good; any other reason (cancelled, outside Peppol, routed elsewhere) may change. */
-    public const NEVER_INVOICED = ['order_not_found', 'other_environment', 'other_connection'];
+    /**
+     * The reasons that rule out an invoice here for good. Any other may change (cancelled, outside Peppol, routed
+     * elsewhere) or race a worker that read the order before (cancelled, deleted, gone from the shop).
+     */
+    public const NEVER_INVOICED = ['other_environment', 'other_connection'];
     public const REVIEW_DAYS = 30;
 
     public function __construct(
