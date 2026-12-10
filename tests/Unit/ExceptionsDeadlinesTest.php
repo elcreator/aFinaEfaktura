@@ -645,6 +645,30 @@ it('backfills the report watches later when report_days is set after the first b
         ->and(DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->count())->toBe(1);
 });
 
+it('moves the due day of open report watches when report_days changes, never of a closed one', function () {
+    ($this->setUp)(['deadlines' => ['report_days' => 5]]);
+    $this->s['orders']->put(efakturaOrder(['localId' => '1001', 'reference' => 'DEMO-1001']));
+    $this->s['orders']->put(efakturaOrder(['localId' => '1002', 'reference' => 'DEMO-1002']));
+    ($this->deliver)();
+    ($this->deliver)(['orderId' => '1002', 'factId' => 'fact-1002']);
+    $days = new \ArrayObject(['n' => 5]);
+    $package = $this->s['settings']->package();
+    $watcher = new DeadlineWatcher($this->s['holds'], $this->s['queries'], $this->s['orderRefs'], $this->s['reviews'],
+        new \Elcreator\aFinaEfaktura\Support\Settings(static fn () => ['deadlines' => ['report_days' => $days['n']]] + $package), $this->s['clock']);
+    $due = fn (string $order) => substr((string) DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->where('order_local_id', $order)->value('due_on'), 0, 10);
+
+    $watcher->run($this->s['connection']);
+    $before = [$due('1001'), $due('1002')];
+    DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->where('order_local_id', '1002')->update(['status' => HoldDeadlines::MISSED]);
+    $days['n'] = 10;
+    $watcher->run($this->s['connection']);
+
+    expect($before)->toBe(['2026-12-13', '2026-12-13'])
+        ->and($due('1001'))->toBe('2026-12-18')
+        ->and($due('1002'))->toBe('2026-12-13')
+        ->and(DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->where('order_local_id', '1001')->value('status'))->toBe(HoldDeadlines::OPEN);
+});
+
 it('backfills no watch for a settled send, nor a report deadline for a reported invoice or without report_days', function () {
     ($this->setUp)(['deadlines' => ['report_days' => 5]]);
     ($this->order)();

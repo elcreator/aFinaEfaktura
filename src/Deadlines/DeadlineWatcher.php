@@ -100,7 +100,9 @@ final class DeadlineWatcher
      * (DocumentRecorder), over every invoice the package created: `status_by` for a Peppol send efaktura.sk took
      * (K44 `submission: pending`) and has not settled, counted from that pending state, so also for a send the
      * poller's discovery has not reached yet; `report_by`, when the seller set `deadlines.report_days`, for a
-     * document not reported yet, from its issue date. Rows already there stay as they are. How many rows it wrote.
+     * document not reported yet, from its issue date. Rows already there stay as they are, except an open `report_by`
+     * written under another `deadlines.report_days`: its due day moves to the new one. Unset, report_days leaves the
+     * open `report_by` rows as they are. How many rows it wrote or moved.
      */
     public function backfill(Connection $connection): int
     {
@@ -146,7 +148,9 @@ final class DeadlineWatcher
             if ($reporting && !in_array($document->status(DocumentStatus::REPORTING), [DocumentStatus::REPORTED, DocumentStatus::REJECTED], true)) {
                 $issued = substr((string) ($invoice->issueDate ?? $row->issue_date), 0, 10);
                 $dueOn = (new \DateTimeImmutable($issued))->modify('+' . (int) $reportDays . ' days')->format('Y-m-d');
-                $written += (int) $this->holds->trackFor($connection, $source, $localId, HoldDeadlines::REPORT_BY, $dueOn, null, $document->id, $invoiceId);
+                // A watch written under another report_days moves to the new day while open.
+                $written += $this->holds->trackFor($connection, $source, $localId, HoldDeadlines::REPORT_BY, $dueOn, null, $document->id, $invoiceId)
+                    || $this->holds->reschedule($connection, $source, $localId, HoldDeadlines::REPORT_BY, $dueOn) ? 1 : 0;
             }
         }
 

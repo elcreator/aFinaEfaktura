@@ -73,6 +73,13 @@ final class HoldDeadlines
         return !$before;
     }
 
+    /** Moves the due day of the order's open deadline of `$kind` (a changed setting); a closed row keeps its day. */
+    public function reschedule(Connection $connection, string $source, string $localId, string $kind, string $dueOn): bool
+    {
+        return $this->query($connection, $source, $localId, $kind)->where('status', self::OPEN)->where('due_on', '<>', $dueOn)
+            ->update(['due_on' => $dueOn, 'updated_at' => Carbon::now()]) > 0;
+    }
+
     public function met(Connection $connection, OrderSnapshot $order): void
     {
         $this->close($connection, $order->source, $order->localId, self::ISSUE_BY, self::MET);
