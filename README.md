@@ -391,7 +391,8 @@ themselves.
 On its first run after the upgrade, the watch writes the rows of invoices already in flight, once per connection:
 `status_by` for each accepted send efaktura.sk has not settled yet, also one the poller has not found yet (from
 its send time), and, with `deadlines.report_days`, `report_by` for each issued document not yet reported (from its
-issue date). Rows already there stay. Held orders already have their `issue_by` row from the hold. An interrupted
+issue date). Rows already there stay; when `deadlines.report_days` changes, an open `report_by` moves to its issue
+date plus the new days (a closed row keeps its day; unsetting the setting leaves open rows as they are). Held orders already have their `issue_by` row from the hold. An interrupted
 pass runs again on the next run.
 
 ### Recording a state by hand
