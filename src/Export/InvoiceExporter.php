@@ -38,7 +38,6 @@ use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
 use Elcreator\aFinaEfaktura\Peppol\RecipientResult;
 use Elcreator\aFinaEfaktura\Peppol\SendWindow;
-use Elcreator\aFinaEfaktura\Support\Lang;
 use Elcreator\aFinaEfaktura\Routing\RouteDecision;
 use Elcreator\aFinaEfaktura\Routing\Router;
 use Elcreator\aFinaEfaktura\Support\Clock;
@@ -159,11 +158,8 @@ final class InvoiceExporter
         // The operator's alternative path for a buyer outside Peppol, read on every path that reaches here (a recovered
         // create skips issue()): never sent through Peppol.
         $decision = $peppol && ($meta['sent'] ?? false) !== true ? $this->holds->decision($connection, $order) : null;
+        $decision = ($meta['delivery_path'] ?? null) !== HoldDeadlines::ALTERNATIVE && $this->alternativeEnded($connection, $decision) ? null : $decision;
         $alternative = ($meta['delivery_path'] ?? null) === HoldDeadlines::ALTERNATIVE || ($decision['action'] ?? null) === HoldDeadlines::ALTERNATIVE;
-
-        if ($decision !== null && $decision['action'] === HoldDeadlines::ALTERNATIVE && ($meta['delivery_path'] ?? null) !== HoldDeadlines::ALTERNATIVE) {
-            $this->alternativeStillOpen($connection, $order, $decision);
-        }
         // A send refused for a buyer outside Peppol is never repeated (A.19), also once the buyer registers.
         $sending = $peppol && !$alternative && ($meta['sent'] ?? false) !== true && !$this->documents->sendRefused($connection, $documentId);
 
@@ -246,12 +242,9 @@ final class InvoiceExporter
             $participant = ParticipantId::forBuyer($buyer->ids->dic, $connection->environment())
                 ?? throw self::parked(new ReviewRequired(ReviewRequired::PEPPOL_ELIGIBILITY_UNKNOWN, "The buyer of order {$order->localId} has no DIČ for Peppol.", $subjectKey, ['fields' => ['dic']]), $wakeOn);
             $decided = $this->holds->decision($connection, $order);
+            $decided = $this->alternativeEnded($connection, $decided) ? null : $decided;
 
             if ($decided !== null) {
-                if ($decided['action'] === HoldDeadlines::ALTERNATIVE) {
-                    $this->alternativeStillOpen($connection, $order, $decided);
-                }
-
                 // The operator decided on the hold (EF07): issue whatever the lookup says now; it only adds the check.
                 try {
                     $result = $this->lookup->lookup($connection, $participant);
@@ -704,21 +697,16 @@ final class InvoiceExporter
     }
 
     /**
-     * A stored alternative decision is carried out only while the transitional regime lasts: past its end nothing is
-     * issued or recorded on that path, and the decision stays for the record.
+     * A stored alternative decision not carried out before the transitional regime ended (LB-SK-EINV-CONSENT): it is
+     * set aside and the delivery takes the Peppol path (a buyer still outside Peppol is held again, PEPPOL_NO_RECIPIENT);
+     * the decision stays on the hold row and in its review's resolution.
      *
-     * @param array<string, mixed> $decision
-     * @throws ReviewRequired ALTERNATIVE_PATH_ENDED
+     * @param array<string, mixed>|null $decision
      */
-    private function alternativeStillOpen(Connection $connection, OrderSnapshot $order, array $decision): void
+    private function alternativeEnded(Connection $connection, ?array $decision): bool
     {
-        $until = NoRecipientActions::alternativeEnded($this->settings, $connection, $this->clock->now());
-
-        if ($until !== null) {
-            throw new ReviewRequired(ReviewRequired::ALTERNATIVE_PATH_ENDED, Lang::get('review_alternative_path_ended', ['order' => $order->localId, 'date' => $until]),
-                BuyerPayload::subjectKey($order), array_filter(['order_id' => $order->localId, 'review_id' => isset($decision['review_id']) ? (string) $decision['review_id'] : null, 'due_on' => $until]),
-                true, [self::orderSubject($order)]);
-        }
+        return ($decision['action'] ?? null) === HoldDeadlines::ALTERNATIVE
+            && NoRecipientActions::alternativeEnded($this->settings, $connection, $this->clock->now()) !== null;
     }
 
     /** @param list<array<string, string>> $wakeOn */

@@ -363,8 +363,8 @@ recorded with who took it (`manager:<id>`, `mcp:<id>` or `console:<id>`):
   no Peppol send (a plain PDF is no substitute), K44 records `delivery: sent` by the operator, and the UBL
   efaktura.sk serves (a preview before `SENT`) is kept as the original. `sent` records the operator's decision to
   hand the invoice over, not its receipt; `efaktura:peppol:record … delivery delivered` records that later. The consent date may not lie in the future, and the path is refused from
-  2030-07-01 (`peppol.alternative_until`); a decision not carried out by then issues and records nothing on that path
-  and raises `ALTERNATIVE_PATH_ENDED` (the decision is kept). The package sends no e-mail and makes no second invoice: handing the
+  2030-07-01 (`peppol.alternative_until`); a decision not carried out by then is set aside (kept for the record) and the
+  delivery takes the Peppol path, holding a buyer still outside Peppol again. The package sends no e-mail and makes no second invoice: handing the
   invoice over is the operator's. No payment is posted to efaktura.sk for such an invoice
   (`PAYMENT_WITHOUT_SENT`), as a payment there follows only a confirmed send.
 

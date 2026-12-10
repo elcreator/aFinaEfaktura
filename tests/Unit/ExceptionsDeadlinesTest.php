@@ -287,6 +287,30 @@ it('rolls an alternative decision on an issued invoice back when the review\'s r
         ->and($jobs())->toBe(1);
 });
 
+it('repeats an alternative decision recorded before its review was resolved without touching what it recorded or a later delivery', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'RECEIVER_NOT_REGISTERED', 'Príjemca nie je registrovaný v sieti Peppol.'), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    $id = (int) ($this->review)('PEPPOL_NO_RECIPIENT')->id;
+    $meta = fn () => $this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder());
+    $jobs = fn () => DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->where('deduplication_key', 'like', '%:alternative')->count();
+    $document = ($this->documentOf)();
+    // A decision recorded with its review left open (as before both committed together).
+    $this->s['recorder']->alternativeDelivery($this->s['connection'], 'demo-shop', efakturaOrder()->localId, \Elcreator\aFinaEfaktura\Invoice\IssuedInvoice::fromArray((array) $meta()['invoice']),
+        $document->id, ['actor' => 'manager:7', 'at' => '2026-12-08T10:00:00+00:00'] + $this->consent, 'order:demo-shop:' . efakturaOrder()->localId);
+    $decided = $meta()['alternative'];
+    efakturaTravel($this->fake, 60);
+    $this->manual->record($this->s['connection'], $document->id, 'delivery', 'delivered', 'manager:7', 'Buyer confirmed receipt.');
+    efakturaTravel($this->fake, 60);
+
+    $done = $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $this->consent);
+
+    expect($done['review'])->toBe('resolved')
+        ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED)
+        ->and($meta()['alternative'])->toBe($decided)
+        ->and($jobs())->toBe(1);
+});
+
 it('records no alternative decision on an issued invoice whose review was closed between its check and its resolution', function () {
     ($this->order)();
     $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'RECEIVER_NOT_REGISTERED', 'Príjemca nie je registrovaný v sieti Peppol.'), 'POST', 'peppol/send/*');
@@ -434,23 +458,24 @@ it('refuses the alternative path once the transitional regime has ended', functi
         ->toThrow(LogicException::class, '2030-06-30');
 });
 
-it('issues nothing on an alternative decision whose held delivery comes after the transitional regime ended, keeping the decision', function () {
+it('sets an alternative decision aside once the transitional regime ended before the held delivery carried it out: nothing issued, the hold raised again', function () {
     efakturaFreeze($this->fake, '2030-06-30T08:00:00Z');
     $id = ($this->hold)();
     $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', ['channel' => 'email', 'basis' => 'written', 'consent_on' => '2030-06-30']);
     efakturaFreeze($this->fake, '2030-07-01T08:00:00Z');
 
     $after = ($this->deliver)();
-    $review = $this->s['reviews']->find((int) ($this->review)('ALTERNATIVE_PATH_ENDED')->id);
+    $again = ($this->review)('PEPPOL_NO_RECIPIENT');
 
-    expect([$after->kind, $after->code])->toBe([DeliveryOutcome::PARKED, 'ALTERNATIVE_PATH_ENDED'])
+    expect([$after->kind, $after->code])->toBe([DeliveryOutcome::PARKED, 'PEPPOL_NO_RECIPIENT'])
         ->and(($this->invoices)())->toBe([])
-        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([])
-        ->and($review->details)->toMatchArray(['review_id' => (string) $id, 'due_on' => '2030-06-30'])
+        ->and((int) $again->id)->not->toBe($id)
+        ->and($this->s['reviews']->find((int) $again->id)->isOpen())->toBeTrue()
+        ->and($this->s['reviews']->find($id)->resolution)->toMatchArray(['action' => 'alternative', 'path' => 'email'])
         ->and(DB::table('efaktura_deadlines')->where('kind', 'issue_by')->value('decision'))->toBe('alternative');
 });
 
-it('records no alternative delivery for a create recovered after the transitional regime ended', function () {
+it('records no alternative delivery for a create recovered after the transitional regime ended: it takes the Peppol path', function () {
     efakturaFreeze($this->fake, '2030-06-30T08:00:00Z');
     $id = ($this->hold)();
     $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', ['channel' => 'email', 'basis' => 'written', 'consent_on' => '2030-06-30']);
@@ -461,11 +486,12 @@ it('records no alternative delivery for a create recovered after the transitiona
     $recovered = ($this->deliver)();
 
     expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
-        ->and([$recovered->kind, $recovered->code])->toBe([DeliveryOutcome::PARKED, 'ALTERNATIVE_PATH_ENDED'])
+        // Issued the day before, so the Peppol send-day rule holds it now.
+        ->and([$recovered->kind, $recovered->code])->toBe([DeliveryOutcome::PARKED, 'SEND_DAY_MISSED'])
         ->and(($this->invoices)())->toHaveCount(1)
-        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([])
         ->and($this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder()))->not->toHaveKey('delivery_path')
-        ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->not->toBe(DocumentStatus::SENT);
+        ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->not->toBe(DocumentStatus::SENT)
+        ->and(DB::table('efaktura_deadlines')->where('kind', 'issue_by')->value('decision'))->toBe('alternative');
 });
 
 // ---- the deadline watch -------------------------------------------------------------------------------------

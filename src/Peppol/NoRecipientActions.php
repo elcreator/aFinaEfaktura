@@ -175,6 +175,8 @@ final class NoRecipientActions
 
             try {
                 $this->reviews->resolve($item->id, $actor, $reason, $resolution + ['invoice_id' => $invoice->id, 'document_id' => $document->id]);
+            } catch (\PDOException $e) {
+                throw $e;
             } catch (\RuntimeException $e) {
                 throw $this->reviews->find($item->id)?->isOpen() === true ? $e : new \LogicException(Lang::get('hold_review_not_open', ['id' => $item->id]), 0, $e);
             }
