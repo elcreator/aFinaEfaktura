@@ -275,6 +275,26 @@ it('recovers a credit note whose answer was lost by sending the same key and bod
         ->and($posts[count($posts) - 1]->body)->toBe($posts[count($posts) - 2]->body);
 });
 
+it('sends the buyer frozen with the draft again after a lost answer, even when the invoice\'s buyer changed since', function () {
+    ($this->paid)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices');
+
+    $lost = ($this->refund)();
+    $invoice = ($this->invoice)();
+    (fn () => $this->changeInvoice($invoice['id'], FakeEfaktura::ORG, ['customer' => ['name' => 'Renamed s.r.o.'] + $invoice['customer']]))->call($this->fake);
+    efakturaTravel($this->fake, 600);
+    $recovered = ($this->refund)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect($lost->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($recovered->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->credits)())->toHaveCount(1)
+        ->and($posts[count($posts) - 1]->body)->toBe($posts[count($posts) - 2]->body)
+        ->and($posts[count($posts) - 1]->body['customer']['name'])->toBe($invoice['customer']['name'])
+        // Once issued, the stored request keeps no buyer.
+        ->and(json_decode((string) DB::table(CreditNotes::TABLE)->value('draft'), true))->not->toHaveKey('customer');
+});
+
 it('refuses a refund whose view lacks the allocations: the minimisation policy is too narrow', function () {
     $event = efakturaRefunded();
     $payload = $event->payload;

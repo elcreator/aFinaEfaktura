@@ -47,8 +47,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * - One line `refunds.line_name` of the refunded gross at the invoice's only VAT rate and treatment, in its price
  *   mode. Several rates or treatments: REFUND_MIXED_RATES, also when the refund names lines (no invoice item carries
  *   the order line it came from, so lines are never guessed: KR-50).
- * - The draft (without the buyer, copied from the invoice) is frozen with the reservation and sent again unchanged
- *   under the same `Idempotency-Key` while efaktura.sk keeps it; after that the credit notes of the invoice are read.
+ * - The whole request (the buyer copied from the invoice included) is frozen with the reservation and sent again
+ *   unchanged under the same `Idempotency-Key` while efaktura.sk keeps it; after that the credit notes of the invoice
+ *   are read.
  * - Recorded in K44 as `credit_note` linked `corrects` to the invoice's document and `refund` to the payment; sent
  *   through Peppol when the invoice was (A.29), else only issued like the invoice. A new Peppol credit note waits
  *   for the send window (SendWindow), so it is issued and sent on one day.
@@ -107,7 +108,6 @@ final class CreditNoteIssuer
         }
 
         $row = $this->notes->find($connection, $part->ref);
-        $original = null;
         $peppol = ($meta['sent'] ?? false) === true;
 
         if ($peppol && ($row === null || $row->status === CreditNotes::FAILED)) {
@@ -123,7 +123,7 @@ final class CreditNoteIssuer
             }
         }
 
-        $credit = $row->creditNote ?? $this->create($connection, $part, $row, $original ?? (array) $client->get('invoices/' . rawurlencode($invoice->id))->data, $client, $subjectKey);
+        $credit = $row->creditNote ?? $this->create($connection, $part, $row, $client);
         $receipt = ['order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id, 'credit_note_id' => $credit->id, 'number' => $credit->label()];
 
         if ($credit->totalMinor === null || abs($credit->totalMinor) !== $part->money->amount_minor) {
@@ -183,7 +183,7 @@ final class CreditNoteIssuer
     }
 
     /**
-     * The frozen part of the request: everything but the buyer.
+     * The frozen request, buyer included: a retry under the same key never rebuilds it from the invoice as it is then.
      *
      * @param array<string, mixed> $original
      * @param array<string, mixed> $details
@@ -224,6 +224,9 @@ final class CreditNoteIssuer
         $sign = $this->settings->get($connection, 'refunds.amount_sign', self::SIGN_POSITIVE) === self::SIGN_NEGATIVE ? -1 : 1;
         $zone = $this->settings->timeZone($connection);
         $header = array_intersect_key($original, array_flip(self::HEADER_KEYS));
+        $buyer = isset($original['customer']['name']) && is_array($original['customer'])
+            ? ['customer' => array_intersect_key($original['customer'], array_flip(self::BUYER_KEYS))]
+            : ['customer_id' => $original['customer']['id'] ?? $original['customer_id'] ?? null];
 
         return array_filter($header + [
             // As every sandbox invoice (A.21): the copied buyer is checked against the register otherwise.
@@ -242,20 +245,14 @@ final class CreditNoteIssuer
                 'unit' => $unit ?? 'ks',
                 ($gross ? 'unit_price_gross' : 'unit_price') => self::decimal($sign * $amount),
             ] + $tax],
-        ];
+        ] + $buyer;
     }
 
-    /**
-     * @param array<string, mixed> $original
-     * @throws EfakturaException
-     */
-    private function create(Connection $connection, RefundPart $part, CreditNote $row, array $original, EfakturaClient $client, string $subjectKey): IssuedInvoice
+    /** @throws EfakturaException */
+    private function create(Connection $connection, RefundPart $part, CreditNote $row, EfakturaClient $client): IssuedInvoice
     {
         $key = self::key($connection, $part->ref, $row->attempt);
-        $buyer = isset($original['customer']['name']) && is_array($original['customer'])
-            ? ['customer' => array_intersect_key($original['customer'], array_flip(self::BUYER_KEYS))]
-            : ['customer_id' => $original['customer']['id'] ?? $original['customer_id'] ?? null];
-        $body = $row->draft + $buyer;
+        $body = $row->draft;
         $request = new OperationRequest(
             idempotencyKey: $key,
             class: OperationClass::FINANCIAL_WRITE,

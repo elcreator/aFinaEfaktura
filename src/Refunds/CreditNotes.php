@@ -83,13 +83,14 @@ final class CreditNotes
 
     public function created(CreditNote $row, IssuedInvoice $credit): void
     {
-        $this->update($row, ['status' => self::CREATED, 'credit_note_id' => $credit->id, 'credit_note' => json_encode($credit->toArray(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)]);
+        $this->update($row, ['status' => self::CREATED, 'credit_note_id' => $credit->id, 'credit_note' => json_encode($credit->toArray(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            'draft' => self::withoutBuyer($row)]);
     }
 
     /** A refusal proven not sent: the amount is released until the part is tried again. */
     public function failed(CreditNote $row): void
     {
-        $this->db()->table(self::TABLE)->where('id', $row->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'updated_at' => Carbon::now()]);
+        $this->db()->table(self::TABLE)->where('id', $row->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]);
     }
 
     public function documented(CreditNote $row, string $documentId): void
@@ -118,6 +119,12 @@ final class CreditNotes
     private function update(CreditNote $row, array $values): void
     {
         $this->db()->table(self::TABLE)->where('id', $row->id)->update($values + ['updated_at' => Carbon::now()]);
+    }
+
+    /** The buyer is kept only while the same request may be sent again. */
+    private static function withoutBuyer(CreditNote $row): string
+    {
+        return json_encode(array_diff_key($row->draft, ['customer' => true, 'customer_id' => true]), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     }
 
     private function db(): ConnectionInterface
