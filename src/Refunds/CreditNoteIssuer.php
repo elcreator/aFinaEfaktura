@@ -42,8 +42,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * - The invoice is found by the order's reference, never by reading the order (a refunded order is usually
  *   cancelled); no reference: `skipped: no_invoice`, unless a create may have landed or the invoice is not recorded
  *   in K44 yet (the delivery waits on the order).
- * - The invoice is read fresh: a cancelled one is skipped, another currency is a review. The refunds of one
- *   invoice never add up past its total (REFUND_EXCEEDS_INVOICE): the amount is reserved before the send.
+ * - A pending create of the refund is recovered first. For a new credit note the invoice is read fresh: a cancelled
+ *   one is skipped, another currency is a review. The refunds of one invoice never add up past its total
+ *   (REFUND_EXCEEDS_INVOICE): the amount is reserved before the send.
  * - One line `refunds.line_name` of the refunded gross at the invoice's only VAT rate and treatment, in its price
  *   mode. Several rates or treatments: REFUND_MIXED_RATES, also when the refund names lines (no invoice item carries
  *   the order line it came from, so lines are never guessed: KR-50).
@@ -108,13 +109,15 @@ final class CreditNoteIssuer
         }
 
         $row = $this->notes->find($connection, $part->ref);
+        // A pending create (it may have landed) is recovered first; the checks below are for a new credit note only.
+        $fresh = $row === null || $row->status === CreditNotes::FAILED;
         $peppol = ($meta['sent'] ?? false) === true;
 
-        if ($peppol && ($row === null || $row->status === CreditNotes::FAILED)) {
+        if ($peppol && $fresh) {
             $this->window->beforeCreate($connection); // only before a create that cannot have landed
         }
 
-        if ($row === null || $row->status !== CreditNotes::CREATED) {
+        if ($fresh) {
             $original = (array) $client->get('invoices/' . rawurlencode($invoice->id))->data;
             $row = $this->reserve($connection, $part, $invoice, $original, $subjectKey);
 
@@ -164,6 +167,12 @@ final class CreditNoteIssuer
         $details = ['order_id' => $part->orderLocalId, 'invoice_id' => $invoice->id, 'amount_minor' => $part->money->amount_minor];
 
         if ($current->status === 'cancelled') {
+            $live = $this->notes->find($connection, $part->ref);
+
+            if ($live !== null && $live->status !== CreditNotes::FAILED) {
+                return $live; // reserved by another worker meanwhile: it may have landed, so it is recovered
+            }
+
             return ['skipped' => 'invoice_cancelled', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
         }
 

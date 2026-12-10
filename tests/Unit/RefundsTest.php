@@ -320,6 +320,27 @@ it('adopts no credit note found by amount while another refund of the same amoun
         ->and($adopted->receipt['credit_note_id'] ?? null)->toBe(($this->credits)()[0]['id']);
 });
 
+it('recovers a credit note whose answer was lost before it looks at an invoice cancelled since', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all']]);
+    ($this->order)(['customer' => efakturaPerson()]);
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'invoices/*/payments');
+    ($this->deliver)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    $lost = ($this->refund)();
+    efakturaFake($this->fake, 'PATCH', 'invoices/' . ($this->invoice)()['id'] . '/status', ['status' => 'cancelled']);
+    efakturaTravel($this->fake, 600);
+
+    $recovered = ($this->refund)();
+
+    expect($lost->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($recovered->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($recovered->receipt)->not->toHaveKey('skipped')
+        ->and($recovered->receipt['credit_note_id'] ?? null)->toBe(($this->credits)()[0]['id'])
+        ->and(($this->invoice)()['status'])->toBe('cancelled')
+        ->and(($this->credits)())->toHaveCount(1)
+        ->and(DB::table(CreditNotes::TABLE)->value('status'))->toBe(CreditNotes::CREATED);
+});
+
 it('refuses a refund whose view lacks the allocations: the minimisation policy is too narrow', function () {
     $event = efakturaRefunded();
     $payload = $event->payload;
