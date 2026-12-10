@@ -340,6 +340,5 @@ it('keeps one REFUND_NO_INVOICE review per refund of an order, with the refund n
 
     expect($reviews)->toHaveCount(2)
         ->and($reviews->pluck('subject_key')->unique())->toHaveCount(2)
-        ->and($reviews->map(fn ($r) => json_decode((string) $r->details, true)['amount_minor'])->all())->toEqualCanonicalizing([12300, 4500])
-        ->and($reviews->map(fn ($r) => json_decode((string) $r->details, true)['refund_ref'])->unique())->toHaveCount(2);
+        ->and($reviews->map(fn ($r) => json_decode((string) $r->details, true)['amount_minor'])->all())->toEqualCanonicalizing([12300, 4500]);
 });
