@@ -39,7 +39,9 @@ use Illuminate\Support\Facades\DB;
  * later redelivery or `efaktura:invoice` all issue by it.
  *
  * After the invoice is issued (its delivery failed): only `alternative`, applied to the issued document at once;
- * `recheck` only tells (an issued invoice is never sent again, A.19).
+ * `recheck` only tells (an issued invoice is never sent again, A.19). An issued invoice never sent (reason `alternative_ended`: its
+ * alternative decision ended before it was carried out) is resolved by a `recheck` that finds the buyer, unless
+ * efaktura.sk refused its send; the woken delivery looks the buyer up again before it sends.
  */
 final class NoRecipientActions
 {
@@ -94,7 +96,8 @@ final class NoRecipientActions
             ?? throw new \LogicException(Lang::get('hold_no_participant'));
         $result = $this->lookup->lookup($connection, $participant, true);
 
-        if (self::issued($item)) {
+        if (self::issued($item) && !($result->found() && ($item->details['reason'] ?? null) === 'alternative_ended'
+            && !$this->recorder->sendRefused($connection, (string) ($item->details['document_id'] ?? '')))) {
             // Information only: an issued invoice is not sent again (A.19).
             return ['action' => self::RECHECK, 'outcome' => $result->outcome, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
         }

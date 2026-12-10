@@ -516,14 +516,17 @@ it('holds an invoice issued under an alternative decision set aside before it wa
         ->and(($this->invoices)())->toHaveCount(1)
         ->and((int) $review->id)->not->toBe($id)
         ->and($item->isOpen())->toBeTrue()
-        ->and($item->details)->toMatchArray(['peppol_id' => '9915:2099000001', 'order_id' => '1001', 'actions' => NoRecipientActions::AFTER_ISSUE])
+        ->and($item->details)->toMatchArray(['peppol_id' => '9915:2099000001', 'order_id' => '1001', 'reason' => 'alternative_ended', 'actions' => NoRecipientActions::AFTER_ISSUE])
         ->and($item->details['invoice_id'] ?? null)->toBeString();
 
     $this->fake->registerParticipant(...EF07_PARTICIPANTS);
+    $done = $this->actions->recheck((int) $review->id, 'manager:7', 'The buyer registered.');
     ($this->deliver)();
     ($this->deliver)();
 
-    expect($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
+    expect($done)->toMatchArray(['outcome' => 'found', 'review' => 'resolved'])
+        ->and($this->s['reviews']->find((int) $review->id)->isOpen())->toBeFalse()
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1)
         ->and(($this->invoices)())->toHaveCount(1);
 });
 

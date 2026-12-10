@@ -510,7 +510,7 @@ final class InvoiceExporter
         throw new ReviewRequired(ReviewRequired::PEPPOL_NO_RECIPIENT, "The buyer of order {$order->localId} is not found registered in Peppol" . ($participant !== null ? " ({$participant})" : '')
             . "; invoice {$invoice->label()} stays issued and was not sent: its alternative path ended before it was carried out. Re-check the buyer (efaktura:hold).",
             BuyerPayload::subjectKey($order), array_filter(['invoice_id' => $invoice->id, 'document_id' => $documentId, 'peppol_id' => $participant !== null ? (string) $participant : null,
-                'order_id' => $order->localId, 'actions' => NoRecipientActions::AFTER_ISSUE], static fn ($v) => $v !== null), true, [self::orderSubject($order)]);
+                'order_id' => $order->localId, 'reason' => 'alternative_ended', 'actions' => NoRecipientActions::AFTER_ISSUE], static fn ($v) => $v !== null), true, [self::orderSubject($order)]);
     }
 
     /** @param list<array<string, string>> $wakeOn */
