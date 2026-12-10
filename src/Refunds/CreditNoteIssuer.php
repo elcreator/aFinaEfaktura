@@ -27,6 +27,7 @@ use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Orders\OrderReader;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
+use Elcreator\aFinaEfaktura\Peppol\SendWindow;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Clock;
 use Elcreator\aFinaEfaktura\Support\Keys;
@@ -48,7 +49,8 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * - The draft (without the buyer, copied from the invoice) is frozen with the reservation and sent again unchanged
  *   under the same `Idempotency-Key` while efaktura.sk keeps it; after that the credit notes of the invoice are read.
  * - Recorded in K44 as `credit_note` linked `corrects` to the invoice's document and `refund` to the payment; sent
- *   through Peppol when the invoice was (A.29), else only issued like the invoice.
+ *   through Peppol when the invoice was (A.29), else only issued like the invoice. A new Peppol credit note waits
+ *   for the send window (SendWindow), so it is issued and sent on one day.
  */
 final class CreditNoteIssuer
 {
@@ -69,6 +71,7 @@ final class CreditNoteIssuer
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly SendWindow $window,
     ) {
     }
 
@@ -104,6 +107,11 @@ final class CreditNoteIssuer
 
         $row = $this->notes->find($connection, $part->ref);
         $original = null;
+        $peppol = ($meta['sent'] ?? false) === true;
+
+        if ($peppol && ($row === null || $row->status === CreditNotes::FAILED)) {
+            $this->window->beforeCreate($connection); // only before a create that cannot have landed
+        }
 
         if ($row === null || $row->status !== CreditNotes::CREATED) {
             $original = (array) $client->get('invoices/' . rawurlencode($invoice->id))->data;
@@ -125,7 +133,6 @@ final class CreditNoteIssuer
         }
 
         $row = $this->notes->reload($row);
-        $peppol = ($meta['sent'] ?? false) === true;
         $documentId = $row->documentId ?? $this->documents->recordCreditNote($connection, $part->commerceSource, $part->orderLocalId, $credit, $invoiceDocument, $peppol, $part->paymentId);
 
         if ($row->documentId === null) {

@@ -196,6 +196,17 @@ it('sends negative prices under refunds.amount_sign = negative and keeps K44 tot
         ->and($this->s['queries']->find($outcome->receipt['document_id'])->totals->total->amount_minor)->toBe(12300);
 });
 
+it('issues no Peppol credit note after the send cut-off: it waits for 00:05', function () {
+    ($this->paid)();
+    efakturaFreeze($this->fake, '2026-12-08T22:45:00Z'); // 23:45 in Bratislava
+
+    $late = ($this->refund)();
+
+    expect([$late->kind, $late->code])->toBe([DeliveryOutcome::RETRY, 'deferred'])
+        ->and(($this->credits)())->toBe([])
+        ->and(DB::table(CreditNotes::TABLE)->count())->toBe(0);
+});
+
 it('releases the amount of a credit note efaktura.sk refused and issues it when the part is tried again', function () {
     ($this->paid)();
     $this->fake->switch('credit_note_sign', 'negative');

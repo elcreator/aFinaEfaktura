@@ -664,7 +664,7 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
         static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance']);
     $s['creditNotes'] = new \Elcreator\aFinaEfaktura\Refunds\CreditNotes();
     $s['credits'] = new \Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer($s['runner'], $s['creditNotes'], $s['orderRefs'], $s['issuer'], $s['recorder'], $s['sender'], $s['reader'],
-        $s['reviews'], $s['settings'], $s['clock']);
+        $s['reviews'], $s['settings'], $s['clock'], $s['window']);
     $s['delivery'] = new \Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaEfaktura\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['credits'],
         new \Elcreator\aFinaEfaktura\Refunds\OrderCancellations($s['orderRefs'], $s['reviews']));
