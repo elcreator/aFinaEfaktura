@@ -145,8 +145,40 @@ it('skips a refund of an order without an invoice, and of an invoice cancelled i
 
     $cancelled = ($this->refund)();
 
-    expect($none->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001'])
+    expect($none->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'order_not_found'])
         ->and($cancelled->receipt)->toMatchArray(['skipped' => 'invoice_cancelled'])
+        ->and(($this->credits)())->toBe([]);
+});
+
+it('parks a refund delivered before its capture on the order and credits it once the invoice is recorded', function () {
+    ($this->order)();
+
+    $early = ($this->refund)();
+    ($this->deliver)();
+    efakturaRunOriginalJob($this->s);
+    ($this->deliver)();
+    $later = ($this->refund)();
+
+    expect($early->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($early->code)->toBe('AWAITING_INVOICE')
+        ->and(array_map(static fn ($w) => is_array($w) ? $w : $w->toArray(), $early->wakeOn))->toContain(['source' => EFAKTURA_TEST_SOURCE, 'entity_type' => 'order', 'entity_id' => '1001'])
+        ->and($later->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($later->receipt)->toHaveKey('credit_note_id')
+        ->and(($this->credits)())->toHaveCount(1);
+});
+
+it('skips a refund before any invoice only when the order is known never to be invoiced here', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->order)(['customer' => efakturaPerson()]);
+    $person = ($this->refund)();
+    ($this->order)(['status' => 5]);
+    $cancelled = ($this->refund)();
+    ($this->order)(['deleted' => true]);
+    $deleted = ($this->refund)();
+
+    expect($person->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'not_peppol'])
+        ->and($cancelled->receipt)->toMatchArray(['skipped' => 'no_invoice', 'reason' => 'order_cancelled'])
+        ->and($deleted->receipt)->toMatchArray(['skipped' => 'no_invoice', 'reason' => 'order_deleted'])
         ->and(($this->credits)())->toBe([]);
 });
 

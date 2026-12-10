@@ -19,9 +19,11 @@ use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Exceptions\Conflict;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
+use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
+use Elcreator\aFinaEfaktura\Export\InvoiceExporter;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\EfakturaClient;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
@@ -41,8 +43,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * `original_invoice_id`, A.11) on the order's invoice.
  *
  * - The invoice is found by the order's reference, never by reading the order (a refunded order is usually
- *   cancelled); no reference: `skipped: no_invoice`, unless a create may have landed or the invoice is not recorded
- *   in K44 yet (the delivery waits on the order).
+ *   cancelled). No reference: the refund waits on the order (a create may have landed, or the capture is not
+ *   processed yet) unless the order is known never to be invoiced here (unknown to the shop, deleted, cancelled,
+ *   another environment or connection, outside Peppol under `peppol_only`): `skipped: no_invoice`.
  * - A pending create of the refund is recovered first. For a new credit note the invoice is read fresh: a cancelled
  *   one is skipped, another currency is a review. The refunds of one invoice never add up past its total
  *   (REFUND_EXCEEDS_INVOICE): the amount is reserved before the send.
@@ -77,6 +80,7 @@ final class CreditNoteIssuer
         private readonly Settings $settings,
         private readonly Clock $clock,
         private readonly SendWindow $window,
+        private readonly InvoiceExporter $exporter,
     ) {
     }
 
@@ -101,7 +105,14 @@ final class CreditNoteIssuer
                 throw new WaitingFor(WaitingFor::AWAITING_INVOICE, "The invoice of order {$part->orderLocalId} may be in efaktura.sk already; its refund is credited once it is known.", [$orderSubject]);
             }
 
-            return ['skipped' => 'no_invoice', 'order_local_id' => $part->orderLocalId];
+            $never = $this->neverInvoiced($connection, $part);
+
+            if ($never === null) {
+                // A refund delivered before its capture: it waits for the invoice, woken when the invoice is recorded.
+                throw new WaitingFor(WaitingFor::AWAITING_INVOICE, "Order {$part->orderLocalId} has no invoice yet; its refund is credited once the invoice is recorded.", [$orderSubject]);
+            }
+
+            return ['skipped' => 'no_invoice', 'order_local_id' => $part->orderLocalId, 'reason' => $never];
         }
 
         $invoiceDocument = is_string($meta['document_id'] ?? null) && $meta['document_id'] !== '' ? $meta['document_id'] : null;
@@ -158,6 +169,24 @@ final class CreditNoteIssuer
         }
 
         return $receipt;
+    }
+
+    /** Why the order of a refund will never have an invoice here; null when it may still get one. */
+    private function neverInvoiced(Connection $connection, RefundPart $part): ?string
+    {
+        try {
+            $order = $this->orders->snapshot($part->orderLocalId);
+        } catch (OrderRefused $e) {
+            return $e->errorCode === OrderRefused::ORDER_NOT_FOUND ? 'order_not_found' : null;
+        }
+
+        if ($order->environment !== $connection->environment()) {
+            return 'other_environment';
+        }
+
+        $state = $this->orders->state($connection, $order);
+
+        return $state !== [] ? 'order_' . $state[0] : $this->exporter->neverInvoiced($connection, $order);
     }
 
     /**

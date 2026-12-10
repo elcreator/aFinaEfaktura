@@ -351,6 +351,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             $app->make(SendWindow::class),
+            $app->make(InvoiceExporter::class),
         ));
         $this->app->singleton(OriginalFetchJob::class, static fn ($app) => new OriginalFetchJob(
             $app->make(ConnectionRepository::class),
