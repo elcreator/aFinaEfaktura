@@ -350,7 +350,10 @@ final class InvoiceExporter
             return null;
         }
 
-        return $decision->expected === false && (string) $this->settings->get($connection, 'invoice.scope', 'peppol_only') !== 'all' ? 'not_peppol' : null;
+        // As issue(): an unknown decision is held for a person while `peppol.block_on_unknown`, else issues nothing.
+        $held = $decision->unknown() && (bool) $this->settings->get($connection, 'peppol.block_on_unknown', true);
+
+        return !$decision->expected() && !$held && (string) $this->settings->get($connection, 'invoice.scope', 'peppol_only') !== 'all' ? 'not_peppol' : null;
     }
 
     /**

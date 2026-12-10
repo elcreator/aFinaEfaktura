@@ -196,6 +196,17 @@ it('skips a refund before any invoice only when the order is known never to be i
         ->and(($this->credits)())->toBe([]);
 });
 
+it('treats an unknown Peppol decision before any invoice as the exporter does: held while block_on_unknown, else no invoice', function () {
+    ($this->order)(['customer' => efakturaCustomer(['taxId' => null, 'vatId' => null])]);
+    $held = ($this->refund)();
+    ($this->setUp)(['peppol' => ['block_on_unknown' => false]]);
+    ($this->order)(['customer' => efakturaCustomer(['taxId' => null, 'vatId' => null])]);
+    $open = ($this->refund)();
+
+    expect($held->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($open->receipt)->toMatchArray(['skipped' => 'no_invoice', 'reason' => 'not_peppol']);
+});
+
 it('raises REFUND_CURRENCY_MISMATCH for a refund in another currency than the invoice', function () {
     ($this->paid)();
 
