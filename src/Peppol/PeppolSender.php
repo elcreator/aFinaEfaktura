@@ -66,10 +66,12 @@ final class PeppolSender
     }
 
     /**
+     * @param (\Closure(): void)|null $submitted what is recorded once efaktura.sk took the send, instead of the order's
+     *        invoice (a credit note keeps out of the invoice's reference and watches)
      * @return array{status: string} `queued`, `already_sent` or efaktura.sk's state found by recovery
      * @throws EfakturaException
      */
-    public function send(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): array
+    public function send(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId, ?\Closure $submitted = null): array
     {
         // Without its issue date the same-day rule cannot be checked: nothing is sent.
         if ($invoice->issueDate === null) {
@@ -160,7 +162,7 @@ final class PeppolSender
                 $this->quota->countSend($connection);
             }
 
-            $this->documents->submitted($connection, $order, $invoice, $documentId);
+            $submitted === null ? $this->documents->submitted($connection, $order, $invoice, $documentId) : $submitted();
 
             return ['status' => (string) ($result->result['status'] ?? 'queued')];
         }

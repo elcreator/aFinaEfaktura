@@ -232,6 +232,41 @@ All entries were checked on 2026-12-08 against these sources. The research was d
 - **Used in:** nothing. The package reports nothing as a recipient. If the bill is enacted, check the review texts
   that mention penalties.
 
+## LB-SK-VAT-CREDIT: credit notes for refunds and cancelled orders
+
+- **Jurisdiction:** Slovakia.
+- **Act:** SK-222-2004 (consolidated text in force from 2026-01-01; § 85o as amended by SK-385-2025).
+- **Provision and summary** (the same texts the sibling package aFinaFakturoid quotes; this package relies on its
+  check of 2026-12-08 and did not read them again):
+  - § 25 ods. 1 písm. a) and b): the tax base is corrected „pri úplnom alebo čiastočnom zrušení dodávky tovaru alebo
+    služby a pri úplnom alebo čiastočnom vrátení dodávky tovaru,“ and „pri znížení ceny tovaru alebo služby po vzniku
+    daňovej povinnosti,“. A refund therefore corrects the invoice; the package issues a credit note
+    (`type=credit_note`, A.11), never a cancellation of an issued and sent invoice.
+  - § 71 ods. 2, first sentence: „Za faktúru sa považuje aj každý doklad alebo oznámenie, ktoré mení pôvodnú faktúru
+    a osobitne a jednoznačne sa na ňu vzťahuje.“ The credit note is an e-invoice of its own: it names the original
+    (`original_invoice_id`, UBL BillingReference), is sent through Peppol when the original was, and is issued on
+    the day it is sent (LB-SK-EINV-SENDDAY).
+  - § 74 ods. 3 písm. c) (LB-SK-VAT-74-3C in aFinaFakturoid): a corrective invoice names the original and „údaje,
+    ktoré sa menia“. The package keeps the original's supply date as the credit note's `delivery_date` and dates it
+    by its actual issue. **Unverified:** whether efaktura.sk or the tax authority expect the correction's own date
+    (the refund's day) as the delivery date instead.
+  - Deadline, § 73 ods. 1 písm. e): 15 days „od konca kalendárneho mesiaca, v ktorom nastala skutočnosť rozhodná pre
+    vykonanie opravy základu dane podľa § 25 ods. 1.“ From 2027-01-01 to 2030-06-30 § 85o ods. 6 písm. c) governs
+    corrections of the mandatory e-invoices — **unverified** for its exact text (reported as running from the end
+    of the month of the corrective event).
+- **Effect in the package:** the credit note is issued when the refund arrives, so no deadline is stamped on it in
+  K44; a refund held on a review (`REFUND_MIXED_RATES`, `REFUND_EXCEEDS_INVOICE`, `REFUND_CURRENCY_MISMATCH`) is
+  for a person to credit within that period.
+- **Version relied on:** consolidated texts from 2026-01-01 and 2027-01-01.
+- **Checked:** 2026-12-08, by aFinaFakturoid's entries LB-SK-VAT-25-1, LB-SK-VAT-71-2, LB-SK-VAT-73-1E,
+  LB-SK-VAT-74-3C and LB-SK-VAT-85O-6C; the quotes are from the version in force from 2026-01-01 and were not read
+  again for this package.
+- **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf;
+  https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html#paragraf-85o
+- **Used in:** `Refunds\CreditNoteIssuer` (one credit note per refund, `delivery_date`, issue date),
+  `DocumentRecorder::recordCreditNote()` (no deadline), the reviews `REFUND_*` and `CANCEL_SENT_INVOICE`
+  (`lang/en/global.php`).
+
 ## Owner questions
 
 1. Bill NRSR-1454: was it adopted and published? If so, under which number, and does it change § 85o ods. 10 or the
@@ -240,3 +275,5 @@ All entries were checked on 2026-12-08 against these sources. The research was d
    ten days of § 73 from 2030-07-01 (LB-SK-EINV-ISSUE)?
 3. Does another channel stay open after 2030-06-30, or should `peppol.alternative_until` move
    (LB-SK-EINV-CONSENT)? The package closes it then, pending confirmation.
+4. Credit notes (LB-SK-VAT-CREDIT): the exact text of § 85o ods. 6 písm. c) for corrections from 2027-01-01, and
+   whether the credit note's `delivery_date` should be the original's supply date (as now) or the refund's day.

@@ -316,8 +316,9 @@ each order:
    An order that changed in between is never sent while the first request is uncertain: it is looked up at once.
    If the invoice is found, it is adopted and recorded in K44, and `ORDER_CHANGED_AFTER_ISSUE` names the change.
    The delivery then waits on that review: nothing is sent through Peppol and no payment is posted. Resolving or
-   dismissing the review accepts the invoice as it is, and the send and the payment follow. Correcting or cancelling
-   the invoice is planned for a later card (EF08). If the invoice is proven absent, the changed order is created anew.
+   dismissing the review accepts the invoice as it is, and the send and the payment follow. Correcting it is a credit
+   note (see [Refunds and cancelled orders](#refunds-and-cancelled-orders)). If the invoice is proven absent, the
+   changed order is created anew.
    This recovery also runs for an order cancelled or deleted since the request; such an invoice is held the same way.
    If the order cannot be read at all, or no longer builds an invoice (lines, mappings, tax, buyer), the invoice is
    looked up by the stored order number and held; it is recorded in K44 once the order can be used again.
@@ -460,6 +461,69 @@ failed delivery and the recipient check carry efaktura.sk's time, not the time t
 
 A participant event (activation failed, reception held by another provider, deactivated) sets the connection's
 health (`participant_failed`, `peppol_send_only`, `peppol_inactive`) and runs the connection check again.
+
+## Refunds and cancelled orders
+
+Every connection consumes `refunds.v1` (`PaymentRefunded`) and `orders.v1` (`OrderUpdated`), whatever its trigger.
+
+A refund becomes a credit note (`type=credit_note`, `original_invoice_id`) on the invoice of each order it returns
+money of:
+
+- The invoice is found by the order's reference, never by reading the order (a refunded order is usually
+  cancelled). Without an invoice the refund waits on the order (a refund delivered before its capture is credited
+  once the invoice is recorded), unless the order will never be invoiced here: unknown to the shop, deleted,
+  cancelled, of another environment or connection, or outside Peppol under `invoice.scope = peppol_only`, which is
+  `{skipped: no_invoice, reason}`. An invoice cancelled in efaktura.sk is skipped.
+- One credit note per refund: a refund is keyed by its fact id, so a redelivery issues nothing more, and two refunds
+  of the same amount on the same day issue two. Partial refunds add up; the one that would credit more than the
+  invoice opens `REFUND_EXCEEDS_INVOICE` and issues nothing. A refund in another currency opens
+  `REFUND_CURRENCY_MISMATCH`.
+- The credit note has one line, `refunds.line_name` in the invoice's language, of the refunded amount at the
+  invoice's VAT rate, tax treatment and price mode (for net prices, the net whose VAT gives the refund exactly), and
+  the invoice's buyer, currency, language and order number. Its `delivery_date` is the invoice's supply date
+  (LB-SK-VAT-CREDIT). The sign of its prices follows `refunds.amount_sign`.
+- The request is frozen when the refund is accepted and sent again unchanged with the same `Idempotency-Key` while
+  efaktura.sk keeps it; after that the invoice's credit notes are read. A refusal releases the amount, and the next
+  delivery tries again.
+- It is recorded in K44 as `credit_note`, in the invoice's format, linked to the order, `corrects` the invoice's
+  document and `refund` the payment, with absolute totals. A total that differs from the refund opens
+  `REFUND_TOTAL_MISMATCH`. The invoice itself is never cancelled.
+- When the invoice went through Peppol, the credit note goes too (a send of its own, one credit from 2027), after
+  the same send window as invoices; otherwise it is only issued, like the invoice.
+
+A cancelled or deleted order (`orders.cancelled_statuses`) that has an invoice follows spec §13.3; the package
+never cancels or credits on its own here (owner decision 8):
+
+| The order's invoice | What happens |
+|---|---|
+| none | nothing |
+| cancelled in efaktura.sk already | nothing |
+| paid or partially paid | nothing: the refund decides |
+| not paid, not sent | review `CANCEL_UNSENT_INVOICE`: a person may cancel it in efaktura.sk (storno) |
+| not paid, sent through Peppol | review `CANCEL_SENT_INVOICE`: a credit note is needed |
+
+Each review is raised once per invoice; a later update of the order does not raise it again.
+
+### Known limits
+
+- The refund's order lines are not used yet: aFina sends none (KR-50), and efaktura.sk's invoice items do not carry
+  the order line they came from. An invoice of several VAT rates or treatments therefore opens `REFUND_MIXED_RATES`,
+  with or without lines in the refund.
+- The operator's storno (`invoice.cancel`, `PATCH …/status`) is not offered by a command yet; cancel in efaktura.sk
+  and resolve the review.
+- A credit note's Peppol send is recorded as `submission: pending` but not watched (webhooks and polling leave it
+  and the invoice alone); the original PDF of a non-Peppol credit note is not fetched yet.
+- A credit note whose answer was lost and that efaktura.sk no longer finds by its `Idempotency-Key` is looked for
+  among the invoice's credit notes by amount; none stays in doubt without a review, several (or one that another
+  refund of the same amount still in doubt could own) open `IN_DOUBT_AMBIGUOUS`.
+- A credit note's send refused for a buyer outside Peppol goes through the invoice's refusal path; an order gone
+  from the shop after the credit note was issued keeps it unsent.
+- A refund of an order that is never invoiced although none of the reasons above says so (a trigger that never
+  fires, a Peppol decision or routing that stays unknown, an operator who never issues under `manual`) waits on the
+  order until the kernel's park deadline and then ends `PARKED_EXPIRED`, visible in the deliveries; it is never
+  acked silently.
+- How `already_paid`, the sign of the amounts and the number of credit notes per invoice behave in efaktura.sk is
+  not published (docs/efaktura-api-notes.md).
 
 ## Review queue
 

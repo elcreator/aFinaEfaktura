@@ -334,6 +334,29 @@ final class InvoiceExporter
     }
 
     /**
+     * Why this connection will never invoice an order without an invoice or a pending create, as far as is known now
+     * without a request: another connection's (routing) or no invoice outside Peppol (`invoice.scope = peppol_only`);
+     * null when it may still be invoiced, also when routing or the Peppol decision cannot tell yet.
+     */
+    public function neverInvoiced(Connection $connection, OrderSnapshot $order): ?string
+    {
+        try {
+            if (!$this->router->route($order)->isFor($connection)) {
+                return 'other_connection';
+            }
+
+            $decision = $this->eligibility->forOrder($connection, $order, $this->clock->now(), self::DOCUMENT_TYPE);
+        } catch (EfakturaException) {
+            return null;
+        }
+
+        // As issue(): an unknown decision is held for a person while `peppol.block_on_unknown`, else issues nothing.
+        $held = $decision->unknown() && (bool) $this->settings->get($connection, 'peppol.block_on_unknown', true);
+
+        return !$decision->expected() && !$held && (string) $this->settings->get($connection, 'invoice.scope', 'peppol_only') !== 'all' ? 'not_peppol' : null;
+    }
+
+    /**
      * Exports an order that invoiced() names, around the order's filters: read whatever its state, and the hold gate
      * holds a cancelled or deleted order before any send or payment. An order that cannot be read is recovered from
      * its create intent alone. Deliveries and efaktura:invoice both come this way.

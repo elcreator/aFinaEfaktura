@@ -7,6 +7,15 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- Refunds and cancelled orders (EF08): the consumer `refunds.v1` turns each order part of a `PaymentRefunded` into a
+  credit note on the order's invoice (one line at the invoice's only rate, the draft frozen per refund ref under
+  `credit.create`, refunds capped at the invoice total, K44 `credit_note` linked `corrects` and `refund`, a Peppol
+  send when the invoice went that way); `orders.v1` for every trigger, with the table of spec §13.3 for a cancelled
+  order with an invoice; the reviews `REFUND_MIXED_RATES`, `REFUND_EXCEEDS_INVOICE`, `REFUND_CURRENCY_MISMATCH`,
+  `REFUND_TOTAL_MISMATCH`, `CANCEL_UNSENT_INVOICE`, `CANCEL_SENT_INVOICE`; the table `efaktura_credit_notes`; the
+  setting `refunds.amount_sign`; the fake's credit notes, storno `PATCH invoices/{id}/status` and switch
+  `credit_note_sign`; LB-SK-VAT-CREDIT in `docs/legal-basis.md`.
+
 - Exceptions and deadlines (EF07): `efaktura:hold {review} recheck|send_anyway|alternative` for a buyer outside
   Peppol (a fresh lookup; issue and send once; another channel with the buyer's consent recorded, no Peppol send,
   `delivery: sent` by the operator and the UBL as the original, no payment posted), the decision kept with the hold
@@ -116,3 +125,9 @@ All notable changes to this package are recorded here. The format follows
 - Fake: `GET /peppol/recipient`, registered participants (`POST /__fake/participants`), exact totals in cents, the
   price key check, and the switches `vat_rounding`, `negative_lines`, `prices_include_vat_supported`,
   `exemption_reason_required` and `recipient_scope`.
+
+### Changed
+
+- EF08: an order event of a cancelled order that has an invoice raises `CANCEL_UNSENT_INVOICE` or
+  `CANCEL_SENT_INVOICE` instead of holding it on `ORDER_CHANGED_AFTER_ISSUE`; payments of such an order are still
+  held by the check before every send and payment.

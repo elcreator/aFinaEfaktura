@@ -109,6 +109,8 @@ final class FakeEfaktura
         // `line`: VAT rounded per item; `document`: per rate summary.
         'vat_rounding' => 'line',
         'negative_lines' => true,
+        // EF08: the sign of a credit note's prices (A.11 does not say): positive or negative.
+        'credit_note_sign' => 'positive',
         'prices_include_vat_supported' => true,
         'exemption_reason_required' => true,
         'exemption_reason_treatments' => 'exempt,reverse_charge',

@@ -1,0 +1,141 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Refunds;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
+use Elcreator\aFinaEfaktura\Support\Locks;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The credit notes the package issues for refunds (table `efaktura_credit_notes`), one per refund part. A row is
+ * reserved under the invoice's lock before anything is sent, so the refunds of one invoice never add up past its
+ * total; a refusal proven not sent (`failed`) releases its amount until the part is tried again.
+ */
+final class CreditNotes
+{
+    public const TABLE = 'efaktura_credit_notes';
+
+    public const PENDING = 'pending';
+    public const CREATED = 'created';
+    public const FAILED = 'failed';
+
+    public function __construct(private readonly ?string $db = null)
+    {
+    }
+
+    public function find(Connection $connection, string $refundRef): ?CreditNote
+    {
+        $row = $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('refund_ref', $refundRef)->first();
+
+        return $row === null ? null : CreditNote::hydrate($row);
+    }
+
+    /**
+     * Reserves the part's amount on the invoice, or answers why not: `exceeds` with what is refunded already when the
+     * invoice's total would be passed. A failed row of the same ref is reserved again with the next attempt and the
+     * new draft. Runs in its own transaction, outside any other, so the reservation is committed before the send.
+     *
+     * @param \Closure(): array<string, mixed> $draft built only when a reservation is made
+     * @return array{0: ?CreditNote, 1: int} the row (null when refused) and the amount refunded before this part
+     */
+    public function reserve(Connection $connection, RefundPart $part, string $invoiceId, int $invoiceTotal, \Closure $draft): array
+    {
+        return $this->db()->transaction(function () use ($connection, $part, $invoiceId, $invoiceTotal, $draft): array {
+            Locks::hold($this->db(), 'credit-notes/' . $connection->id() . '/' . rawurlencode($invoiceId));
+            $existing = $this->find($connection, $part->ref);
+
+            if ($existing !== null && $existing->status !== self::FAILED) {
+                return [$existing, 0];
+            }
+
+            $refunded = (int) $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('invoice_id', $invoiceId)
+                ->where('status', '!=', self::FAILED)->sum('amount_minor');
+
+            if ($refunded + $part->money->amount_minor > $invoiceTotal) {
+                return [null, $refunded];
+            }
+
+            $now = Carbon::now();
+            $values = ['invoice_id' => $invoiceId, 'amount_minor' => $part->money->amount_minor, 'currency' => $part->money->currency,
+                'draft' => json_encode($draft(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 'status' => self::PENDING, 'updated_at' => $now];
+
+            if ($existing !== null) {
+                $this->db()->table(self::TABLE)->where('id', $existing->id)->update($values + ['attempt' => $existing->attempt + 1]);
+            } else {
+                $this->db()->table(self::TABLE)->insert($values + [
+                    'connection_id' => $connection->id(),
+                    'environment' => $connection->environment(),
+                    'refund_ref' => $part->ref,
+                    'commerce_source' => $part->commerceSource,
+                    'order_local_id' => $part->orderLocalId,
+                    'created_at' => $now,
+                ]);
+            }
+
+            return [$this->find($connection, $part->ref), $refunded];
+        });
+    }
+
+    public function created(CreditNote $row, IssuedInvoice $credit): void
+    {
+        $this->update($row, ['status' => self::CREATED, 'credit_note_id' => $credit->id, 'credit_note' => json_encode($credit->toArray(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            'draft' => self::withoutBuyer($row)]);
+    }
+
+    /** A refusal proven not sent: the amount is released until the part is tried again. */
+    public function failed(CreditNote $row): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $row->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]);
+    }
+
+    public function documented(CreditNote $row, string $documentId): void
+    {
+        $this->update($row, ['document_id' => $documentId]);
+    }
+
+    public function sent(CreditNote $row): void
+    {
+        $this->update($row, ['sent_at' => Carbon::now()]);
+    }
+
+    /** @return list<string> the credit notes of the invoice the package holds already */
+    public function creditNoteIds(Connection $connection, string $invoiceId): array
+    {
+        return array_map('strval', $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('invoice_id', $invoiceId)
+            ->whereNotNull('credit_note_id')->pluck('credit_note_id')->all());
+    }
+
+    /** The other parts of the invoice of the same amount whose create is still unsettled: each could own a found credit note. */
+    public function rivals(Connection $connection, CreditNote $row): int
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('invoice_id', $row->invoiceId)->where('id', '!=', $row->id)
+            ->where('amount_minor', $row->amountMinor)->where('status', self::PENDING)->whereNull('credit_note_id')->count();
+    }
+
+    public function reload(CreditNote $row): CreditNote
+    {
+        return CreditNote::hydrate($this->db()->table(self::TABLE)->where('id', $row->id)->first());
+    }
+
+    /** @param array<string, mixed> $values */
+    private function update(CreditNote $row, array $values): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $row->id)->update($values + ['updated_at' => Carbon::now()]);
+    }
+
+    /** The buyer is kept only while the same request may be sent again. */
+    private static function withoutBuyer(CreditNote $row): string
+    {
+        return json_encode(array_diff_key($row->draft, ['customer' => true, 'customer_id' => true]), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+
+    private function db(): ConnectionInterface
+    {
+        return DB::connection($this->db);
+    }
+}

@@ -38,6 +38,7 @@ final class FakeApi
             ->route('GET', '/invoices/{id}/xml', $this->xml(...), true, 'invoice:download')
             ->route('POST', '/invoices/{id}/preflight', $this->preflight(...), true, 'invoice:send')
             ->route('POST', '/invoices/{id}/payments', $this->payment(...), true, 'invoice:update')
+            ->route('PATCH', '/invoices/{id}/status', $this->changeStatus(...), true, 'invoice:update')
             ->route('POST', '/peppol/send/{id}', $this->send(...), true, 'invoice:send')
             ->route('GET', '/peppol/status/{id}', $this->status(...), true, 'invoice:read');
     }
@@ -341,6 +342,10 @@ final class FakeApi
             $details[] = ['field' => 'issue_date', 'message' => 'Formát YYYY-MM-DD.'];
         }
 
+        if (($input['type'] ?? 'invoice') === 'credit_note') {
+            $details = [...$details, ...$this->creditNoteShape($input, $org)];
+        }
+
         if ($details !== []) {
             return FakeResponse::error(400, 'VALIDATION_ERROR', 'Neplatné údaje.', array_values(array_unique($details, SORT_REGULAR)));
         }
@@ -403,6 +408,38 @@ final class FakeApi
         return $details;
     }
 
+    /**
+     * A credit note (A.11) needs `original_invoice_id` of an issued, not cancelled invoice of the organisation. The
+     * sign of its prices is not published: `credit_note_sign` `positive` refuses negative prices, `negative` positive
+     * ones (docs/efaktura-api-notes.md).
+     *
+     * @return list<array{field: string, message: string}>
+     */
+    private function creditNoteShape(array $input, string $org): array
+    {
+        $details = [];
+        $original = is_string($input['original_invoice_id'] ?? null) ? $this->fake->invoice($input['original_invoice_id'], $org) : null;
+
+        if (!isset($input['original_invoice_id'])) {
+            $details[] = ['field' => 'original_invoice_id', 'message' => 'Povinné pole pre dobropis.'];
+        } elseif ($original === null || !in_array($original['type'], ['invoice', 'final_invoice'], true) || $original['status'] === 'cancelled') {
+            $details[] = ['field' => 'original_invoice_id', 'message' => 'Pôvodná faktúra neexistuje alebo je stornovaná.'];
+        }
+
+        $negative = $this->fake->switchValue('credit_note_sign') === 'negative';
+
+        foreach (is_array($input['items'] ?? null) ? array_values($input['items']) : [] as $i => $item) {
+            $price = is_array($item) ? ($item['unit_price_gross'] ?? $item['unit_price'] ?? null) : null;
+
+            if (is_numeric($price) && (float) $price !== 0.0 && ((float) $price < 0) !== $negative) {
+                $details[] = ['field' => "items[{$i}]." . (isset($item['unit_price_gross']) ? 'unit_price_gross' : 'unit_price'),
+                    'message' => $negative ? 'Suma dobropisu musí byť záporná.' : 'Suma dobropisu musí byť kladná.'];
+            }
+        }
+
+        return $details;
+    }
+
     /** Whether a value passes a list switch: any non-empty string while it is null, else one of its values. */
     private function accepts(string $switch, mixed $value): bool
     {
@@ -440,7 +477,9 @@ final class FakeApi
     private function build(string $org, array $input, ?string $number): array
     {
         $grossMode = ($input['prices_include_vat'] ?? false) === true;
-        [$base, $vat] = $this->totals(is_array($input['items'] ?? null) ? $input['items'] : [], $grossMode);
+        $currency = (string) ($input['currency'] ?? 'EUR');
+        $exp = self::exponent($currency);
+        [$base, $vat] = $this->totals(is_array($input['items'] ?? null) ? $input['items'] : [], $grossMode, $exp);
 
         $id = $number === null ? null : sprintf('5e1c0d2a-0000-4000-b000-%012d', $this->fake->nextSequence());
         $issueDate = (string) ($input['issue_date'] ?? $this->fake->today());
@@ -456,7 +495,7 @@ final class FakeApi
             'issue_date' => $issueDate,
             'delivery_date' => (string) ($input['delivery_date'] ?? $issueDate),
             'due_date' => (string) ($input['due_date'] ?? (new \DateTimeImmutable($issueDate))->modify('+' . (int) ($input['due_days'] ?? 14) . ' days')->format('Y-m-d')),
-            'currency' => (string) ($input['currency'] ?? 'EUR'),
+            'currency' => $currency,
             'order_number' => isset($input['order_number']) ? (string) $input['order_number'] : null,
             'original_invoice_id' => $input['original_invoice_id'] ?? null,
             'prices_include_vat' => $grossMode,
@@ -465,9 +504,9 @@ final class FakeApi
             'language' => $input['language'] ?? null,
             'payment_method' => $input['payment_method'] ?? null,
             'note' => $input['note'] ?? null,
-            'total_without_vat' => round($base / 100, 2),
-            'vat_total' => round($vat / 100, 2),
-            'total' => round(($base + $vat) / 100, 2),
+            'total_without_vat' => round($base / 10 ** $exp, $exp),
+            'vat_total' => round($vat / 10 ** $exp, $exp),
+            'total' => round(($base + $vat) / 10 ** $exp, $exp),
             'customer' => is_array($input['customer'] ?? null) ? $input['customer'] : ['id' => $input['customer_id'] ?? null],
             'items' => array_values(is_array($input['items'] ?? null) ? $input['items'] : []),
             'peppol_status' => 'not_sent',
@@ -485,7 +524,7 @@ final class FakeApi
      * @param array<array-key, mixed> $items
      * @return array{0: int, 1: int}
      */
-    private function totals(array $items, bool $grossMode): array
+    private function totals(array $items, bool $grossMode, int $exp): array
     {
         $perRate = [];
         $base = 0;
@@ -498,7 +537,7 @@ final class FakeApi
             }
 
             $rate = self::scaled((string) ($item['vat_rate'] ?? '0'), 4);
-            $amount = self::round(self::scaled((string) ($item[$grossMode ? 'unit_price_gross' : 'unit_price'] ?? '0'), 2) * self::scaled((string) ($item['quantity'] ?? '0'), 6), 1000000);
+            $amount = self::round(self::scaled((string) ($item[$grossMode ? 'unit_price_gross' : 'unit_price'] ?? '0'), $exp) * self::scaled((string) ($item['quantity'] ?? '0'), 6), 1000000);
 
             if ($byLine) {
                 [$lineBase, $lineVat] = self::split($amount, $rate, $grossMode);
@@ -531,6 +570,19 @@ final class FakeApi
         }
 
         return [$amount, self::round($amount * $rate, 1000000)];
+    }
+
+    /**
+     * The minor-unit digits of a currency (ISO 4217), two for the rest. Its own list: the fake also runs standalone
+     * (fake-efaktura-router.php), without the kernel's CurrencyTable.
+     */
+    private static function exponent(string $currency): int
+    {
+        return match (true) {
+            in_array($currency, ['BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'PYG', 'RWF', 'UGX', 'UYI', 'VND', 'VUV', 'XAF', 'XOF', 'XPF'], true) => 0,
+            in_array($currency, ['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND'], true) => 3,
+            default => 2,
+        };
     }
 
     /** A decimal string (or number) × 10^$places as an integer, rounded half away from zero. */
@@ -658,6 +710,10 @@ final class FakeApi
             return FakeResponse::error(409, 'ALREADY_SENT', 'Faktúra už bola odoslaná cez Peppol.');
         }
 
+        if ($invoice['status'] === 'cancelled') {
+            return FakeResponse::error(422, 'INVOICE_CANCELLED', 'Faktúra je stornovaná.');
+        }
+
         if (!in_array($peppol['status'] ?? null, ['enrolled', 'send_only'], true)) {
             return FakeResponse::error((int) $this->fake->switchValue('peppol_inactive_status'), 'PEPPOL_NOT_ACTIVE', 'Peppol účet nie je aktívny.');
         }
@@ -732,7 +788,8 @@ final class FakeApi
             return $replay;
         }
 
-        $amount = is_numeric($input['amount'] ?? null) ? (int) round((float) $input['amount'] * 100) : 0;
+        $exp = self::exponent((string) ($invoice['currency'] ?? 'EUR'));
+        $amount = is_numeric($input['amount'] ?? null) ? self::scaled((string) $input['amount'], $exp) : 0;
         $date = is_string($input[$field] ?? null) && preg_match('~^\d{4}-\d{2}-\d{2}$~', $input[$field]) === 1 ? $input[$field] : null;
 
         if ($amount <= 0 || $date === null) {
@@ -742,14 +799,18 @@ final class FakeApi
             ])));
         }
 
-        $total = (int) round($invoice['total'] * 100);
+        if ($invoice['status'] === 'cancelled') {
+            return FakeResponse::error(422, 'INVOICE_CANCELLED', 'Faktúra je stornovaná.');
+        }
+
+        $total = self::scaled(number_format((float) $invoice['total'], $exp, '.', ''), $exp);
         $paid = array_sum(array_column($invoice['payments'] ?? [], 'amount_minor'));
 
         if ($paid >= $total) {
             return FakeResponse::error(422, 'ALREADY_PAID', 'Faktúra je už uhradená.');
         }
 
-        $payment = ['id' => sprintf('9a7b0c1d-0000-4000-a000-%012d', $this->fake->nextSequence()), 'amount' => round($amount / 100, 2),
+        $payment = ['id' => sprintf('9a7b0c1d-0000-4000-a000-%012d', $this->fake->nextSequence()), 'amount' => round($amount / 10 ** $exp, $exp),
             $field => $date, 'created_at' => $this->fake->now()->format('Y-m-d\TH:i:s\Z'), 'amount_minor' => $amount];
         $stored = &$this->fake->state()->organizations[$org]['invoices'][$invoice['id']];
         $stored['payments'][] = $payment;
@@ -761,6 +822,42 @@ final class FakeApi
         }
 
         return $response;
+    }
+
+    /**
+     * `PATCH invoices/{id}/status` (A.10): only `{"status": "cancelled"}` (storno), refused for a draft, a paid or
+     * partially paid invoice and, as every PATCH, after the Peppol send. Codes assumed (docs/efaktura-api-notes.md);
+     * an invoice already cancelled answers its record again.
+     */
+    private function changeStatus(FakeRequest $request): FakeResponse
+    {
+        $invoice = $this->find($request);
+        $org = (string) $request->organization;
+
+        if (($request->input()['status'] ?? null) !== 'cancelled') {
+            return FakeResponse::error(400, 'VALIDATION_ERROR', 'Neplatné údaje.', [['field' => 'status', 'message' => 'Povolená hodnota: cancelled.']]);
+        }
+
+        if ($invoice['status'] === 'cancelled') {
+            return $this->wrapped(200, $this->present($invoice));
+        }
+
+        $refusal = match (true) {
+            in_array($invoice['status'], ['draft', 'preview'], true) => ['INVOICE_DRAFT', 'Koncept nemožno stornovať.'],
+            in_array($invoice['status'], ['paid', 'partially_paid'], true) => ['INVOICE_PAID', 'Uhradenú alebo čiastočne uhradenú faktúru nemožno stornovať.'],
+            $invoice['peppol_status'] !== 'not_sent' => ['ALREADY_SENT', 'Faktúru odoslanú cez Peppol nemožno meniť.'],
+            default => null,
+        };
+
+        if ($refusal !== null) {
+            return FakeResponse::error(422, $refusal[0], $refusal[1]);
+        }
+
+        $stored = &$this->fake->state()->organizations[$org]['invoices'][$invoice['id']];
+        $stored['status'] = 'cancelled';
+        $stored['cancelled_at'] = $this->fake->now()->format('Y-m-d\TH:i:s\Z');
+
+        return $this->wrapped(200, $this->present($stored));
     }
 
     /** The buyer's `0245:<DIČ>` participant is registered (A.66: `9915:` in the sandbox). */

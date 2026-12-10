@@ -662,8 +662,12 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     $s['exporter'] = new \Elcreator\aFinaEfaktura\Export\InvoiceExporter($s['router'], $s['orderRefs'], $s['buyers'], $s['eligibility'], $s['lookup'], $s['firstTries'],
         $s['window'], $s['builder'], $s['issuer'], $s['recorder'], $s['holds'], $s['sender'], $s['poster'], $s['settings'], $s['clock'],
         static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance']);
+    $s['creditNotes'] = new \Elcreator\aFinaEfaktura\Refunds\CreditNotes();
+    $s['credits'] = new \Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer($s['runner'], $s['creditNotes'], $s['orderRefs'], $s['issuer'], $s['recorder'], $s['sender'], $s['reader'],
+        $s['reviews'], $s['settings'], $s['clock'], $s['window'], $s['exporter']);
     $s['delivery'] = new \Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
-        new \Elcreator\aFinaEfaktura\Http\OutcomeMapper(), $s['reviews'], $s['settings']);
+        new \Elcreator\aFinaEfaktura\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['credits'],
+        new \Elcreator\aFinaEfaktura\Refunds\OrderCancellations($s['orderRefs'], $s['reviews']));
     $s['originalJob'] = new \Elcreator\aFinaEfaktura\Documents\OriginalFetchJob($s['repo'], $s['queries'], $s['registry'], $s['recorder'], $s['orderRefs'],
         $s['transport'], $s['reviews'], $s['settings'], $s['clock']);
     $s['jobs']->register(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB, $s['originalJob']);
@@ -708,6 +712,34 @@ function efakturaCaptured(array $o = []): \Elcreator\aFina\Events\IntegrationEve
         null,
         $o['payload'] ?? $payload,
     );
+}
+
+/**
+ * A PaymentRefunded as aFina delivers it to `refunds.v1` (the package's allowlist applied). Keys: amount (minor),
+ * factId, orderId, allocations (list of [source, id, amount|null]), refundedAt, currency, lines, payload.
+ */
+function efakturaRefunded(array $o = []): \Elcreator\aFina\Events\IntegrationEvent
+{
+    $amount = $o['amount'] ?? 12300;
+    $allocations = array_map(static fn (array $a) => array_filter(['commerce_source' => $a[0], 'order_local_id' => $a[1], 'amount_minor' => $a[2] ?? null], static fn ($v) => $v !== null),
+        $o['allocations'] ?? [[EFAKTURA_TEST_SOURCE, $o['orderId'] ?? '1001', $amount]]);
+    $payload = [
+        'amount_minor' => $amount,
+        'currency' => $o['currency'] ?? 'EUR',
+        'ledger_kind' => 'final',
+        'provider' => 'card',
+        'provider_ref' => 're_' . substr(md5((string) ($o['factId'] ?? 'r1')), 0, 10),
+        'fact_id' => $o['factId'] ?? 'refund-fact-1',
+        'method_code' => 'card',
+        'environment' => 'test',
+        'allocations' => $allocations,
+        'refund_of' => ['fact_id' => 'fact-capture-1', 'provider_ref' => 'ch_1'],
+        'lines' => $o['lines'] ?? [],
+        'refunded_at' => $o['refundedAt'] ?? '2026-12-08T09:45:00.000Z',
+    ];
+
+    return new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'PaymentRefunded', 1, 'afina', 'payment', '0192a4f0-7c1e-7d3a-9b1e-00000000beef', null,
+        '2026-12-08T09:45:00.000Z', '2026-12-08T09:45:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, $o['payload'] ?? $payload);
 }
 
 /** A Finance payment record of the suite's order. */

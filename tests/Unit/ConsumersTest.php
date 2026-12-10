@@ -8,6 +8,7 @@ use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
 use Elcreator\aFinaEfaktura\Delivery\Consumers;
 use Elcreator\aFinaEfaktura\Delivery\OrdersSubscriber;
 use Elcreator\aFinaEfaktura\Delivery\PaymentsSubscriber;
+use Elcreator\aFinaEfaktura\Delivery\RefundsSubscriber;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
 use Illuminate\Container\Container;
@@ -25,11 +26,15 @@ beforeEach(function () {
     ($this->setUp)();
 });
 
-it('registers payments.v1 for each connection that is not disabled, and orders.v1 only under on_status', function () {
+it('registers payments.v1, refunds.v1 and orders.v1 for each connection that is not disabled, whatever the trigger', function () {
     $ids = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
     $id = $this->s['connection']->id();
 
-    expect($ids)->toBe([PaymentsSubscriber::consumerId($id)])
+    expect($ids)->toBe([PaymentsSubscriber::consumerId($id), RefundsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
+        ->and(RefundsSubscriber::consumerId($id))->toBe("afinaefaktura/{$id}/refunds.v1")
+        ->and($this->s['subscriptions']->subscriber("afinaefaktura/{$id}/refunds.v1"))->toBeInstanceOf(RefundsSubscriber::class)
+        ->and($this->config->get('cms.settings.aFina.minimisation.recipients')["afinaefaktura/{$id}/refunds.v1"]['allow'])
+        ->toBe([...Consumers::PAYMENTS_ALLOW, '/refund_of', '/lines', '/refunded_at'])
         ->and(PaymentsSubscriber::consumerId($id))->toBe("afinaefaktura/{$id}/payments.v1")
         ->and($this->s['subscriptions']->subscriber("afinaefaktura/{$id}/payments.v1"))->toBeInstanceOf(PaymentsSubscriber::class)
         ->and($this->config->get('cms.settings.aFina.minimisation.recipients')["afinaefaktura/{$id}/payments.v1"])
@@ -40,7 +45,7 @@ it('registers payments.v1 for each connection that is not disabled, and orders.v
     ($this->setUp)(['invoice' => ['trigger' => 'on_status']]);
     $ids = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
 
-    expect($ids)->toBe([PaymentsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
+    expect($ids)->toBe([PaymentsSubscriber::consumerId($id), RefundsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
         ->and(strlen(OrdersSubscriber::consumerId($id)))->toBeLessThanOrEqual(128);
 
     $this->s['repo']->transitionStatus($id, 'disabled');

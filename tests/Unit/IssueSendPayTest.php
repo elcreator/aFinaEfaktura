@@ -1313,7 +1313,7 @@ it('holds the payment of an invoiced order cancelled since, instead of refusing 
         ->and($invoice['payments'])->toBe([]);
 });
 
-it('holds the pending send of an invoiced order cancelled since on the order-event path, instead of skipping it', function () {
+it('raises CANCEL_UNSENT_INVOICE and sends nothing for an order event of an invoiced, unsent order cancelled since (§13.3)', function () {
     ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
     $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
         '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'test']);
@@ -1326,12 +1326,12 @@ it('holds the pending send of an invoiced order cancelled since on the order-eve
     $invoice = ($this->invoices)()[0];
 
     expect($first->kind)->toBe(DeliveryOutcome::RETRY)
-        ->and([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
+        ->and([$held->kind, $held->receipt['review'] ?? null])->toBe([DeliveryOutcome::SUCCEEDED, 'CANCEL_UNSENT_INVOICE'])
         ->and($this->fake->invoice($invoice['id'])['peppol_status'])->toBe('not_sent')
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
 });
 
-it('holds an order event of an invoiced, sent order cancelled since, instead of skipping it', function () {
+it('raises CANCEL_SENT_INVOICE for an order event of an invoiced, sent order cancelled since (§13.3)', function () {
     ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
     $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
         '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'test']);
@@ -1340,12 +1340,11 @@ it('holds an order event of an invoiced, sent order cancelled since, instead of 
     ($this->order)(['status' => 5]);
 
     $held = $this->s['delivery']->order($this->s['connection']->id(), $event(5));
-    $details = json_decode((string) DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->value('details'), true);
 
     expect($first->kind)->toBe(DeliveryOutcome::SUCCEEDED)
-        ->and($this->fake->invoice(($this->invoices)()[0]['id'])['peppol_status'])->toBe('QUEUED')
-        ->and([$held->kind, $held->code])->toBe([DeliveryOutcome::PARKED, 'ORDER_CHANGED_AFTER_ISSUE'])
-        ->and($details['fields'])->toBe(['cancelled']);
+        ->and($this->fake->invoice(($this->invoices)()[0]['id'])['peppol_status'])->toBe('SENT')
+        ->and([$held->kind, $held->receipt['review'] ?? null])->toBe([DeliveryOutcome::SUCCEEDED, 'CANCEL_SENT_INVOICE'])
+        ->and(DB::table('efaktura_reviews')->where('code', 'ORDER_CHANGED_AFTER_ISSUE')->count())->toBe(0);
 });
 
 it('fails closed when the K44 document of the invoice is gone: a review, no payment', function () {
@@ -1390,6 +1389,7 @@ it('issues on a supply status under on_status, and skips other statuses and othe
         ->and(($this->invoices)())->toHaveCount(1);
 
     ($this->setUp)(['invoice' => ['trigger' => 'on_payment']]);
+    ($this->order)(['status' => 4]); // the new order port starts empty: a missing invoiced order counts as deleted
 
     expect($this->s['delivery']->order($this->s['connection']->id(), $event(4))->receipt)->toBe(['skipped' => 'trigger']);
 });
