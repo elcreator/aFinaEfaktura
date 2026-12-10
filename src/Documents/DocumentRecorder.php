@@ -197,6 +197,85 @@ final class DocumentRecorder
     }
 
     /**
+     * Records a credit note (spec §15.1): `credit_note` in the format of the invoice it corrects, linked to the order,
+     * `corrects` the invoice's document and `refund` the payment, to the buyer the invoice was issued to. No deadline
+     * is stamped (no credit note deadline is sourced yet: LB-SK-VAT-CORRECTION). The order's invoice reference is
+     * never touched. Idempotent by efaktura.sk's id.
+     *
+     * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE, INVOICE_DATE_UNKNOWN, ISSUED_RECIPIENT_UNKNOWN
+     */
+    public function recordCreditNote(Connection $connection, string $source, string $localId, IssuedInvoice $credit, string $invoiceDocumentId, bool $peppol, ?string $paymentId): string
+    {
+        $existing = $this->queries->findByExternal(aFinaEfakturaServiceProvider::PROVIDER, $connection->id(), $connection->environment(), $credit->id);
+
+        if ($existing !== null) {
+            return $existing->id;
+        }
+
+        $subjectKey = BuyerPayload::subjectKeyFor($source, $localId);
+        $orderSubject = ['source' => $source, 'entity_type' => 'order', 'entity_id' => $localId];
+        $invoice = $this->queries->find($invoiceDocumentId);
+
+        if ($invoice?->recipient === null) {
+            throw new ReviewRequired(ReviewRequired::ISSUED_RECIPIENT_UNKNOWN, "The buyer of the invoice credit note {$credit->label()} corrects is not known here, so it is not recorded in aFina.",
+                $subjectKey, ['order_id' => $localId, 'invoice_id' => $credit->id, 'document_id' => $invoiceDocumentId]);
+        }
+
+        if ($credit->issueDate === null || $credit->deliveryDate === null) {
+            throw ReviewRequired::invoiceDateUnknown($subjectKey, $orderSubject, $credit->id, $credit->label(),
+                array_keys(array_filter(['issue_date' => $credit->issueDate === null, 'delivery_date' => $credit->deliveryDate === null])));
+        }
+
+        $zone = $this->settings->timeZone($connection);
+        $absolute = new IssuedInvoice($credit->id, $credit->number, $credit->prefix, $credit->status, $credit->type, $credit->currency,
+            $credit->totalMinor === null ? null : abs($credit->totalMinor), $credit->baseMinor === null ? null : abs($credit->baseMinor),
+            $credit->vatMinor === null ? null : abs($credit->vatMinor), $credit->issueDate, $credit->deliveryDate, $credit->dueDate, $credit->variableSymbol,
+            $credit->orderNumber, $credit->createdAt, $credit->exchangeRate);
+        $links = [DocumentLink::order($source, $localId, OrderReader::TYPE), DocumentLink::document($invoiceDocumentId, 'corrects')];
+
+        if ($paymentId !== null && $paymentId !== '') {
+            $links[] = DocumentLink::payment($paymentId, 'refund');
+        }
+
+        $change = new DocumentChange(
+            provider: aFinaEfakturaServiceProvider::PROVIDER,
+            environment: $connection->environment(),
+            kind: LegalDocument::CREDIT_NOTE,
+            externalId: $credit->id,
+            connectionId: $connection->id(),
+            issuerId: self::issuer($connection),
+            jurisdiction: SellerFacts::of($connection)->country ?? 'SK',
+            series: mb_substr($credit->prefix, 0, 64),
+            number: $credit->number !== '' ? $credit->number : null,
+            format: $invoice->format ?? ($peppol ? LegalDocument::PEPPOL_BIS3 : LegalDocument::PDF),
+            dates: new DocumentDates($zone->getName(), $credit->issueDate, $credit->deliveryDate),
+            totals: $this->totals($absolute, $credit->issueDate),
+            recipient: $invoice->recipient,
+            links: $links,
+            identifiers: $credit->variableSymbol !== null ? ['payment_reference' => mb_substr($credit->variableSymbol, 0, 191)] : [],
+            lifecycle: DocumentStatus::ISSUED,
+            issuedAt: $credit->createdAt !== null && strtotime($credit->createdAt) !== false ? Timestamp::format(new \DateTimeImmutable($credit->createdAt)) : null,
+        );
+
+        try {
+            return $this->registry->record($change)->document->id;
+        } catch (DocumentConflictException $e) {
+            throw new ReviewRequired(ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE, "K44 already holds efaktura.sk credit note {$credit->label()} with other content; nothing was changed.",
+                $subjectKey, ['invoice_id' => $credit->id]);
+        }
+    }
+
+    /** After efaktura.sk accepted a credit note's Peppol send: `submission: pending` (watching it is EF08b). */
+    public function creditSubmitted(string $documentId): void
+    {
+        $document = $this->queries->find($documentId);
+
+        if ($document !== null && $document->status(DocumentStatus::SUBMISSION) === null) {
+            $this->registry->transition($documentId, new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::PENDING, $this->clock->now(), null, aFinaEfakturaServiceProvider::PROVIDER));
+        }
+    }
+
+    /**
      * The package's watched deadlines of a newly recorded document (Deadlines\DeadlineWatcher): `status_by` for a
      * Peppol invoice (`peppol.status_alert_hours` after it was recorded, package policy) and `report_by` only when
      * the seller set `deadlines.report_days` (LB-SK-EINV-DEADLINE).

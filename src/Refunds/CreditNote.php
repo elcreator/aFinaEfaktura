@@ -1,0 +1,36 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Refunds;
+
+use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
+
+/** A row of `efaktura_credit_notes` (CreditNotes). */
+final readonly class CreditNote
+{
+    /** @param array<string, mixed> $draft */
+    public function __construct(
+        public int $id,
+        public string $refundRef,
+        public string $invoiceId,
+        public int $amountMinor,
+        public string $currency,
+        public int $attempt,
+        public array $draft,
+        public string $status,
+        public ?IssuedInvoice $creditNote,
+        public ?string $documentId,
+        public bool $sent,
+    ) {
+    }
+
+    public static function hydrate(object $row): self
+    {
+        $credit = is_string($row->credit_note) ? json_decode($row->credit_note, true) : null;
+
+        return new self((int) $row->id, (string) $row->refund_ref, (string) $row->invoice_id, (int) $row->amount_minor, (string) $row->currency, (int) $row->attempt,
+            (array) json_decode((string) $row->draft, true), (string) $row->status, is_array($credit) ? IssuedInvoice::fromArray($credit) : null,
+            $row->document_id === null ? null : (string) $row->document_id, $row->sent_at !== null);
+    }
+}

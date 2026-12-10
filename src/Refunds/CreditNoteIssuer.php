@@ -1,0 +1,384 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Refunds;
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationContext;
+use Elcreator\aFina\Operations\OperationNotSentException;
+use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aFina\Operations\Recovery;
+use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
+use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
+use Elcreator\aFinaEfaktura\Exceptions\Conflict;
+use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
+use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Exceptions\Transient;
+use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
+use Elcreator\aFinaEfaktura\Export\OrderReferences;
+use Elcreator\aFinaEfaktura\Http\EfakturaClient;
+use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
+use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
+use Elcreator\aFinaEfaktura\Orders\OrderReader;
+use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
+use Elcreator\aFinaEfaktura\Support\Clock;
+use Elcreator\aFinaEfaktura\Support\Keys;
+use Elcreator\aFinaEfaktura\Support\Lang;
+use Elcreator\aFinaEfaktura\Support\Settings;
+
+/**
+ * `credit.create` (spec §13.1, §18.1): a refund part becomes a credit note (`type=credit_note`,
+ * `original_invoice_id`, A.11) on the order's invoice.
+ *
+ * - The invoice is found by the order's reference, never by reading the order (a refunded order is usually
+ *   cancelled); no reference: `skipped: no_invoice`, unless a create may have landed or the invoice is not recorded
+ *   in K44 yet (the delivery waits on the order).
+ * - The invoice is read fresh: a cancelled one is skipped, another currency is a review. The refunds of one
+ *   invoice never add up past its total (REFUND_EXCEEDS_INVOICE): the amount is reserved before the send.
+ * - One line `refunds.line_name` of the refunded gross at the invoice's only VAT rate and treatment, in its price
+ *   mode. Several rates or treatments: REFUND_MIXED_RATES, also when the refund names lines (no invoice item carries
+ *   the order line it came from, so lines are never guessed: KR-50).
+ * - The draft (without the buyer, copied from the invoice) is frozen with the reservation and sent again unchanged
+ *   under the same `Idempotency-Key` while efaktura.sk keeps it; after that the credit notes of the invoice are read.
+ * - Recorded in K44 as `credit_note` linked `corrects` to the invoice's document and `refund` to the payment; sent
+ *   through Peppol when the invoice was (A.29), else only issued like the invoice.
+ */
+final class CreditNoteIssuer
+{
+    public const SCOPE = 'efaktura.credit.write';
+    public const SIGN_POSITIVE = 'positive';
+    public const SIGN_NEGATIVE = 'negative';
+    private const BUYER_KEYS = ['name', 'ico', 'dic', 'ic_dph', 'address', 'email', 'phone', 'made_up_details'];
+    private const HEADER_KEYS = ['currency', 'exchange_rate', 'language', 'payment_method', 'exemption_reason', 'order_number'];
+
+    public function __construct(
+        private readonly OperationRunner $runner,
+        private readonly CreditNotes $notes,
+        private readonly OrderReferences $references,
+        private readonly InvoiceIssuer $issuer,
+        private readonly DocumentRecorder $documents,
+        private readonly PeppolSender $sender,
+        private readonly OrderReader $orders,
+        private readonly ReviewQueue $reviews,
+        private readonly Settings $settings,
+        private readonly Clock $clock,
+    ) {
+    }
+
+    public static function key(Connection $connection, string $refundRef, int $attempt = 1): string
+    {
+        return Keys::bounded('afinaefaktura/' . $connection->id() . '/credit.create/refund/' . rawurlencode($refundRef) . ($attempt > 1 ? '/attempt-' . $attempt : ''));
+    }
+
+    /**
+     * @return array<string, mixed> the receipt
+     * @throws EfakturaException
+     */
+    public function refund(Connection $connection, RefundPart $part, EfakturaClient $client): array
+    {
+        $subjectKey = BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId);
+        $orderSubject = ['source' => $part->commerceSource, 'entity_type' => 'order', 'entity_id' => $part->orderLocalId];
+        $meta = $this->references->metadataFor($connection, $part->commerceSource, $part->orderLocalId);
+        $invoice = IssuedInvoice::fromArray((array) ($meta['invoice'] ?? []));
+
+        if ($invoice->id === '') {
+            if ($this->issuer->unsettledFor($connection, $part->commerceSource, $part->orderLocalId) !== null) {
+                throw new WaitingFor(WaitingFor::AWAITING_INVOICE, "The invoice of order {$part->orderLocalId} may be in efaktura.sk already; its refund is credited once it is known.", [$orderSubject]);
+            }
+
+            return ['skipped' => 'no_invoice', 'order_local_id' => $part->orderLocalId];
+        }
+
+        $invoiceDocument = is_string($meta['document_id'] ?? null) && $meta['document_id'] !== '' ? $meta['document_id'] : null;
+
+        if ($invoiceDocument === null) {
+            throw new WaitingFor(WaitingFor::AWAITING_INVOICE, "Invoice {$invoice->label()} of order {$part->orderLocalId} is not recorded in aFina yet; its refund is credited once it is.", [$orderSubject]);
+        }
+
+        $row = $this->notes->find($connection, $part->ref);
+        $original = null;
+
+        if ($row === null || $row->status !== CreditNotes::CREATED) {
+            $original = (array) $client->get('invoices/' . rawurlencode($invoice->id))->data;
+            $row = $this->reserve($connection, $part, $invoice, $original, $subjectKey);
+
+            if (!$row instanceof CreditNote) {
+                return $row;
+            }
+        }
+
+        $credit = $row->creditNote ?? $this->create($connection, $part, $row, $original ?? (array) $client->get('invoices/' . rawurlencode($invoice->id))->data, $client, $subjectKey);
+        $receipt = ['order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id, 'credit_note_id' => $credit->id, 'number' => $credit->label()];
+
+        if ($credit->totalMinor === null || abs($credit->totalMinor) !== $part->money->amount_minor) {
+            // Issued already: recorded as efaktura.sk answered, and a person looks at the difference.
+            $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::REFUND_TOTAL_MISMATCH, $subjectKey,
+                ['order_id' => $part->orderLocalId, 'invoice_id' => $credit->id, 'amount_minor' => $part->money->amount_minor]);
+            $receipt['total_mismatch'] = true;
+        }
+
+        $row = $this->notes->reload($row);
+        $peppol = ($meta['sent'] ?? false) === true;
+        $documentId = $row->documentId ?? $this->documents->recordCreditNote($connection, $part->commerceSource, $part->orderLocalId, $credit, $invoiceDocument, $peppol, $part->paymentId);
+
+        if ($row->documentId === null) {
+            $this->notes->documented($row, $documentId);
+        }
+
+        $receipt['document_id'] = $documentId;
+
+        if ($peppol && !$row->sent) {
+            $order = $this->orders->readAny($connection, $part->orderLocalId);
+            $receipt['sent'] = $this->sender->send($connection, $order, $credit, $documentId, function () use ($documentId, $row): void {
+                $this->documents->creditSubmitted($documentId);
+                $this->notes->sent($row);
+            })['status'];
+        }
+
+        return $receipt;
+    }
+
+    /**
+     * @param array<string, mixed> $original the invoice as efaktura.sk shows it now
+     * @return CreditNote|array<string, mixed> the reserved row, or the receipt of a part that is skipped
+     * @throws ReviewRequired
+     */
+    private function reserve(Connection $connection, RefundPart $part, IssuedInvoice $invoice, array $original, string $subjectKey): CreditNote|array
+    {
+        $current = IssuedInvoice::fromApi($original, $invoice->currency);
+        $details = ['order_id' => $part->orderLocalId, 'invoice_id' => $invoice->id, 'amount_minor' => $part->money->amount_minor];
+
+        if ($current->status === 'cancelled') {
+            return ['skipped' => 'invoice_cancelled', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
+        }
+
+        if ($current->currency !== $part->money->currency || $current->totalMinor === null) {
+            throw new ReviewRequired(ReviewRequired::REFUND_CURRENCY_MISMATCH, "The refund of order {$part->orderLocalId} is in {$part->money->currency} and invoice {$invoice->label()} in {$current->currency}; no credit note was issued.",
+                $subjectKey, $details);
+        }
+
+        [$row, $refunded] = $this->notes->reserve($connection, $part, $invoice->id, abs($current->totalMinor), fn (): array => $this->draft($connection, $part, $original, $subjectKey, $details));
+
+        if ($row === null) {
+            throw new ReviewRequired(ReviewRequired::REFUND_EXCEEDS_INVOICE, "The refunds of order {$part->orderLocalId} would credit more than invoice {$invoice->label()} ("
+                . "{$refunded} credited, {$part->money->amount_minor} more, total {$current->totalMinor} minor units); no credit note was issued.", $subjectKey, $details + ['count' => $refunded]);
+        }
+
+        return $row;
+    }
+
+    /**
+     * The frozen part of the request: everything but the buyer.
+     *
+     * @param array<string, mixed> $original
+     * @param array<string, mixed> $details
+     * @return array<string, mixed>
+     * @throws ReviewRequired REFUND_MIXED_RATES
+     */
+    private function draft(Connection $connection, RefundPart $part, array $original, string $subjectKey, array $details): array
+    {
+        $gross = ($original['prices_include_vat'] ?? false) === true;
+        $taxes = [];
+        $unit = null;
+
+        foreach (is_array($original['items'] ?? null) ? $original['items'] : [] as $item) {
+            $price = is_array($item) ? ($item['unit_price_gross'] ?? $item['unit_price'] ?? null) : null;
+
+            if (!is_array($item) || !is_numeric($price) || (float) $price === 0.0) {
+                continue;
+            }
+
+            $tax = ['vat_rate' => (string) ($item['vat_rate'] ?? '')] + (isset($item['tax_treatment']) ? ['tax_treatment' => (string) $item['tax_treatment']] : []);
+            $taxes[json_encode($tax)] = $tax;
+            $unit ??= is_string($item['unit'] ?? null) && $item['unit'] !== '' ? $item['unit'] : null;
+        }
+
+        if (count($taxes) !== 1) {
+            throw new ReviewRequired(ReviewRequired::REFUND_MIXED_RATES, "Invoice {$details['invoice_id']} has " . count($taxes) . ' VAT rates or treatments, and the refund of order '
+                . "{$part->orderLocalId} does not say which lines it returns; no credit note was issued.", $subjectKey, $details + ['reason' => $part->lines === [] ? 'no_lines' : 'lines_unmatched']);
+        }
+
+        $tax = reset($taxes);
+        $amount = $gross ? $part->money->amount_minor : self::net($part->money->amount_minor, (string) $tax['vat_rate']);
+        $sign = $this->settings->get($connection, 'refunds.amount_sign', self::SIGN_POSITIVE) === self::SIGN_NEGATIVE ? -1 : 1;
+        $zone = $this->settings->timeZone($connection);
+        $header = array_intersect_key($original, array_flip(self::HEADER_KEYS));
+
+        return array_filter($header + [
+            // As every sandbox invoice (A.21): the copied buyer is checked against the register otherwise.
+            'made_up_details' => $connection->environment() === 'test' ? true : null,
+        ], static fn ($v) => $v !== null && $v !== '') + [
+            'type' => 'credit_note',
+            'original_invoice_id' => (string) $original['id'],
+            'prices_include_vat' => $gross,
+            'issue_date' => $this->clock->now()->setTimezone($zone)->format('Y-m-d'),
+            // The day the refund happened: the event the correction stands for (LB-SK-VAT-CORRECTION, unverified).
+            'delivery_date' => $part->refundedAt->setTimezone($zone)->format('Y-m-d'),
+            'items' => [[
+                'description' => $this->lineName($connection, is_string($original['language'] ?? null) ? $original['language'] : null),
+                'quantity' => '1',
+                'unit' => $unit ?? 'ks',
+                ($gross ? 'unit_price_gross' : 'unit_price') => self::decimal($sign * $amount),
+            ] + $tax],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $original
+     * @throws EfakturaException
+     */
+    private function create(Connection $connection, RefundPart $part, CreditNote $row, array $original, EfakturaClient $client, string $subjectKey): IssuedInvoice
+    {
+        $key = self::key($connection, $part->ref, $row->attempt);
+        $buyer = isset($original['customer']['name']) && is_array($original['customer'])
+            ? ['customer' => array_intersect_key($original['customer'], array_flip(self::BUYER_KEYS))]
+            : ['customer_id' => $original['customer']['id'] ?? $original['customer_id'] ?? null];
+        $body = $row->draft + $buyer;
+        $request = new OperationRequest(
+            idempotencyKey: $key,
+            class: OperationClass::FINANCIAL_WRITE,
+            body: ['refund' => $part->ref, 'type' => 'credit_note'],
+            scope: self::SCOPE,
+            connectionId: $connection->id(),
+            environment: $connection->environment(),
+            accountKey: $connection->accountKey(),
+            target: 'invoice:' . $row->invoiceId,
+            recovery: RecoveryStrategy::QUERY,
+        );
+        $refused = null;
+
+        $result = $this->runner->run(
+            $request,
+            function () use ($client, $body, $key, $row, $part, &$refused): array {
+                try {
+                    $credit = IssuedInvoice::fromApi($client->post('invoices', $body, [], $key)->data, $part->money->currency);
+                } catch (InDoubt $e) {
+                    throw $e;
+                } catch (Conflict $e) {
+                    $refused = $e; // the same key still in flight: sent again, with the same body, after a pause
+
+                    throw new OperationNotSentException($e->getMessage());
+                } catch (Transient $e) {
+                    if ($e->sent) {
+                        throw $e;
+                    }
+
+                    $refused = $e;
+
+                    throw new OperationNotSentException($e->getMessage());
+                } catch (EfakturaException $e) {
+                    $this->notes->failed($row);
+                    $refused = $e;
+
+                    throw new OperationNotSentException($e->getMessage());
+                }
+
+                if ($credit->id === '') {
+                    throw new Transient(Transient::INVALID_RESPONSE, 'efaktura.sk answered the credit note without an id.', 200);
+                }
+
+                $this->notes->created($row, $credit);
+
+                return $credit->toArray();
+            },
+            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $row, $part, $context),
+        );
+
+        if ($result->succeeded() && (string) ($result->result['id'] ?? '') !== '') {
+            $credit = IssuedInvoice::fromArray((array) $result->result);
+
+            if ($this->notes->reload($row)->creditNote === null) {
+                $this->notes->created($row, $credit); // found by recovery
+            }
+
+            return $credit;
+        }
+
+        if ($refused !== null && $result->state === OperationState::PENDING) {
+            throw $refused;
+        }
+
+        if ($result->state === OperationState::RUNNING || $result->state === OperationState::PENDING) {
+            throw new Transient(Transient::UNKNOWN, 'Another worker is issuing this credit note right now.', null, false);
+        }
+
+        throw new InDoubt('Whether efaktura.sk issued the credit note is not known yet; it is recovered before anything is sent again.');
+    }
+
+    /**
+     * Within `operations.idempotency_trust_hours` the same key and body are sent again (efaktura.sk answers the
+     * credit note it kept); after that the invoice's credit notes are read, and exactly one of this amount that no
+     * other refund holds is adopted. None proves nothing (as for invoices, never absent after the trust window).
+     */
+    private function recover(Connection $connection, EfakturaClient $client, CreditNote $row, RefundPart $part, OperationContext $context): Recovery
+    {
+        $now = $this->clock->now()->getTimestamp();
+        $sent = $context->lastDispatchedAt ?? $context->createdAt;
+        $window = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
+
+        if ($sent !== null && $now - $sent->getTimestamp() <= $window) {
+            return Recovery::inconclusive('the credit note may still be in flight');
+        }
+
+        $trust = max(0, (int) $this->settings->get($connection, 'operations.idempotency_trust_hours', 24)) * 3600;
+        $first = $context->createdAt ?? $sent;
+
+        if ($first !== null && $now - $first->getTimestamp() < $trust) {
+            return Recovery::absent();
+        }
+
+        try {
+            $rows = $client->paginate('invoices', array_filter(['order_number' => $row->draft['order_number'] ?? null, 'type' => 'credit_note'], static fn ($v) => $v !== null));
+        } catch (EfakturaException $e) {
+            return Recovery::inconclusive($e->errorCode);
+        }
+
+        $held = $this->notes->creditNoteIds($connection, $row->invoiceId);
+        $found = array_values(array_filter($rows, static fn ($r) => is_array($r) && (string) ($r['type'] ?? '') === 'credit_note'
+            && (string) ($r['original_invoice_id'] ?? '') === $row->invoiceId && !in_array((string) ($r['id'] ?? ''), $held, true)
+            && abs((int) IssuedInvoice::minor($r['total'] ?? null, $part->money->currency)) === $part->money->amount_minor));
+
+        return count($found) === 1 ? Recovery::found(IssuedInvoice::fromApi($found[0], $part->money->currency, true)->toArray()) : Recovery::inconclusive('credit notes found: ' . count($found));
+    }
+
+    private function lineName(Connection $connection, ?string $lang): string
+    {
+        $texts = $this->settings->get($connection, 'refunds.line_name', []);
+        $texts = is_array($texts) ? array_filter($texts, static fn ($t) => is_string($t) && trim($t) !== '') : [];
+        $lang = strtolower(trim((string) $lang));
+
+        return (string) ($texts[$lang] ?? $texts[substr($lang, 0, 2)] ?? $texts['en'] ?? ($texts === [] ? Lang::get('line_refund') : reset($texts)));
+    }
+
+    /**
+     * The net price whose VAT at `$rate` (rounded half away from zero, as efaktura.sk is assumed to round) gives
+     * exactly `$gross`; the nearest when none does (then the total check raises a review).
+     */
+    public static function net(int $gross, string $rate): int
+    {
+        $percent = (float) $rate;
+        $estimate = (int) round($gross * 100 / (100 + $percent));
+
+        foreach ([0, -1, 1, -2, 2] as $step) {
+            $net = $estimate + $step;
+
+            if ($net + (int) round($net * $percent / 100) === $gross) {
+                return $net;
+            }
+        }
+
+        return $estimate;
+    }
+
+    private static function decimal(int $minor): string
+    {
+        return ($minor < 0 ? '-' : '') . intdiv(abs($minor), 100) . '.' . str_pad((string) (abs($minor) % 100), 2, '0', STR_PAD_LEFT);
+    }
+}

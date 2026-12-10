@@ -365,4 +365,19 @@ return [
     'console_record_applied' => 'Recorded :dimension: :status on document :document at :at.',
     'console_record_stale' => 'Kept :dimension: :status on document :document at :at in its history only: the document holds a later state.',
     'console_deadlines_done' => 'Checked the deadlines of :connections connections; :raised reviews raised.',
+
+    // Refunds and cancelled orders (EF08, spec §13).
+    'line_refund' => 'Refund',
+    'error_refund_mixed_rates' => 'The invoice has several VAT rates or treatments, and the refund does not say which lines it returns.',
+    'error_refund_exceeds_invoice' => 'The refunds of the order would credit more than its invoice.',
+    'error_refund_currency_mismatch' => 'The refund is in another currency than the invoice.',
+    'error_refund_total_mismatch' => 'efaktura.sk issued the credit note with another total than the refund.',
+    'error_cancel_unsent_invoice' => 'The order is cancelled, and its invoice is issued but not paid and not sent.',
+    'error_cancel_sent_invoice' => 'The order is cancelled, and its invoice is not paid but already sent through Peppol.',
+    'remedy_refund_mixed_rates' => 'Issue the credit note in efaktura.sk by hand, with the lines the refund returns, then resolve the review.',
+    'remedy_refund_exceeds_invoice' => 'Compare the refunds with the invoice and its credit notes in efaktura.sk; credit any rest by hand, then resolve the review.',
+    'remedy_refund_currency_mismatch' => 'Issue the credit note in efaktura.sk by hand in the invoice currency, then resolve the review.',
+    'remedy_refund_total_mismatch' => 'Compare the credit note with the refund in efaktura.sk and correct it with your accountant, then resolve the review.',
+    'remedy_cancel_unsent_invoice' => 'Decide with your accountant: cancel the invoice in efaktura.sk (storno is allowed while it is unpaid and unsent) or keep it, then resolve the review.',
+    'remedy_cancel_sent_invoice' => 'A sent invoice is never cancelled: issue a credit note (refund the payment, or create it in efaktura.sk), then resolve the review.',
 ];

@@ -1,0 +1,316 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/*
+ * EF08: refunds become credit notes (spec §13.1) and cancelled orders follow the table of §13.3.
+ */
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
+use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
+use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
+use Elcreator\aFinaEfaktura\Testing\Fault;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * A PaymentRefunded as aFina delivers it to `refunds.v1` (the package's allowlist applied). Keys: amount (minor),
+ * factId, orderId, allocations (list of [source, id, amount|null]), refundedAt, currency, lines, payload.
+ */
+function efakturaRefunded(array $o = []): IntegrationEvent
+{
+    $amount = $o['amount'] ?? 12300;
+    $allocations = array_map(static fn (array $a) => array_filter(['commerce_source' => $a[0], 'order_local_id' => $a[1], 'amount_minor' => $a[2] ?? null], static fn ($v) => $v !== null),
+        $o['allocations'] ?? [[EFAKTURA_TEST_SOURCE, $o['orderId'] ?? '1001', $amount]]);
+    $payload = [
+        'amount_minor' => $amount,
+        'currency' => $o['currency'] ?? 'EUR',
+        'ledger_kind' => 'final',
+        'provider' => 'card',
+        'provider_ref' => 're_' . substr(md5((string) ($o['factId'] ?? 'r1')), 0, 10),
+        'fact_id' => $o['factId'] ?? 'refund-fact-1',
+        'method_code' => 'card',
+        'environment' => 'test',
+        'allocations' => $allocations,
+        'refund_of' => ['fact_id' => 'fact-capture-1', 'provider_ref' => 'ch_1'],
+        'lines' => $o['lines'] ?? [],
+        'refunded_at' => $o['refundedAt'] ?? '2026-12-08T09:45:00.000Z',
+    ];
+
+    return new IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'PaymentRefunded', 1, 'afina', 'payment', '0192a4f0-7c1e-7d3a-9b1e-00000000beef', null,
+        '2026-12-08T09:45:00.000Z', '2026-12-08T09:45:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, $o['payload'] ?? $payload);
+}
+
+beforeEach(function () {
+    efakturaBoot();
+    $this->fake = FakeEfaktura::seeded();
+    efakturaFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->setUp = function (array $package = []): void {
+        $this->s = efakturaExport($this->fake, $package);
+    };
+    ($this->setUp)();
+    $this->order = fn (array $o = []) => $this->s['orders']->put(efakturaOrder($o));
+    $this->deliver = fn (array $o = []) => $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured($o));
+    $this->refund = fn (array $o = []) => $this->s['delivery']->refund($this->s['connection']->id(), efakturaRefunded($o));
+    $this->orderEvent = fn (int $status = 5) => $this->s['delivery']->order($this->s['connection']->id(), new IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1,
+        EFAKTURA_TEST_SOURCE, 'order', '1001', null, '2026-12-08T10:00:00.000Z', '2026-12-08T10:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'test']));
+    $this->credits = fn () => array_values(array_filter($this->fake->invoices(), static fn (array $i) => $i['type'] === 'credit_note'));
+    $this->invoice = fn () => array_values(array_filter($this->fake->invoices(), static fn (array $i) => $i['type'] === 'invoice'))[0];
+    // An invoice issued, sent through Peppol, confirmed SENT and paid.
+    $this->paid = function (array $order = []): void {
+        ($this->order)($order);
+        ($this->deliver)();
+        efakturaRunOriginalJob($this->s);
+        ($this->deliver)();
+    };
+    $this->reviews = fn (string $code) => DB::table('efaktura_reviews')->where('code', $code)->count();
+});
+
+// ---- Credit notes (§13.1) ------------------------------------------------------------------------------------
+
+it('credits a refund of a Peppol invoice with one line at its rate, records it in K44 and sends it through Peppol', function () {
+    ($this->paid)();
+    ($this->order)(['status' => 5]);
+
+    $outcome = ($this->refund)();
+    $credit = ($this->credits)()[0];
+    $invoice = ($this->invoice)();
+    $document = $this->s['queries']->find($outcome->receipt['document_id']);
+    $links = array_map(static fn ($l) => [$l->type, $l->relation, $l->id], $document->links);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toMatchArray(['invoice_id' => $invoice['id'], 'credit_note_id' => $credit['id'], 'sent' => 'queued'])
+        ->and($credit)->toMatchArray(['original_invoice_id' => $invoice['id'], 'total' => 123.0, 'issue_date' => '2026-12-08', 'delivery_date' => '2026-12-08',
+            'prices_include_vat' => false, 'order_number' => $invoice['order_number']])
+        ->and($credit['items'])->toBe([['description' => 'Refund', 'quantity' => '1', 'unit' => $invoice['items'][0]['unit'], 'unit_price' => '100.00', 'vat_rate' => '23']])
+        ->and($credit['customer'])->toBe($invoice['customer'])
+        ->and($this->fake->invoice($credit['id'])['peppol_status'])->not->toBe('not_sent')
+        ->and($invoice['status'])->toBe('paid')
+        ->and([$document->kind, $document->format, $document->totals->total->amount_minor])->toBe([LegalDocument::CREDIT_NOTE, LegalDocument::PEPPOL_BIS3, 12300])
+        ->and($document->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::PENDING)
+        ->and($document->deadlines)->toBe([])
+        ->and($links)->toContain(['document', 'corrects', $this->s['orderRefs']->metadataFor($this->s['connection'], EFAKTURA_TEST_SOURCE, '1001')['document_id']])
+        ->and($links)->toContain(['payment', 'refund', '0192a4f0-7c1e-7d3a-9b1e-00000000beef'])
+        // The invoice's reference still names the invoice.
+        ->and($this->s['orderRefs']->metadataFor($this->s['connection'], EFAKTURA_TEST_SOURCE, '1001')['invoice']['id'])->toBe($invoice['id']);
+});
+
+it('only issues the credit note of an invoice that never went through Peppol, in its PDF format', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all']]);
+    ($this->order)(['customer' => efakturaPerson()]);
+    ($this->deliver)();
+
+    $outcome = ($this->refund)(['amount' => 2000]);
+    $credit = ($this->credits)()[0];
+    $document = $this->s['queries']->find($outcome->receipt['document_id']);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->not->toHaveKey('sent')
+        ->and($credit['peppol_status'])->toBe('not_sent')
+        // 16.26 net + 23 % VAT (3.74) is exactly the refunded 20.00.
+        ->and([$credit['items'][0]['unit_price'], $credit['total']])->toBe(['16.26', 20.0])
+        ->and($this->fake->calls('POST', 'peppol/send/' . $credit['id']))->toBe([])
+        ->and($document->format)->toBe(LegalDocument::PDF);
+});
+
+it('issues one credit note per refund ref: a redelivery adds none, two refunds of the same amount and day add two', function () {
+    ($this->paid)();
+
+    ($this->refund)(['amount' => 1000, 'factId' => 'refund-a']);
+    $again = ($this->refund)(['amount' => 1000, 'factId' => 'refund-a']);
+    ($this->refund)(['amount' => 1000, 'factId' => 'refund-b']);
+
+    expect($again->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->credits)())->toHaveCount(2)
+        ->and(DB::table(CreditNotes::TABLE)->orderBy('id')->pluck('refund_ref')->all())->toBe(['refund-a', 'refund-b'])
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(3);
+});
+
+it('adds partial refunds up and refuses the one that would credit more than the invoice', function () {
+    ($this->paid)();
+
+    ($this->refund)(['amount' => 5000, 'factId' => 'refund-a']);
+    ($this->refund)(['amount' => 5000, 'factId' => 'refund-b']);
+    $over = ($this->refund)(['amount' => 3000, 'factId' => 'refund-c']);
+    $rest = ($this->refund)(['amount' => 2300, 'factId' => 'refund-d']);
+
+    expect($over->receipt)->toMatchArray(['review' => 'REFUND_EXCEEDS_INVOICE'])
+        ->and($rest->receipt)->toHaveKey('credit_note_id')
+        ->and(array_map(static fn ($c) => $c['total'], ($this->credits)()))->toBe([50.0, 50.0, 23.0])
+        ->and(DB::table(CreditNotes::TABLE)->sum('amount_minor'))->toEqual(12300);
+});
+
+it('raises REFUND_MIXED_RATES for an invoice of several rates and issues nothing, with or without lines', function () {
+    ($this->order)(['lines' => [efakturaLine(), efakturaLine(['lineKey' => 'l2', 'sku' => 'BK-1', 'name' => 'Book', 'taxRate' => '5', 'unit' => 2000])], 'total' => 14400]);
+    ($this->deliver)(['amount' => 14400]);
+
+    $plain = ($this->refund)(['amount' => 1000]);
+    $lines = ($this->refund)(['amount' => 1000, 'factId' => 'refund-lines', 'lines' => [['line_key' => 'l2', 'amount_minor' => 1000]]]);
+    $details = DB::table('efaktura_reviews')->where('code', 'REFUND_MIXED_RATES')->value('details');
+
+    expect($plain->receipt)->toMatchArray(['review' => 'REFUND_MIXED_RATES'])
+        ->and($lines->receipt)->toMatchArray(['review' => 'REFUND_MIXED_RATES'])
+        ->and(json_decode((string) $details, true)['reason'])->toBe('lines_unmatched')
+        ->and(($this->credits)())->toBe([])
+        ->and(DB::table(CreditNotes::TABLE)->count())->toBe(0);
+});
+
+it('skips a refund of an order without an invoice, and of an invoice cancelled in efaktura.sk', function () {
+    $none = ($this->refund)();
+    ($this->setUp)(['invoice' => ['scope' => 'all']]);
+    ($this->order)(['customer' => efakturaPerson()]);
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'invoices/*/payments');
+    ($this->deliver)();
+    efakturaFake($this->fake, 'PATCH', 'invoices/' . ($this->invoice)()['id'] . '/status', ['status' => 'cancelled']);
+
+    $cancelled = ($this->refund)();
+
+    expect($none->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001'])
+        ->and($cancelled->receipt)->toMatchArray(['skipped' => 'invoice_cancelled'])
+        ->and(($this->credits)())->toBe([]);
+});
+
+it('raises REFUND_CURRENCY_MISMATCH for a refund in another currency than the invoice', function () {
+    ($this->paid)();
+
+    $outcome = ($this->refund)(['currency' => 'CZK']);
+
+    expect($outcome->receipt)->toMatchArray(['review' => 'REFUND_CURRENCY_MISMATCH'])
+        ->and(($this->credits)())->toBe([]);
+});
+
+it('sends negative prices under refunds.amount_sign = negative and keeps K44 totals absolute', function () {
+    ($this->setUp)(['refunds' => ['amount_sign' => CreditNoteIssuer::SIGN_NEGATIVE]]);
+    $this->fake->switch('credit_note_sign', 'negative');
+    ($this->paid)();
+
+    $outcome = ($this->refund)();
+    $credit = ($this->credits)()[0];
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and([$credit['items'][0]['unit_price'], $credit['total']])->toBe(['-100.00', -123.0])
+        ->and($outcome->receipt)->not->toHaveKey('total_mismatch')
+        ->and($this->s['queries']->find($outcome->receipt['document_id'])->totals->total->amount_minor)->toBe(12300);
+});
+
+it('releases the amount of a credit note efaktura.sk refused and issues it when the part is tried again', function () {
+    ($this->paid)();
+    $this->fake->switch('credit_note_sign', 'negative');
+
+    $refused = ($this->refund)();
+    $this->fake->switch('credit_note_sign', 'positive');
+    $again = ($this->refund)();
+
+    expect($refused->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($again->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->credits)())->toHaveCount(1)
+        ->and(DB::table(CreditNotes::TABLE)->value('attempt'))->toBe(2);
+});
+
+it('recovers a credit note whose answer was lost by sending the same key and body again', function () {
+    ($this->paid)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices');
+
+    $lost = ($this->refund)();
+    efakturaTravel($this->fake, 600);
+    $recovered = ($this->refund)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect($lost->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($recovered->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->credits)())->toHaveCount(1)
+        ->and($posts[count($posts) - 1]->headers['idempotency-key'] ?? null)->toBe($posts[count($posts) - 2]->headers['idempotency-key'] ?? null);
+});
+
+it('refuses a refund whose view lacks the allocations: the minimisation policy is too narrow', function () {
+    $event = efakturaRefunded();
+    $payload = $event->payload;
+    unset($payload['allocations']);
+
+    $outcome = ($this->refund)(['payload' => $payload]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PERMANENT, 'minimisation_policy_missing']);
+});
+
+it('finds the net price whose VAT gives the refunded gross exactly', function () {
+    expect(CreditNoteIssuer::net(2000, '23'))->toBe(1626)
+        ->and(CreditNoteIssuer::net(12300, '23'))->toBe(10000)
+        ->and(CreditNoteIssuer::net(1, '19'))->toBe(1)
+        ->and(CreditNoteIssuer::net(1050, '5'))->toBe(1000);
+});
+
+// ---- Cancelled orders (§13.3) --------------------------------------------------------------------------------
+
+it('§13.3 no invoice: a cancelled order without an invoice does nothing', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->order)(['status' => 5]);
+
+    $outcome = ($this->orderEvent)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toBe(['skipped' => 'trigger'])
+        ->and($this->fake->invoices())->toBe([])
+        ->and(DB::table('efaktura_reviews')->count())->toBe(0);
+});
+
+it('§13.3 paid invoice: nothing, the refund flow decides', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->paid)();
+    ($this->order)(['status' => 5]);
+
+    $outcome = ($this->orderEvent)();
+
+    expect($outcome->receipt)->toMatchArray(['skipped' => 'paid'])
+        ->and(DB::table('efaktura_reviews')->count())->toBe(0)
+        ->and(($this->invoice)()['status'])->toBe('paid');
+});
+
+it('§13.3 unpaid unsent invoice: CANCEL_UNSENT_INVOICE once, no storno by the package', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->order)();
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    ($this->order)(['status' => 5]);
+
+    $first = ($this->orderEvent)();
+    $this->s['reviews']->dismiss((int) $first->receipt['review_id'], 'manager:1', 'kept');
+    $again = ($this->orderEvent)();
+    $invoice = ($this->invoice)();
+
+    expect($first->receipt)->toMatchArray(['review' => 'CANCEL_UNSENT_INVOICE', 'invoice_id' => $invoice['id']])
+        ->and($again->receipt)->toMatchArray(['skipped' => 'decided', 'code' => 'CANCEL_UNSENT_INVOICE'])
+        ->and(($this->reviews)('CANCEL_UNSENT_INVOICE'))->toBe(1)
+        ->and([$invoice['status'], $invoice['peppol_status']])->toBe(['issued', 'not_sent'])
+        ->and($this->fake->calls('PATCH'))->toBe([]);
+});
+
+it('§13.3 unpaid invoice sent through Peppol: CANCEL_SENT_INVOICE, nothing cancelled or credited', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->order)();
+    ($this->deliver)();
+    ($this->order)(['status' => 5]);
+
+    $outcome = ($this->orderEvent)();
+
+    expect($outcome->receipt)->toMatchArray(['review' => 'CANCEL_SENT_INVOICE'])
+        ->and(($this->invoice)()['status'])->toBe('issued')
+        ->and(($this->credits)())->toBe([])
+        ->and($this->fake->calls('PATCH'))->toBe([]);
+});
+
+it('§13.3 an invoice cancelled in efaktura.sk already: nothing', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->order)();
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    efakturaFake($this->fake, 'PATCH', 'invoices/' . ($this->invoice)()['id'] . '/status', ['status' => 'cancelled']);
+    ($this->order)(['status' => 5]);
+
+    $outcome = ($this->orderEvent)();
+
+    expect($outcome->receipt)->toMatchArray(['skipped' => 'invoice_cancelled'])
+        ->and(DB::table('efaktura_reviews')->whereIn('code', ['CANCEL_UNSENT_INVOICE', 'CANCEL_SENT_INVOICE'])->count())->toBe(0);
+});

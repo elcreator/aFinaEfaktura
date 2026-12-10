@@ -75,6 +75,9 @@ use Elcreator\aFinaEfaktura\Peppol\Eligibility;
 use Elcreator\aFinaEfaktura\Peppol\FirstTries;
 use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
+use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
+use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
+use Elcreator\aFinaEfaktura\Refunds\OrderCancellations;
 use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
 use Elcreator\aFinaEfaktura\Peppol\SendWindow;
 use Elcreator\aFinaEfaktura\Peppol\Transport;
@@ -332,6 +335,21 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             new OutcomeMapper(),
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
+            $app->make(CreditNoteIssuer::class),
+            new OrderCancellations($app->make(OrderReferences::class), $app->make(ReviewQueue::class)),
+        ));
+        $this->app->singleton(CreditNotes::class, static fn () => new CreditNotes());
+        $this->app->singleton(CreditNoteIssuer::class, static fn ($app) => new CreditNoteIssuer(
+            $app->make(OperationRunner::class),
+            $app->make(CreditNotes::class),
+            $app->make(OrderReferences::class),
+            $app->make(InvoiceIssuer::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(PeppolSender::class),
+            $app->make(OrderReader::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
         ));
         $this->app->singleton(OriginalFetchJob::class, static fn ($app) => new OriginalFetchJob(
             $app->make(ConnectionRepository::class),

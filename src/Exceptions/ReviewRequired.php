@@ -49,6 +49,13 @@ final class ReviewRequired extends EfakturaException
     public const REPORT_STATUS_UNKNOWN = 'REPORT_STATUS_UNKNOWN';
     // An invoice delivered on the alternative path is never confirmed SENT, so its payment is not posted (owner decision 8).
     public const PAYMENT_WITHOUT_SENT = 'PAYMENT_WITHOUT_SENT';
+    // EF08: refunds and cancelled orders (spec §13).
+    public const REFUND_MIXED_RATES = 'REFUND_MIXED_RATES';
+    public const REFUND_EXCEEDS_INVOICE = 'REFUND_EXCEEDS_INVOICE';
+    public const REFUND_CURRENCY_MISMATCH = 'REFUND_CURRENCY_MISMATCH';
+    public const REFUND_TOTAL_MISMATCH = 'REFUND_TOTAL_MISMATCH';
+    public const CANCEL_UNSENT_INVOICE = 'CANCEL_UNSENT_INVOICE';
+    public const CANCEL_SENT_INVOICE = 'CANCEL_SENT_INVOICE';
 
     /**
      * @param array<string, mixed> $details

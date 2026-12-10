@@ -17,11 +17,14 @@ use Elcreator\aFinaEfaktura\Export\InvoiceExporter;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
 use Elcreator\aFinaEfaktura\Http\OutcomeMapper;
 use Elcreator\aFinaEfaktura\Orders\OrderReader;
+use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
+use Elcreator\aFinaEfaktura\Refunds\OrderCancellations;
+use Elcreator\aFinaEfaktura\Refunds\RefundPart;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Settings;
 
 /**
- * What the two consumers of a connection do with an event (spec §4.1, §4.2, §10.3):
+ * What the consumers of a connection do with an event (spec §4.1, §4.2, §10.3):
  *
  * - rule 1: an event the package published itself is acknowledged and nothing else;
  * - rule 2: a capture efaktura.sk is the provider of (an incoming payment efaktura.sk recorded, a later card) issues
@@ -42,7 +45,40 @@ final class InvoiceDelivery
         private readonly OutcomeMapper $mapper,
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
+        private readonly ?CreditNoteIssuer $credits = null,
+        private readonly ?OrderCancellations $cancellations = null,
     ) {
+    }
+
+    /**
+     * `refunds.v1` (spec §13.1): each order part of a refund becomes a credit note on that order's invoice. Several
+     * orders are taken one after the other: a part done is found by its ref when the event runs again.
+     */
+    public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
+    {
+        if ($event->source === self::SOURCE) {
+            return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
+        }
+
+        $connection = $this->connections->get($connectionId);
+
+        try {
+            if ($this->credits === null) {
+                return DeliveryOutcome::succeeded(['skipped' => 'not_wired']);
+            }
+
+            $receipts = [];
+
+            foreach (RefundPart::fromEvent($event) as $part) {
+                $receipts[] = $this->ourSource($connection, $part->commerceSource)
+                    ? $this->credits->refund($connection, $part, $this->clients->forConnection($connection))
+                    : ['skipped' => 'other_source', 'order_local_id' => $part->orderLocalId];
+            }
+
+            return DeliveryOutcome::succeeded(count($receipts) === 1 ? $receipts[0] : ['orders' => $receipts]);
+        } catch (\Throwable $e) {
+            return $this->fail($connection, $e);
+        }
     }
 
     /** `payments.v1`: a capture issues the invoice (`on_payment`) and is posted as a payment on it. */
@@ -142,7 +178,10 @@ final class InvoiceDelivery
         return $permanent ?? DeliveryOutcome::succeeded(['orders' => $receipts]);
     }
 
-    /** `orders.v1` (only under `on_status`): an order reaching one of `invoice.supply_statuses` issues its invoice. */
+    /**
+     * `orders.v1`: a cancelled or deleted order with an invoice goes to the table of §13.3 (any trigger); under
+     * `on_status` an order reaching one of `invoice.supply_statuses` issues its invoice.
+     */
     public function order(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         if ($event->source === self::SOURCE) {
@@ -150,13 +189,28 @@ final class InvoiceDelivery
         }
 
         $connection = $this->connections->get($connectionId);
+        $onStatus = (string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) === InvoiceExporter::ON_STATUS;
 
-        if ((string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) !== InvoiceExporter::ON_STATUS) {
+        if (!$onStatus && $this->cancellations === null) {
             return DeliveryOutcome::succeeded(['skipped' => 'trigger']);
         }
 
         if ($event->source_entity_type !== 'order' || !$this->ourSource($connection, $event->source)) {
             return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
+        }
+
+        try {
+            $cancelled = $this->cancelled($connection, $event->source, $event->source_entity_id);
+
+            if ($cancelled !== null) {
+                return DeliveryOutcome::succeeded($cancelled);
+            }
+        } catch (\Throwable $e) {
+            return $this->fail($connection, $e);
+        }
+
+        if (!$onStatus) {
+            return DeliveryOutcome::succeeded(['skipped' => 'trigger']);
         }
 
         try {
@@ -189,6 +243,30 @@ final class InvoiceDelivery
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
+    }
+
+    /**
+     * The §13.3 receipt of a cancelled or deleted order that has its invoice reference; null for any other order.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function cancelled(Connection $connection, string $source, string $localId): ?array
+    {
+        if ($this->cancellations === null || !$this->exporter->invoiced($connection, $source, $localId)) {
+            return null;
+        }
+
+        try {
+            $order = $this->orders->readAny($connection, $localId);
+        } catch (OrderRefused) {
+            return null; // the order's own refusal is handled as before
+        }
+
+        if ($order->source !== $source || $this->orders->state($connection, $order) === []) {
+            return null;
+        }
+
+        return $this->cancellations->cancelled($connection, $source, $localId, $this->clients->forConnection($connection));
     }
 
     /** @return array<string, mixed> */
