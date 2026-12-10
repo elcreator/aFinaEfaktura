@@ -434,6 +434,40 @@ it('refuses the alternative path once the transitional regime has ended', functi
         ->toThrow(LogicException::class, '2030-06-30');
 });
 
+it('issues nothing on an alternative decision whose held delivery comes after the transitional regime ended, keeping the decision', function () {
+    efakturaFreeze($this->fake, '2030-06-30T08:00:00Z');
+    $id = ($this->hold)();
+    $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', ['channel' => 'email', 'basis' => 'written', 'consent_on' => '2030-06-30']);
+    efakturaFreeze($this->fake, '2030-07-01T08:00:00Z');
+
+    $after = ($this->deliver)();
+    $review = $this->s['reviews']->find((int) ($this->review)('ALTERNATIVE_PATH_ENDED')->id);
+
+    expect([$after->kind, $after->code])->toBe([DeliveryOutcome::PARKED, 'ALTERNATIVE_PATH_ENDED'])
+        ->and(($this->invoices)())->toBe([])
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([])
+        ->and($review->details)->toMatchArray(['review_id' => (string) $id, 'due_on' => '2030-06-30'])
+        ->and(DB::table('efaktura_deadlines')->where('kind', 'issue_by')->value('decision'))->toBe('alternative');
+});
+
+it('records no alternative delivery for a create recovered after the transitional regime ended', function () {
+    efakturaFreeze($this->fake, '2030-06-30T08:00:00Z');
+    $id = ($this->hold)();
+    $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', ['channel' => 'email', 'basis' => 'written', 'consent_on' => '2030-06-30']);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+
+    $lost = ($this->deliver)();
+    efakturaFreeze($this->fake, '2030-07-01T08:00:00Z');
+    $recovered = ($this->deliver)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and([$recovered->kind, $recovered->code])->toBe([DeliveryOutcome::PARKED, 'ALTERNATIVE_PATH_ENDED'])
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'peppol/send/*'))->toBe([])
+        ->and($this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder()))->not->toHaveKey('delivery_path')
+        ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->not->toBe(DocumentStatus::SENT);
+});
+
 // ---- the deadline watch -------------------------------------------------------------------------------------
 
 it('warns of a held invoice\'s issue deadline three days before and once after its day ended in Bratislava, once each', function () {

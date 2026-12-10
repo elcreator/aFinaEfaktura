@@ -49,6 +49,8 @@ final class ReviewRequired extends EfakturaException
     public const REPORT_STATUS_UNKNOWN = 'REPORT_STATUS_UNKNOWN';
     // An invoice delivered on the alternative path is never confirmed SENT, so its payment is not posted (owner decision 8).
     public const PAYMENT_WITHOUT_SENT = 'PAYMENT_WITHOUT_SENT';
+    // An alternative decision not carried out before the transitional regime ended (LB-SK-EINV-CONSENT).
+    public const ALTERNATIVE_PATH_ENDED = 'ALTERNATIVE_PATH_ENDED';
 
     /**
      * @param array<string, mixed> $details

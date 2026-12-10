@@ -38,6 +38,7 @@ use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
 use Elcreator\aFinaEfaktura\Peppol\RecipientResult;
 use Elcreator\aFinaEfaktura\Peppol\SendWindow;
+use Elcreator\aFinaEfaktura\Support\Lang;
 use Elcreator\aFinaEfaktura\Routing\RouteDecision;
 use Elcreator\aFinaEfaktura\Routing\Router;
 use Elcreator\aFinaEfaktura\Support\Clock;
@@ -159,6 +160,10 @@ final class InvoiceExporter
         // create skips issue()): never sent through Peppol.
         $decision = $peppol && ($meta['sent'] ?? false) !== true ? $this->holds->decision($connection, $order) : null;
         $alternative = ($meta['delivery_path'] ?? null) === HoldDeadlines::ALTERNATIVE || ($decision['action'] ?? null) === HoldDeadlines::ALTERNATIVE;
+
+        if ($decision !== null && $decision['action'] === HoldDeadlines::ALTERNATIVE && ($meta['delivery_path'] ?? null) !== HoldDeadlines::ALTERNATIVE) {
+            $this->alternativeStillOpen($connection, $order, $decision);
+        }
         // A send refused for a buyer outside Peppol is never repeated (A.19), also once the buyer registers.
         $sending = $peppol && !$alternative && ($meta['sent'] ?? false) !== true && !$this->documents->sendRefused($connection, $documentId);
 
@@ -243,6 +248,10 @@ final class InvoiceExporter
             $decided = $this->holds->decision($connection, $order);
 
             if ($decided !== null) {
+                if ($decided['action'] === HoldDeadlines::ALTERNATIVE) {
+                    $this->alternativeStillOpen($connection, $order, $decided);
+                }
+
                 // The operator decided on the hold (EF07): issue whatever the lookup says now; it only adds the check.
                 try {
                     $result = $this->lookup->lookup($connection, $participant);
@@ -692,6 +701,24 @@ final class InvoiceExporter
     public static function orderSubject(OrderSnapshot $order): array
     {
         return ['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId];
+    }
+
+    /**
+     * A stored alternative decision is carried out only while the transitional regime lasts: past its end nothing is
+     * issued or recorded on that path, and the decision stays for the record.
+     *
+     * @param array<string, mixed> $decision
+     * @throws ReviewRequired ALTERNATIVE_PATH_ENDED
+     */
+    private function alternativeStillOpen(Connection $connection, OrderSnapshot $order, array $decision): void
+    {
+        $until = NoRecipientActions::alternativeEnded($this->settings, $connection, $this->clock->now());
+
+        if ($until !== null) {
+            throw new ReviewRequired(ReviewRequired::ALTERNATIVE_PATH_ENDED, Lang::get('review_alternative_path_ended', ['order' => $order->localId, 'date' => $until]),
+                BuyerPayload::subjectKey($order), array_filter(['order_id' => $order->localId, 'review_id' => isset($decision['review_id']) ? (string) $decision['review_id'] : null, 'due_on' => $until]),
+                true, [self::orderSubject($order)]);
+        }
     }
 
     /** @param list<array<string, string>> $wakeOn */
