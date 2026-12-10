@@ -214,6 +214,18 @@ it('leaves out a rounding line of the invoice when it picks the rate', function 
         ->and(($this->credits)()[0]['items'][0]['vat_rate'])->toBe('23');
 });
 
+it('takes a low-value line at another rate for goods, not for the rounding line: REFUND_MIXED_RATES', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all']]);
+    ($this->order)(['customer' => efakturaPerson(), 'lines' => [efakturaLine(), efakturaLine(['lineKey' => 'l2', 'sku' => 'PIN-1', 'name' => 'Pin', 'taxRate' => '5', 'unit' => 4])], 'total' => 12304]);
+    ($this->deliver)(['amount' => 12304]);
+
+    $outcome = ($this->refund)(['amount' => 1000]);
+
+    expect(($this->invoice)()['items'])->toHaveCount(2)
+        ->and($outcome->receipt)->toMatchArray(['review' => 'REFUND_MIXED_RATES'])
+        ->and(($this->credits)())->toBe([]);
+});
+
 it('builds a new draft after a credit note proven not sent: today\'s date under the next key', function () {
     ($this->setUp)(['invoice' => ['scope' => 'all']]);
     ($this->order)(['customer' => efakturaPerson()]);

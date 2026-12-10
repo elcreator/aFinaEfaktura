@@ -25,6 +25,7 @@ use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\EfakturaClient;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
+use Elcreator\aFinaEfaktura\Items\LineItems;
 use Elcreator\aFinaEfaktura\Orders\OrderReader;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Peppol\SendWindow;
@@ -194,13 +195,17 @@ final class CreditNoteIssuer
         $gross = ($original['prices_include_vat'] ?? false) === true;
         $taxes = [];
         $unit = null;
-        // A rounding line (spec §9.4, at 0 %) is no rate of the goods: lines within the rounding tolerance are left out.
-        $rounding = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
+        $skipped = false;
 
         foreach (is_array($original['items'] ?? null) ? $original['items'] : [] as $item) {
-            $price = is_array($item) ? ($item['unit_price_gross'] ?? $item['unit_price'] ?? null) : null;
+            if (!is_array($item)) {
+                continue;
+            }
 
-            if (!is_array($item) || !is_numeric($price) || abs((float) $price * (is_numeric($item['quantity'] ?? null) ? (float) $item['quantity'] : 1.0)) * 100 <= $rounding) {
+            // The package's own rounding line (spec §9.4) is no rate of the goods; only one is left out.
+            if (!$skipped && $this->isRoundingLine($connection, $item, $part->money->currency)) {
+                $skipped = true;
+
                 continue;
             }
 
@@ -358,6 +363,32 @@ final class CreditNoteIssuer
             && abs((int) IssuedInvoice::minor($r['total'] ?? null, $part->money->currency)) === $part->money->amount_minor));
 
         return count($found) === 1 ? Recovery::found(IssuedInvoice::fromApi($found[0], $part->money->currency, true)->toArray()) : Recovery::inconclusive('credit notes found: ' . count($found));
+    }
+
+    /**
+     * Whether an invoice item is the rounding line InvoiceBuilder writes: one of its names (any language), quantity 1,
+     * 0 % and within the rounding tolerance. Anything else counts as goods (fails closed to REFUND_MIXED_RATES).
+     *
+     * @param array<array-key, mixed> $item
+     */
+    private function isRoundingLine(Connection $connection, array $item, string $currency): bool
+    {
+        $price = IssuedInvoice::minor($item['unit_price_gross'] ?? $item['unit_price'] ?? null, $currency);
+        $rate = $item['vat_rate'] ?? null;
+
+        if ($price === null || abs($price) > max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5))
+            || !is_numeric($item['quantity'] ?? null) || (float) $item['quantity'] !== 1.0
+            || !is_numeric($rate) || (float) $rate !== 0.0) {
+            return false;
+        }
+
+        $max = $this->settings->get($connection, 'items.description_max', LineItems::DEFAULT_DESCRIPTION_MAX);
+        $max = is_int($max) && $max > 0 ? $max : LineItems::DEFAULT_DESCRIPTION_MAX;
+        $names = $this->settings->get($connection, 'rounding.line_name', []);
+        $names = array_merge(is_array($names) ? array_filter($names, 'is_string') : [], [Lang::get('line_rounding')]);
+        $names = array_map(static fn (string $n): string => mb_substr(trim($n), 0, $max), $names);
+
+        return in_array(trim((string) ($item['description'] ?? '')), $names, true);
     }
 
     private function lineName(Connection $connection, ?string $lang): string
