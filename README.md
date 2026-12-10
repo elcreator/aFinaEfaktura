@@ -509,8 +509,12 @@ Each review is raised once per invoice; a later update of the order does not rai
   with or without lines in the refund.
 - The operator's storno (`invoice.cancel`, `PATCH …/status`) is not offered by a command yet; cancel in efaktura.sk
   and resolve the review.
-- A credit note's Peppol send is recorded as `submission: pending` but not watched (webhooks, polling, original
-  file); its original PDF of a non-Peppol credit note is not fetched yet.
+- A credit note's Peppol send is recorded as `submission: pending` but not watched (webhooks and polling leave it
+  and the invoice alone); the original PDF of a non-Peppol credit note is not fetched yet.
+- A credit note whose answer was lost and that efaktura.sk no longer finds by its `Idempotency-Key` is looked for
+  among the invoice's credit notes by amount; none or several stay in doubt without a review.
+- A credit note's send refused for a buyer outside Peppol goes through the invoice's refusal path; an order gone
+  from the shop after the credit note was issued keeps it unsent.
 - How `already_paid`, the sign of the amounts and the number of credit notes per invoice behave in efaktura.sk is
   not published (docs/efaktura-api-notes.md).
 
