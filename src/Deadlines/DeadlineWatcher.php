@@ -12,6 +12,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
@@ -96,9 +97,10 @@ final class DeadlineWatcher
 
     /**
      * The watches of invoices in flight before this watch existed, once per connection, as the live path writes them
-     * (DocumentRecorder): `status_by` for an accepted send whose state efaktura.sk has not settled, counted from its
-     * send; `report_by`, when the seller set `deadlines.report_days`, for an issued document not reported yet, from
-     * its issue date. Rows already there stay as they are. How many rows it wrote.
+     * (DocumentRecorder), over every invoice the package created: `status_by` for a Peppol send efaktura.sk took
+     * (K44 `submission: pending`) and has not settled, counted from that pending state, so also for a send the
+     * poller's discovery has not reached yet; `report_by`, when the seller set `deadlines.report_days`, for a
+     * document not reported yet, from its issue date. Rows already there stay as they are. How many rows it wrote.
      */
     public function backfill(Connection $connection): int
     {
@@ -109,38 +111,42 @@ final class DeadlineWatcher
         }
 
         $hours = max(0, (int) $this->settings->get($connection, 'peppol.status_alert_hours', 4));
+        $reportDays = $this->settings->get($connection, 'deadlines.report_days');
+        $reporting = is_numeric($reportDays) && (int) $reportDays >= 0;
         $zone = $this->settings->timeZone($connection);
+        $now = $this->clock->now();
         $written = 0;
 
-        foreach ($this->pages(SentDocuments::TABLE, $connection, static fn ($q) => $q->whereNull('settled_at')) as $row) {
-            if ((string) $row->commerce_source !== '' && (string) $row->order_local_id !== '') {
-                $due = Carbon::parse((string) $row->sent_at, 'UTC')->addHours($hours)->toDateTimeImmutable();
-                $written += (int) $this->holds->trackFor($connection, (string) $row->commerce_source, (string) $row->order_local_id, HoldDeadlines::STATUS_BY,
-                    $due->setTimezone($zone)->format('Y-m-d'), $due, (string) $row->document_id, (string) $row->invoice_id);
+        foreach ($this->pages(CreateIntents::TABLE, $connection, static fn ($q) => $q->where('status', CreateIntents::CREATED)) as $row) {
+            $source = (string) $row->commerce_source;
+            $localId = (string) $row->order_local_id;
+            $meta = $this->references->metadataFor($connection, $source, $localId);
+            $documentId = $meta['document_id'] ?? null;
+            $document = is_string($documentId) && $documentId !== '' ? $this->queries->find($documentId) : null;
+
+            if ($document === null) {
+                continue;
             }
-        }
 
-        $reportDays = $this->settings->get($connection, 'deadlines.report_days');
+            $invoice = IssuedInvoice::fromArray((array) ($meta['invoice'] ?? []));
+            $invoiceId = $invoice->id !== '' ? $invoice->id : (string) $row->invoice_id;
+            $pendingAt = $document->status(DocumentStatus::SUBMISSION) === DocumentStatus::PENDING
+                ? Timestamp::parse((string) ($document->statusTimes[DocumentStatus::SUBMISSION] ?? '')) : null;
 
-        if (is_numeric($reportDays) && (int) $reportDays >= 0) {
-            foreach ($this->pages(CreateIntents::TABLE, $connection, static fn ($q) => $q->where('status', CreateIntents::CREATED)) as $row) {
-                $meta = $this->references->metadataFor($connection, (string) $row->commerce_source, (string) $row->order_local_id);
-                $documentId = $meta['document_id'] ?? null;
-                $document = is_string($documentId) && $documentId !== '' ? $this->queries->find($documentId) : null;
+            if ($document->format === LegalDocument::PEPPOL_BIS3 && $pendingAt !== null && !self::settled($document)) {
+                $due = \DateTimeImmutable::createFromInterface(min($pendingAt, $now))->modify('+' . $hours . ' hours');
+                $written += (int) $this->holds->trackFor($connection, $source, $localId, HoldDeadlines::STATUS_BY, $due->setTimezone($zone)->format('Y-m-d'), $due,
+                    $document->id, $invoiceId);
+            }
 
-                if ($document === null || in_array($document->status(DocumentStatus::REPORTING), [DocumentStatus::REPORTED, DocumentStatus::REJECTED], true)) {
-                    continue;
-                }
-
-                $invoice = IssuedInvoice::fromArray((array) ($meta['invoice'] ?? []));
+            if ($reporting && !in_array($document->status(DocumentStatus::REPORTING), [DocumentStatus::REPORTED, DocumentStatus::REJECTED], true)) {
                 $issued = substr((string) ($invoice->issueDate ?? $row->issue_date), 0, 10);
                 $dueOn = (new \DateTimeImmutable($issued))->modify('+' . (int) $reportDays . ' days')->format('Y-m-d');
-                $written += (int) $this->holds->trackFor($connection, (string) $row->commerce_source, (string) $row->order_local_id, HoldDeadlines::REPORT_BY, $dueOn, null,
-                    $document->id, (string) ($invoice->id ?: $row->invoice_id));
+                $written += (int) $this->holds->trackFor($connection, $source, $localId, HoldDeadlines::REPORT_BY, $dueOn, null, $document->id, $invoiceId);
             }
         }
 
-        $at = SentDocuments::utc($this->clock->now());
+        $at = SentDocuments::utc($now);
         $this->checkpoints->locked($scope, static fn (Checkpoint $checkpoint): array => ['done_at' => $at, 'written' => $written] + $checkpoint->cursor);
 
         return $written;
@@ -222,6 +228,14 @@ final class DeadlineWatcher
             ['order_id' => (string) $row->order_local_id, 'invoice_id' => (string) $row->invoice_id, 'document_id' => (string) $row->document_id, 'due_on' => $due]);
     }
 
+    /** Whether a Peppol send's state is settled for the status watch: sent, failed, not deliverable or cancelled. */
+    private static function settled(LegalDocument $document): bool
+    {
+        return in_array($document->status(DocumentStatus::SUBMISSION), [DocumentStatus::ACCEPTED, DocumentStatus::FAILED, DocumentStatus::REJECTED], true)
+            || in_array($document->status(DocumentStatus::DELIVERY), [DocumentStatus::FAILED, DocumentStatus::SENT, DocumentStatus::DELIVERED], true)
+            || $document->status(DocumentStatus::LIFECYCLE) === DocumentStatus::CANCELLED;
+    }
+
     private function statusBy(Connection $connection, object $row, \DateTimeImmutable $now): ?string
     {
         $document = $this->document($row);
@@ -230,11 +244,7 @@ final class DeadlineWatcher
             return $this->holds->move($row, ['status' => HoldDeadlines::VOID]) ? 'void' : null;
         }
 
-        $settled = in_array($document->status(DocumentStatus::SUBMISSION), [DocumentStatus::ACCEPTED, DocumentStatus::FAILED, DocumentStatus::REJECTED], true)
-            || in_array($document->status(DocumentStatus::DELIVERY), [DocumentStatus::FAILED, DocumentStatus::SENT, DocumentStatus::DELIVERED], true)
-            || $document->status(DocumentStatus::LIFECYCLE) === DocumentStatus::CANCELLED;
-
-        if ($settled) {
+        if (self::settled($document)) {
             return $this->holds->move($row, ['status' => HoldDeadlines::MET]) ? 'met' : null;
         }
 

@@ -472,17 +472,22 @@ it('writes the watches of invoices in flight at the upgrade once, from their sen
         ->and(DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->count())->toBe(0);
 });
 
-it('backfills the report deadline of an issued invoice that was never sent through Peppol', function () {
+it('backfills the watches of a send the poller has not discovered yet, from its pending state in K44', function () {
     ($this->setUp)(['deadlines' => ['report_days' => 5]]);
+    $this->fake->switch('peppol_settle_seconds', 999999);
     ($this->order)();
     ($this->deliver)();
+    $pendingAt = ($this->documentOf)()->statusTimes[DocumentStatus::SUBMISSION];
+    // A send made before the watch existed: no sent row (Poller::discover() adds it later), no watch rows.
     DB::table('efaktura_sent_documents')->delete();
     DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->delete();
+    efakturaTravel($this->fake, 3600);
 
     $report = $this->watcher->run($this->s['connection']);
 
-    expect($report['backfilled'])->toBe(1)
-        ->and(DB::table('efaktura_deadlines')->pluck('kind')->all())->not->toContain(HoldDeadlines::STATUS_BY)
+    expect($report['backfilled'])->toBe(2)
+        ->and(DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::STATUS_BY)->value('due_at'))
+        ->toBe(\Carbon\Carbon::parse($pendingAt)->utc()->addHours(4)->format('Y-m-d H:i:s'))
         ->and(DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->value('document_id'))->toBe(($this->documentOf)()->id);
 });
 
@@ -490,14 +495,14 @@ it('backfills no watch for a settled send, nor a report deadline for a reported 
     ($this->setUp)(['deadlines' => ['report_days' => 5]]);
     ($this->order)();
     ($this->deliver)();
-    DB::table('efaktura_sent_documents')->update(['settled_at' => '2026-12-08 10:01:00']);
+    $this->s['registry']->transition(($this->documentOf)()->id, new \Elcreator\aFina\Documents\StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::ACCEPTED, '2026-12-08T10:01:00.000Z', null, 'efaktura'));
     $this->s['registry']->transition(($this->documentOf)()->id, new \Elcreator\aFina\Documents\StatusReport(DocumentStatus::REPORTING, DocumentStatus::REPORTED, '2026-12-08T10:02:00.000Z', null, 'efaktura'));
     DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->delete();
     $reported = $this->watcher->run($this->s['connection']);
     ($this->setUp)();
     ($this->order)();
     ($this->deliver)();
-    DB::table('efaktura_sent_documents')->update(['settled_at' => '2026-12-08 10:01:00']);
+    $this->s['registry']->transition(($this->documentOf)()->id, new \Elcreator\aFina\Documents\StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::ACCEPTED, '2026-12-08T10:01:00.000Z', null, 'efaktura'));
     DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->delete();
     $unset = $this->watcher->run($this->s['connection']);
 
