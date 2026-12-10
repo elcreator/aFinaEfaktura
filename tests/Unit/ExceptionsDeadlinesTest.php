@@ -264,7 +264,7 @@ it('records the alternative path on an issued invoice whose send was refused: de
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
 });
 
-it('repeats an alternative decision whose review was not resolved without touching what it recorded or a later delivery', function () {
+it('rolls an alternative decision on an issued invoice back when the review\'s resolution fails, and records it once on the retry', function () {
     ($this->order)();
     $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'RECEIVER_NOT_REGISTERED', 'Príjemca nie je registrovaný v sieti Peppol.'), 'POST', 'peppol/send/*');
     ($this->deliver)();
@@ -272,24 +272,35 @@ it('repeats an alternative decision whose review was not resolved without touchi
     $meta = fn () => $this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder());
     $jobs = fn () => DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->where('deduplication_key', 'like', '%:alternative')->count();
 
-    // The decision commits, the review's resolution fails after it.
     DB::statement("CREATE TRIGGER ef07_no_resolve BEFORE UPDATE ON efaktura_reviews BEGIN SELECT RAISE(ABORT, 'crash'); END");
-    try {
-        $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $this->consent);
-    } catch (\Throwable) {
-    }
+    expect(fn () => $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $this->consent))->toThrow(\Illuminate\Database\QueryException::class, 'crash');
     DB::statement('DROP TRIGGER ef07_no_resolve');
-    $decided = $meta()['alternative'];
-    efakturaTravel($this->fake, 60);
-    $this->manual->record($this->s['connection'], ($this->documentOf)()->id, 'delivery', 'delivered', 'manager:7', 'Buyer confirmed receipt.');
-    efakturaTravel($this->fake, 60);
+
+    expect($meta())->not->toHaveKey('delivery_path')
+        ->and($jobs())->toBe(0)
+        ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->not->toBe(DocumentStatus::SENT);
 
     $done = $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $this->consent);
 
     expect($done['review'])->toBe('resolved')
-        ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::DELIVERED)
-        ->and($meta()['alternative'])->toBe($decided)
+        ->and($meta()['delivery_path'])->toBe('alternative')
         ->and($jobs())->toBe(1);
+});
+
+it('records no alternative decision on an issued invoice whose review was closed between its check and its resolution', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'RECEIVER_NOT_REGISTERED', 'Príjemca nie je registrovaný v sieti Peppol.'), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    $id = (int) ($this->review)('PEPPOL_NO_RECIPIENT')->id;
+    // Another operator closes the review while this decision is being written (its job is queued inside the decision).
+    DB::statement("CREATE TRIGGER ef07_closed AFTER INSERT ON afina_jobs BEGIN UPDATE efaktura_reviews SET status = 'dismissed', open_marker = NULL WHERE id = {$id}; END");
+
+    expect(fn () => $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $this->consent))->toThrow(LogicException::class, "Review {$id} is not an open");
+    DB::statement('DROP TRIGGER ef07_closed');
+
+    expect($this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder()))->not->toHaveKey('delivery_path')
+        ->and(DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB)->where('deduplication_key', 'like', '%:alternative')->count())->toBe(0)
+        ->and(($this->documentOf)()->status(DocumentStatus::DELIVERY))->not->toBe(DocumentStatus::SENT);
 });
 
 it('fetches the alternative original once after an accepted send turned out unregistered, and the Peppol-mode job never overwrites it', function () {

@@ -168,9 +168,17 @@ final class NoRecipientActions
             throw new \LogicException(Lang::get('hold_document_missing'));
         }
 
-        $this->recorder->alternativeDelivery($connection, $order->source, $order->id, $invoice, $document->id,
-            ['actor' => $actor, 'at' => $this->clock->now()->format(DATE_ATOM)] + $consent, BuyerPayload::subjectKeyFor($order->source, $order->id));
-        $this->reviews->resolve($item->id, $actor, $reason, $resolution + ['invoice_id' => $invoice->id, 'document_id' => $document->id]);
+        // One commit: a review closed meanwhile (resolve() closes only an open one) rolls the decision back.
+        DB::connection()->transaction(function () use ($connection, $order, $invoice, $document, $item, $actor, $reason, $consent, $resolution): void {
+            $this->recorder->alternativeDelivery($connection, $order->source, $order->id, $invoice, $document->id,
+                ['actor' => $actor, 'at' => $this->clock->now()->format(DATE_ATOM)] + $consent, BuyerPayload::subjectKeyFor($order->source, $order->id));
+
+            try {
+                $this->reviews->resolve($item->id, $actor, $reason, $resolution + ['invoice_id' => $invoice->id, 'document_id' => $document->id]);
+            } catch (\RuntimeException $e) {
+                throw $this->reviews->find($item->id)?->isOpen() === true ? $e : new \LogicException(Lang::get('hold_review_not_open', ['id' => $item->id]), 0, $e);
+            }
+        });
 
         return ['action' => self::ALTERNATIVE, 'outcome' => 'delivered', 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
     }
@@ -185,10 +193,9 @@ final class NoRecipientActions
     {
         $zone = $this->settings->timeZone($connection);
         $today = $this->clock->now()->setTimezone($zone)->format('Y-m-d');
-        // The transitional regime of § 85o ods. 1 ends on this day (LB-SK-EINV-CONSENT).
-        $until = (string) $this->settings->get($connection, 'peppol.alternative_until', '2030-06-30');
+        $until = self::alternativeEnded($this->settings, $connection, $this->clock->now());
 
-        if ($until !== '' && $today > $until) {
+        if ($until !== null) {
             throw new \LogicException(Lang::get('hold_alternative_ended', ['date' => $until]));
         }
 
@@ -203,6 +210,17 @@ final class NoRecipientActions
         }
 
         return ['channel' => $channel, 'basis' => $basis, 'consent_on' => $consentOn];
+    }
+
+    /**
+     * The last day of the alternative path once it has passed, else null: the transitional regime of § 85o ods. 1
+     * ends on `peppol.alternative_until` (LB-SK-EINV-CONSENT).
+     */
+    public static function alternativeEnded(Settings $settings, Connection $connection, \DateTimeImmutable $now): ?string
+    {
+        $until = (string) $settings->get($connection, 'peppol.alternative_until', '2030-06-30');
+
+        return $until !== '' && $now->setTimezone($settings->timeZone($connection))->format('Y-m-d') > $until ? $until : null;
     }
 
     /** @return array{0: ReviewItem, 1: Connection, 2: string, 3: string} */
