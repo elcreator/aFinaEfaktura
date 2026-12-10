@@ -189,8 +189,9 @@ final class CreditNoteIssuer
         $hours = $this->parks->limitHours($connection->id(), max(1, (int) $this->settings->get($connection, 'refunds.no_invoice_review_days', self::REVIEW_DAYS)));
 
         if ($since !== null && $since->modify("+{$hours} hours") <= $this->clock->now()) {
+            // One review per refund: refunds of an order differ in what is to be redelivered or credited by hand.
             return new ReviewRequired(ReviewRequired::REFUND_NO_INVOICE, "The refund of order {$part->orderLocalId} waited {$hours} hours for an invoice ({$reason}); no credit note was issued.",
-                $subjectKey, ['order_id' => $part->orderLocalId, 'reason' => $reason, 'amount_minor' => $part->money->amount_minor]);
+                ReviewQueue::subject($subjectKey . ':refund:' . rawurlencode($part->ref)), ['order_id' => $part->orderLocalId, 'refund_ref' => $part->ref, 'reason' => $reason, 'amount_minor' => $part->money->amount_minor]);
         }
 
         return new WaitingFor(WaitingFor::AWAITING_INVOICE, $reason === 'invoice_unsettled'
