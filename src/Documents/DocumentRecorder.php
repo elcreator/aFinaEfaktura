@@ -471,10 +471,22 @@ final class DocumentRecorder
         $participant = $recipient?->peppolScheme !== null && $recipient->peppolId !== null ? $recipient->peppolScheme . ':' . $recipient->peppolId : null;
         $at ??= $this->clock->now();
 
-        DB::connection()->transaction(function () use ($documentId, $participant, $at): void {
+        DB::connection()->transaction(function () use ($connection, $documentId, $participant, $at): void {
             $document = $this->queries->find($documentId);
 
-            if ($document === null || self::stale($document, DocumentStatus::DELIVERY, $at)) {
+            if ($document === null) {
+                return;
+            }
+
+            // The refusal itself, whatever K44 holds (a failure recorded by hand, a later state): never sent again.
+            $order = self::orderLink($document);
+
+            if ($order !== null && ($this->references->metadataFor($connection, $order->source, $order->id)['send_refused']['document_id'] ?? null) !== $documentId) {
+                $this->references->update($connection, $order->source, $order->id, ['send_refused' => ['document_id' => $documentId, 'at' => Timestamp::format($at),
+                    'reason' => self::REASON_NOT_REGISTERED]]);
+            }
+
+            if (self::stale($document, DocumentStatus::DELIVERY, $at)) {
                 return;
             }
 
@@ -491,6 +503,18 @@ final class DocumentRecorder
         return $this->noRecipient($connection, $documentId, $invoice, $subjectKey, $participant, $wakeOn);
     }
 
+    /** The order a K44 document was recorded for. */
+    private static function orderLink(LegalDocument $document): ?DocumentLink
+    {
+        foreach ($document->links as $link) {
+            if ($link instanceof DocumentLink && $link->type === DocumentLink::ORDER) {
+                return $link;
+            }
+        }
+
+        return null;
+    }
+
     /** The review of an issued invoice whose buyer is not in Peppol, parked on the original and `$wakeOn`; no side effect. */
     private function noRecipient(Connection $connection, string $documentId, IssuedInvoice $invoice, string $subjectKey, ?string $participant, array $wakeOn = []): ReviewRequired
     {
@@ -500,11 +524,19 @@ final class DocumentRecorder
     }
 
     /**
-     * Whether efaktura.sk refused the document's Peppol send for a buyer outside Peppol (recorded by notRegistered()):
-     * that send is not tried again. A `delivery: failed` recorded by hand on an unsent invoice does not count.
+     * Whether efaktura.sk refused the document's Peppol send for a buyer outside Peppol: the order reference's
+     * `send_refused` marker written by notRegistered(), or (refusals recorded before the marker) the K44 failure with
+     * that reason from efaktura.sk. That send is not tried again. A `delivery: failed` recorded by hand does not count.
      */
-    public function sendRefused(string $documentId): bool
+    public function sendRefused(Connection $connection, string $documentId): bool
     {
+        $document = $this->queries->find($documentId);
+        $order = $document === null ? null : self::orderLink($document);
+
+        if ($order !== null && ($this->references->metadataFor($connection, $order->source, $order->id)['send_refused']['document_id'] ?? null) === $documentId) {
+            return true;
+        }
+
         foreach ($this->queries->history($documentId, DocumentStatus::DELIVERY) as $report) {
             if ($report->status === DocumentStatus::FAILED && $report->reason === self::REASON_NOT_REGISTERED && $report->source === aFinaEfakturaServiceProvider::PROVIDER) {
                 return true;

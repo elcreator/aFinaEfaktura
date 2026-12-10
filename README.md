@@ -354,7 +354,8 @@ recorded with who took it (`manager:<id>`, `mcp:<id>` or `console:<id>`):
 - `recheck` asks efaktura.sk afresh, past the cached answer. A buyer found now resolves the review, and the parked
   delivery issues and sends the invoice. Otherwise the review stays open.
 - `send_anyway` issues the invoice and tries the Peppol send once. A refusal is recorded (`delivery: failed`) and
-  opens the issued-stage review; the send is never repeated. The tax authority counts such a refused send as the
+  opens the issued-stage review; the send is never repeated (the refusal is kept on the order reference, whatever
+  delivery state K44 holds). The tax authority counts such a refused send as the
   sending duty met (guidance, LB-SK-EINV-SENDFAIL), but it is no delivery to the buyer.
 - `alternative --channel=email|post|portal|in_person|other --basis=written|email|contract|terms|implied|other
   --consent-on=YYYY-MM-DD` records that the buyer agreed to receive the e-invoice another way

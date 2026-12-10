@@ -360,9 +360,31 @@ it('sends an unsent invoice whose delivery an operator marked failed by hand, an
 
     $run();
 
-    expect($this->s['recorder']->sendRefused($document->id))->toBeFalse()
+    expect($this->s['recorder']->sendRefused($this->s['connection'], $document->id))->toBeFalse()
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(2)
         ->and(($this->documentOf)()->status(DocumentStatus::SUBMISSION))->toBe(DocumentStatus::PENDING);
+});
+
+it('never sends again once efaktura.sk refused the send, also when a failed delivery was recorded by hand before', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'delivery_date' => 'trigger_date']]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeout(), 'POST', 'peppol/send/*');
+    $run = fn () => efakturaRun(new \Elcreator\aFinaEfaktura\Console\InvoiceCommand(), ['order' => '1001', '--reason' => 'Counter sale'], $this->s['reader'], $this->s['router'],
+        $this->s['repo'], $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+    $run();
+    $document = ($this->documentOf)();
+    $this->manual->record($this->s['connection'], $document->id, 'delivery', 'failed', 'manager:7', 'Buyer says nothing arrived.');
+    efakturaTravel($this->fake, 600);
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'RECEIVER_NOT_REGISTERED', 'Príjemca nie je registrovaný v sieti Peppol.'), 'POST', 'peppol/send/*');
+    $run();
+    efakturaTravel($this->fake, 600);
+
+    $run();
+
+    expect($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(2)
+        ->and($this->s['recorder']->sendRefused($this->s['connection'], $document->id))->toBeTrue()
+        ->and($this->s['orderRefs']->metadata($this->s['connection'], efakturaOrder())['send_refused'])->toMatchArray(['document_id' => $document->id, 'reason' => 'recipient_not_registered'])
+        ->and(collect($this->s['queries']->history($document->id, DocumentStatus::DELIVERY))->where('source', 'efaktura')->count())->toBe(0);
 });
 
 it('refuses the alternative path once the transitional regime has ended', function () {
