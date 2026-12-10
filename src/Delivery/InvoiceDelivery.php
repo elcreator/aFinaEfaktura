@@ -248,7 +248,7 @@ final class InvoiceDelivery
     }
 
     /**
-     * The §13.3 receipt of a cancelled or deleted order that has its invoice reference; null for any other order.
+     * The §13.3 receipt of a cancelled, deleted or vanished order that has its invoice reference; null for any other.
      *
      * @return array<string, mixed>|null
      */
@@ -260,12 +260,15 @@ final class InvoiceDelivery
 
         try {
             $order = $this->orders->readAny($connection, $localId);
-        } catch (OrderRefused) {
-            return null; // the order's own refusal is handled as before
-        }
 
-        if ($order->source !== $source || $this->orders->state($connection, $order) === []) {
-            return null;
+            if ($order->source !== $source || $this->orders->state($connection, $order) === []) {
+                return null;
+            }
+        } catch (OrderRefused $e) {
+            // Gone from the shop: deleted, and the invoice reference (kept by source and id) still names its invoice.
+            if ($e->errorCode !== OrderRefused::ORDER_NOT_FOUND) {
+                return null; // the order's own refusal is handled as before
+            }
         }
 
         return $this->cancellations->cancelled($connection, $source, $localId, $this->clients->forConnection($connection));

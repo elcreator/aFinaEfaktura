@@ -381,6 +381,21 @@ it('§13.3 unpaid unsent invoice: CANCEL_UNSENT_INVOICE once, no storno by the p
         ->and($this->fake->calls('PATCH'))->toBe([]);
 });
 
+it('§13.3 an invoiced unpaid order gone from the shop: CANCEL_UNSENT_INVOICE under the payment trigger too', function () {
+    ($this->order)();
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
+    ($this->deliver)();
+    unset($this->s['orders']->orders['1001']);
+
+    $first = ($this->orderEvent)();
+    $again = ($this->orderEvent)();
+
+    expect($first->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($first->receipt)->toMatchArray(['review' => 'CANCEL_UNSENT_INVOICE', 'invoice_id' => ($this->invoice)()['id']])
+        ->and($again->receipt)->toMatchArray(['skipped' => 'decided', 'code' => 'CANCEL_UNSENT_INVOICE'])
+        ->and(($this->reviews)('CANCEL_UNSENT_INVOICE'))->toBe(1);
+});
+
 it('§13.3 unpaid invoice sent through Peppol: CANCEL_SENT_INVOICE, nothing cancelled or credited', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
     ($this->order)();

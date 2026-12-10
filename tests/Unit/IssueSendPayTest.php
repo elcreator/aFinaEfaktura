@@ -1389,6 +1389,7 @@ it('issues on a supply status under on_status, and skips other statuses and othe
         ->and(($this->invoices)())->toHaveCount(1);
 
     ($this->setUp)(['invoice' => ['trigger' => 'on_payment']]);
+    ($this->order)(['status' => 4]); // the new order port starts empty: a missing invoiced order counts as deleted
 
     expect($this->s['delivery']->order($this->s['connection']->id(), $event(4))->receipt)->toBe(['skipped' => 'trigger']);
 });
