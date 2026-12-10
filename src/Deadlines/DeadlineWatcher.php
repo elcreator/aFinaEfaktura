@@ -106,13 +106,17 @@ final class DeadlineWatcher
     {
         $scope = self::backfillScope($connection);
 
-        if (is_string($this->checkpoints->get($scope)?->cursor['done_at'] ?? null)) {
+        $cursor = $this->checkpoints->get($scope)?->cursor ?? [];
+        $statusDone = is_string($cursor['done_at'] ?? null);
+        $reportDays = $this->settings->get($connection, 'deadlines.report_days');
+        $reporting = is_numeric($reportDays) && (int) $reportDays >= 0;
+
+        // The reporting pass is tracked on its own: enabling report_days later (or changing it) runs it again.
+        if ($statusDone && (!$reporting || ($cursor['report_days'] ?? null) === (int) $reportDays)) {
             return 0;
         }
 
         $hours = max(0, (int) $this->settings->get($connection, 'peppol.status_alert_hours', 4));
-        $reportDays = $this->settings->get($connection, 'deadlines.report_days');
-        $reporting = is_numeric($reportDays) && (int) $reportDays >= 0;
         $zone = $this->settings->timeZone($connection);
         $now = $this->clock->now();
         $written = 0;
@@ -133,7 +137,7 @@ final class DeadlineWatcher
             $pendingAt = $document->status(DocumentStatus::SUBMISSION) === DocumentStatus::PENDING
                 ? Timestamp::parse((string) ($document->statusTimes[DocumentStatus::SUBMISSION] ?? '')) : null;
 
-            if ($document->format === LegalDocument::PEPPOL_BIS3 && $pendingAt !== null && !self::settled($document)) {
+            if (!$statusDone && $document->format === LegalDocument::PEPPOL_BIS3 && $pendingAt !== null && !self::settled($document)) {
                 $due = \DateTimeImmutable::createFromInterface(min($pendingAt, $now))->modify('+' . $hours . ' hours');
                 $written += (int) $this->holds->trackFor($connection, $source, $localId, HoldDeadlines::STATUS_BY, $due->setTimezone($zone)->format('Y-m-d'), $due,
                     $document->id, $invoiceId);
@@ -147,7 +151,8 @@ final class DeadlineWatcher
         }
 
         $at = SentDocuments::utc($now);
-        $this->checkpoints->locked($scope, static fn (Checkpoint $checkpoint): array => ['done_at' => $at, 'written' => $written] + $checkpoint->cursor);
+        $this->checkpoints->locked($scope, static fn (Checkpoint $checkpoint): array => ['done_at' => $checkpoint->cursor['done_at'] ?? $at, 'written' => $written,
+            'report_days' => $reporting ? (int) $reportDays : null] + $checkpoint->cursor);
 
         return $written;
     }

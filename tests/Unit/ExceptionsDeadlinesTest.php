@@ -590,6 +590,28 @@ it('backfills the watches of a send the poller has not discovered yet, from its 
         ->and(DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->value('document_id'))->toBe(($this->documentOf)()->id);
 });
 
+it('backfills the report watches later when report_days is set after the first backfill ran without it, once', function () {
+    ($this->setUp)();
+    ($this->order)();
+    ($this->deliver)();
+    DB::table('efaktura_deadlines')->whereIn('kind', [HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY])->delete();
+    $days = new \ArrayObject(['n' => null]);
+    $package = $this->s['settings']->package();
+    $watcher = new DeadlineWatcher($this->s['holds'], $this->s['queries'], $this->s['orderRefs'], $this->s['reviews'],
+        new \Elcreator\aFinaEfaktura\Support\Settings(static fn () => ['deadlines' => ['report_days' => $days['n']]] + $package), $this->s['clock']);
+
+    $watcher->run($this->s['connection']);
+    $none = DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->count();
+    $days['n'] = 5;
+    $second = $watcher->run($this->s['connection']);
+    $third = $watcher->run($this->s['connection']);
+
+    expect($none)->toBe(0)
+        ->and($second['backfilled'])->toBe(1)
+        ->and($third['backfilled'])->toBe(0)
+        ->and(DB::table('efaktura_deadlines')->where('kind', HoldDeadlines::REPORT_BY)->count())->toBe(1);
+});
+
 it('backfills no watch for a settled send, nor a report deadline for a reported invoice or without report_days', function () {
     ($this->setUp)(['deadlines' => ['report_days' => 5]]);
     ($this->order)();
