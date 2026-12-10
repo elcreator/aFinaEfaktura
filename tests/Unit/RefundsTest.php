@@ -313,8 +313,9 @@ it('adopts no credit note found by amount while another refund of the same amoun
 
     expect($pending)->toBe([CreditNotes::PENDING, CreditNotes::PENDING])
         ->and(($this->credits)())->toHaveCount(1)
-        ->and($ambiguous->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($ambiguous->receipt['orders'][0] ?? $ambiguous->receipt)->toMatchArray(['review' => 'IN_DOUBT_AMBIGUOUS'])
         ->and($held)->toBe(0)
+        ->and(($this->reviews)('IN_DOUBT_AMBIGUOUS'))->toBe(1)
         ->and($adopted->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and($adopted->receipt['credit_note_id'] ?? null)->toBe(($this->credits)()[0]['id']);
 });

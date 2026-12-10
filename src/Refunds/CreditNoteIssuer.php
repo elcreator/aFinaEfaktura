@@ -265,6 +265,7 @@ final class CreditNoteIssuer
             recovery: RecoveryStrategy::QUERY,
         );
         $refused = null;
+        $doubt = null;
 
         $result = $this->runner->run(
             $request,
@@ -302,7 +303,9 @@ final class CreditNoteIssuer
 
                 return $credit->toArray();
             },
-            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $row, $part, $context),
+            function (OperationContext $context) use ($connection, $client, $row, $part, &$doubt): Recovery {
+                return $this->recover($connection, $client, $row, $part, $context, $doubt);
+            },
         );
 
         if ($result->succeeded() && (string) ($result->result['id'] ?? '') !== '') {
@@ -313,6 +316,13 @@ final class CreditNoteIssuer
             }
 
             return $credit;
+        }
+
+        if ($doubt !== null) {
+            throw new ReviewRequired(ReviewRequired::IN_DOUBT_AMBIGUOUS, "The credit note of the refund of order {$part->orderLocalId} may be any of {$doubt['candidates']} efaktura.sk credit notes"
+                . " of this amount on invoice {$row->invoiceId}, with {$doubt['refunds']} refunds of this amount in doubt; none was adopted and none created.",
+                BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId),
+                ['order_id' => $part->orderLocalId, 'invoice_id' => $row->invoiceId, 'amount_minor' => $part->money->amount_minor, 'invoice_ids' => $doubt['ids']]);
         }
 
         if ($refused !== null && $result->state === OperationState::PENDING) {
@@ -330,9 +340,11 @@ final class CreditNoteIssuer
      * Within `operations.idempotency_trust_hours` the same key and body are sent again (efaktura.sk answers the
      * credit note it kept); after that the invoice's credit notes are read, and exactly one of this amount that no
      * other refund holds is adopted, unless another unsettled refund of the invoice could own it too. None proves
-     * nothing (as for invoices, never absent after the trust window).
+     * nothing (as for invoices, never absent after the trust window); several candidates or owners are a review.
+     *
+     * @param array{candidates: int, refunds: int, ids: list<string>}|null $doubt set when the find is ambiguous
      */
-    private function recover(Connection $connection, EfakturaClient $client, CreditNote $row, RefundPart $part, OperationContext $context): Recovery
+    private function recover(Connection $connection, EfakturaClient $client, CreditNote $row, RefundPart $part, OperationContext $context, ?array &$doubt): Recovery
     {
         $now = $this->clock->now()->getTimestamp();
         $sent = $context->lastDispatchedAt ?? $context->createdAt;
@@ -360,14 +372,19 @@ final class CreditNoteIssuer
             && (string) ($r['original_invoice_id'] ?? '') === $row->invoiceId && !in_array((string) ($r['id'] ?? ''), $held, true)
             && abs((int) IssuedInvoice::minor($r['total'] ?? null, $part->money->currency)) === $part->money->amount_minor));
 
-        if (count($found) !== 1) {
-            return Recovery::inconclusive('credit notes found: ' . count($found));
+        if ($found === []) {
+            return Recovery::inconclusive('credit notes found: 0');
         }
 
         $rivals = $this->notes->rivals($connection, $row);
 
-        return $rivals === 0 ? Recovery::found(IssuedInvoice::fromApi($found[0], $part->money->currency, true)->toArray())
-            : Recovery::inconclusive('credit notes found: 1, refunds of this amount in doubt: ' . ($rivals + 1));
+        if (count($found) === 1 && $rivals === 0) {
+            return Recovery::found(IssuedInvoice::fromApi($found[0], $part->money->currency, true)->toArray());
+        }
+
+        $doubt = ['candidates' => count($found), 'refunds' => $rivals + 1, 'ids' => array_map(static fn (array $r) => (string) ($r['id'] ?? ''), array_slice($found, 0, 20))];
+
+        return Recovery::inconclusive('IN_DOUBT_AMBIGUOUS: credit notes found: ' . count($found) . ', refunds of this amount in doubt: ' . ($rivals + 1));
     }
 
     /**
