@@ -116,7 +116,13 @@ final class CreditNoteIssuer
                 return ['skipped' => 'no_invoice', 'order_local_id' => $part->orderLocalId, 'reason' => $never];
             }
 
-            throw $this->awaitInvoice($connection, $part, $unsettled ? 'invoice_unsettled' : ($never ?? 'awaiting_invoice'), $subjectKey, $orderSubject);
+            $wait = $this->awaitInvoice($connection, $part, $unsettled ? 'invoice_unsettled' : ($never ?? 'awaiting_invoice'), $subjectKey, $orderSubject);
+
+            if (is_array($wait)) {
+                return $wait;
+            }
+
+            throw $wait;
         }
 
         $invoiceDocument = is_string($meta['document_id'] ?? null) && $meta['document_id'] !== '' ? $meta['document_id'] : null;
@@ -183,15 +189,22 @@ final class CreditNoteIssuer
      *
      * @param array{source: string, entity_type: string, entity_id: string} $orderSubject
      */
-    private function awaitInvoice(Connection $connection, RefundPart $part, string $reason, string $subjectKey, array $orderSubject): EfakturaException
+    private function awaitInvoice(Connection $connection, RefundPart $part, string $reason, string $subjectKey, array $orderSubject): EfakturaException|array
     {
         $since = $this->parks->since($connection->id(), $part->eventId);
         $hours = $this->parks->limitHours($connection->id(), max(1, (int) $this->settings->get($connection, 'refunds.no_invoice_review_days', self::REVIEW_DAYS)));
 
         if ($since !== null && $since->modify("+{$hours} hours") <= $this->clock->now()) {
+            $review = ReviewQueue::subject($subjectKey . ':refund:' . rawurlencode($part->ref));
+
+            // A refund of several orders is retried whole while another part waits; a review raised (or resolved) stays final.
+            if ($this->reviews->raised($connection->id(), ReviewRequired::REFUND_NO_INVOICE, $review)) {
+                return ['skipped' => 'reviewed', 'order_local_id' => $part->orderLocalId, 'reason' => $reason];
+            }
+
             // One review per refund: refunds of an order differ in what is to be redelivered or credited by hand.
             return new ReviewRequired(ReviewRequired::REFUND_NO_INVOICE, "The refund of order {$part->orderLocalId} waited {$hours} hours for an invoice ({$reason}); no credit note was issued.",
-                ReviewQueue::subject($subjectKey . ':refund:' . rawurlencode($part->ref)), ['order_id' => $part->orderLocalId, 'reason' => $reason, 'amount_minor' => $part->money->amount_minor]);
+                $review, ['order_id' => $part->orderLocalId, 'reason' => $reason, 'amount_minor' => $part->money->amount_minor]);
         }
 
         return new WaitingFor(WaitingFor::AWAITING_INVOICE, $reason === 'invoice_unsettled'

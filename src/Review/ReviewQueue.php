@@ -229,6 +229,12 @@ final class ReviewQueue
         return $row === null ? null : self::hydrate($row);
     }
 
+    /** Whether an item of the code and subject was ever raised, open or closed. */
+    public function raised(string $connectionId, string $code, string $subjectKey): bool
+    {
+        return $this->table()->where(['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey])->exists();
+    }
+
     /** The open item of a connection, code and subject, if any. */
     public function findOpen(string $connectionId, string $code, string $subjectKey): ?ReviewItem
     {

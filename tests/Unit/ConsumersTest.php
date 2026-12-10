@@ -342,3 +342,35 @@ it('keeps one REFUND_NO_INVOICE review per refund of an order, with the refund n
         ->and($reviews->pluck('subject_key')->unique())->toHaveCount(2)
         ->and($reviews->map(fn ($r) => json_decode((string) $r->details, true)['amount_minor'])->all())->toEqualCanonicalizing([12300, 4500]);
 });
+
+it('does not raise a REFUND_NO_INVOICE review again, or reopen a resolved one, while another order of the refund still waits', function () {
+    ($this->setUp)(['refunds' => ['no_invoice_review_days' => 1]]);
+    $this->s['orders']->put(efakturaOrder(['localId' => '1001', 'customer' => efakturaPerson(), 'reference' => 'DEMO-1001']));
+    $this->s['orders']->put(efakturaOrder(['localId' => '1002', 'reference' => 'DEMO-1002']));
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new \Elcreator\aFina\Delivery\DeliveryWorker($this->s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+        new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+    $allocation = fn (string $id) => new \Elcreator\aFina\Events\Payments\PaymentAllocation(EFAKTURA_TEST_SOURCE, $id, 12300);
+    $refunds = fn () => DB::table('afina_deliveries')->where('consumer_id', 'like', '%/refunds.v1')->first();
+
+    // Order 1002 is invoiced and its Peppol send not settled: its part of the refund keeps waiting.
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::rateLimited(), 'POST', 'peppol/send/*');
+    $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured(['allocations' => [[EFAKTURA_TEST_SOURCE, '1002', 12300]]]));
+    $this->s['publisher']->publish(\Elcreator\aFina\Events\Payments\PaymentEvents::refunded('afina', '0192a4f0-7c1e-7d3a-9b1e-00000000beef', '2026-12-08T09:45:00.000Z',
+        new \Elcreator\aFina\Events\Money(24600, 'EUR'), 'final', 'card', 're_1', 'test', null, [$allocation('1001'), $allocation('1002')], [], [], 'card', 'refund-fact-1'));
+    $worker();
+    $first = $refunds();
+    efakturaTravel($this->fake, 86400 + 60);
+    $worker();
+    $review = DB::table('efaktura_reviews')->where('code', 'REFUND_NO_INVOICE')->first();
+    $this->s['reviews']->resolve((int) $review->id, 'operator-1', 'Credited by hand.');
+    $sends = $refunds()->sends;
+    efakturaTravel($this->fake, 3600);
+    $worker();
+
+    expect($first->status)->toBe('parked')
+        ->and($refunds()->sends)->toBeGreaterThan($sends)
+        ->and($refunds()->status)->toBe('parked')
+        ->and(DB::table('efaktura_reviews')->where('code', 'REFUND_NO_INVOICE')->get()->map(fn ($r) => $r->status)->all())->toBe(['resolved']);
+});
