@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- Docs: `docs/configuration.md` lists every option of the package, where it is set and its default, with a test that
+  keeps it complete.
 - Review source (EF09): with aFina that has `ReviewSource`, the open items of the review queue appear in aFina's Reviews
   tab, the daily digest and health, and can be resolved or dismissed there (except `PEPPOL_NO_RECIPIENT` holds,
   which need an `efaktura:hold` action). A refund without an invoice
