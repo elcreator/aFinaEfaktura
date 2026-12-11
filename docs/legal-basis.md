@@ -156,7 +156,7 @@ All entries were checked on 2026-12-08 against these sources. The research was d
   - This is the authority's interpretation. It does not make the failed transmission a delivery to the buyer.
 - **Checked:** 2026-12-08.
 - **Used in:**
-  - `Peppol\NoRecipientActions::sendAnyway()` and the README's `send_anyway`: the refusal is kept as K44
+  - `Peppol\NoRecipientActions::sendAnyway()` and `send_anyway` in docs/invoicing.md: the refusal is kept as K44
     `delivery: failed` with the discovery check, as evidence of the attempt, never as a delivery.
 
 ## LB-SK-EINV-CONSENT: another channel needs the recipient's consent (2027-01-01 to 2030-06-30)

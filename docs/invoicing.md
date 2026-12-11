@@ -1,0 +1,260 @@
+# Tax, Peppol eligibility, issuing and payments
+## Tax and the invoice
+
+`Invoice\InvoiceBuilder` turns an order into the body of `POST /v1/agent/invoices` without sending anything. The
+package computes no tax: it sends the rates the shop stored or the merchant mapped, and refuses where neither says.
+
+- **VAT status.** The connection's "VAT payer" setting is required (`VAT_STATUS_UNKNOWN`). A seller without VAT puts
+  every line at 0 % with the price the buyer paid. A known net price is never sent as that price (`PRICE_MISSING`),
+  unless the shop's rate is 0.
+- **Treatment.** The `efaktura.tax_treatment` mapping of the buyer's billing country (then `*`) names a token.
+  `tax.treatments` says what each token means: `standard`, `reverse_charge`, `exempt` or `oss`, and an unlisted token
+  is refused. Reverse charge and exempt put every line at 0 % with that token and prices without VAT. They need the
+  mapping's `exemption_reason`, and reverse charge needs the buyer's IČ DPH. Reverse charge or OSS from a seller
+  without VAT, and OSS for a Slovak buyer, are refused.
+- **Rates.** A line's rate, first found wins: the mapping `code:<tax code>`, the mapping `rate:<shop rate>`, the
+  shop's rate, then `*`. Shipping: `rate:<shipping rate>`, the shipping rate, `shipping`, then `*`. `*` never
+  overrides a rate the shop stored. Every rate, and the 0 % the package writes itself, must be one of
+  `tax.allowed_rates`. Nothing found is `MAPPING_INVALID`, with the keys to add. The package never falls back to 0 %.
+- **Price mode.** One invoice has one price mode: each line's flag, then the order totals', then
+  `tax.prices_include_tax_default`. Unknown is `PRICE_MODE_UNKNOWN`, and lines that disagree are `PRICE_MODE_MIXED`.
+  If an organisation refuses prices with VAT (`PRICES_INCLUDE_VAT_UNSUPPORTED`), set `tax.price_mode = net`.
+- **Discounts.** A line discount becomes a negative line at the line's rate. It is read in the line's price mode
+  and converted when the invoice needs the other one (net only, or a seller without VAT); a discount whose mode or
+  rate is unknown is refused (`DISCOUNT_UNCONVERTIBLE`). A discount on the whole order becomes
+  one negative line, only when all goods share one rate (`DISCOUNT_MIXED_RATES`). It is taken without VAT only on a
+  standard invoice priced without VAT, and as charged otherwise.
+- **Shipping** is a line named by `shipping.line_name`, then the shop's shipping method, then "Shipping". There is no
+  line without delivery or at no cost.
+- **Totals.** Amounts are integers in minor units. If the items do not add up to the order total exactly, a
+  difference within `rounding.tolerance_minor` per line becomes a visible rounding line at 0 %. That difference is
+  capped by `rounding.tolerance_max_minor`. A larger difference stops the order for review (`TOTAL_MISMATCH`).
+- **Currency.** A non-euro order needs `currency.rate_source = fixed` and a rate in `currency.fixed`
+  (`EXCHANGE_RATE_REQUIRED`). The rate is dated by the delivery date.
+- **Header.** `issue_date` is today in Bratislava. `delivery_date` follows `invoice.delivery_date`. `due_days` is 0
+  when the invoice follows the payment. `payment_method` and `language` come from their mappings.
+  `invoice.note[lang]` takes `{reference}`. On test connections the body carries `made_up_details: true`. Never sent:
+  `invoice_number` (efaktura.sk numbers), `already_paid`, `customer_id`, `due_date` and `variable_symbol`.
+
+A listener may add to the body before it is sent:
+
+```php
+$events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $event) {
+    $event->payload['note'] = 'Contract 2026/15';
+});
+```
+
+The result is checked again. The type, currency, issue and delivery dates, price mode, exemption reason, exchange rate, sandbox
+flag, and the buyer's IČO, DIČ, IČ DPH and billing country, must stay as they were. No line may be removed, and no line's rate,
+treatment or price key may change. An added line uses a rate and treatment the invoice already has. The lines must
+still add up to the order total, with the same tax base and VAT per rate. Anything else, or a listener that throws, refuses the order
+(`PAYLOAD_HOOK_INVALID`).
+
+## Peppol eligibility and the recipient
+
+`Peppol\Eligibility` decides per document, before anything is issued, whether the Slovak eFaktúra mandate covers it
+(spec §14.1). Peppol is expected only when all of these hold:
+
+- the seller is a Slovak VAT payer: `peppol.supplier_sk_vat_payer`, or "VAT payer" with the organisation in SK;
+- the buyer is a company in SK with a DIČ of 10 digits;
+- the supply is not reverse charge or OSS, and not listed in `peppol.excluded_scenarios` (by kind or token);
+- the document is an invoice, credit note or debit note.
+
+The decision is `true`, `false` or `unknown`, with its reasons, the time and `rules_version`. A definite "no"
+(`seller_not_vat_payer`, `seller_not_sk`, `buyer_person`, `buyer_foreign`, `reverse_charge`, `oss`,
+`excluded_scenario`, `proforma`) wins over a missing fact (`seller_vat_status_unknown`, `seller_country_unknown`,
+`buyer_country_unknown`, `buyer_dic_missing`, `buyer_dic_invalid`, `buyer_type_unclear`, `document_type_unknown`).
+The IČO never decides. A person with a DIČ is left to a person: with `peppol.block_on_unknown` (the default), an
+unknown decision stops the order for review (`PEPPOL_ELIGIBILITY_UNKNOWN`).
+
+The buyer's participant is the DIČ under scheme `0245` on live and `9915` on test, never the IČO or the IČ DPH.
+`Peppol\RecipientLookup` asks efaktura.sk whether it is registered. The answer is `found`, `not_registered`, or
+`unknown` when the directory is unavailable or efaktura.sk fails. Refused credentials, limits and quota fail as
+they are. A decided answer is kept for 24 hours in the site cache, under a hash of the participant and without the
+DIČ; `unknown` is never kept, and a check asked for again drops the kept answer first. While the lookup is unavailable the delivery waits five minutes at a time. Once
+`peppol.lookup_retry_minutes` have passed since that delivery's first failed lookup, a person decides
+(`PEPPOL_LOOKUP_UNAVAILABLE`). The caller keeps that time (`LookupDeferred::$firstTriedAt`); the cache never
+decides it, and each order has its own window. Nothing is issued blind.
+
+## Issuing, sending and payments
+
+By default (`invoice.trigger = on_payment`) an order is invoiced once it is paid in full, and only when Peppol is
+expected (`invoice.scope = peppol_only`; `all` issues the other invoices too, with their PDF as the original). For
+each order:
+
+1. The buyer's participant is looked up. A buyer outside Peppol holds the invoice: nothing is issued, a review
+   item (`PEPPOL_NO_RECIPIENT`) is opened with the due date and the operator's actions, and an `issue_by` deadline
+   row (`deadlines.issue_days` after the supply) is kept. See [A buyer outside Peppol](#a-buyer-outside-peppol).
+2. After `send.cutoff_local` (23:30 in Bratislava) the order waits until 00:05, so the invoice is sent on the day it
+   is issued (required from 2027).
+3. The invoice is created once per order. If the answer was lost, the package finds out before sending anything
+   again, and before it checks the order, the payments or the buyer anew: those checks hold back only a new create. Within `operations.idempotency_trust_hours` it repeats the request with the same `Idempotency-Key`. After
+   that it looks the order up in efaktura.sk: one match is adopted, several open a review (`IN_DOUBT_AMBIGUOUS`),
+   and none on a complete list starts a new attempt. The lookup uses the order number the request was sent with.
+   An order that changed in between is never sent while the first request is uncertain: it is looked up at once.
+   If the invoice is found, it is adopted and recorded in K44, and `ORDER_CHANGED_AFTER_ISSUE` names the change.
+   The delivery then waits on that review: nothing is sent through Peppol and no payment is posted. Resolving or
+   dismissing the review accepts the invoice as it is, and the send and the payment follow. Correcting it is a credit
+   note (see [Refunds and cancelled orders](#refunds-and-cancelled-orders)). If the invoice is proven absent, the
+   changed order is created anew.
+   This recovery also runs for an order cancelled or deleted since the request; such an invoice is held the same way.
+   If the order cannot be read at all, or no longer builds an invoice (lines, mappings, tax, buyer), the invoice is
+   looked up by the stored order number and held; it is recorded in K44 once the order can be used again.
+   Before every send and every payment, whatever path issued the invoice, the order is rebuilt as it was issued and
+   compared with what was stored then. A difference, a cancelled or deleted order, or an order that no longer builds
+   is held on `ORDER_CHANGED_AFTER_ISSUE`. Closing the review accepts that difference; a later other change opens a
+   new review. Every order that has an invoice goes through this check, whatever its status; the cancelled and
+   deleted filters apply only to orders without one. If the invoice's legal document is missing in aFina, nothing
+   is sent or posted (`LEGAL_DOCUMENT_MISSING`). `efaktura:invoice` takes the same route as deliveries.
+   The K44 record describes the invoice as it was issued: number, totals and dates come from efaktura.sk, and the
+   buyer from the create attempt, which keeps it only until K44 has recorded the invoice. If that buyer is not known,
+   nothing is recorded and the delivery waits for a review (`ISSUED_RECIPIENT_UNKNOWN`). Legal dates are never
+   guessed either: if efaktura.sk gives no issue or delivery date, the invoice is read once more and otherwise held
+   (`INVOICE_DATE_UNKNOWN`) with nothing recorded, sent or posted.
+4. The invoice is recorded in aFina's legal documents (K44) before the send, with the recipient, the variable
+   symbol and the `issue_by` deadline.
+5. The invoice is sent through Peppol after a preflight (`peppol.preflight`). Missing credits, a send day that has
+   passed, a failed preflight or a buyer efaktura.sk does not find each open a review. Nothing is sent twice.
+6. The job `efaktura.original` waits for `SENT` and keeps the archived UBL as the legal original. If the send is
+   not confirmed within `original.max_wait_hours`, the job opens a review.
+7. The payment is posted to efaktura.sk only after a confirmed `SENT` and once the original is kept (or the package
+   has stopped waiting for it). It is dated by the capture in Bratislava, net of refunds, and never twice for one
+   capture.
+
+`efaktura:invoice {order} --reason="…"` issues the invoice of one order by hand (the `manual` trigger). With
+`invoice.trigger = on_status`, an order reaching one of `invoice.supply_statuses` is invoiced.
+
+### A buyer outside Peppol
+
+A held invoice waits for the operator, who answers its review with
+`php artisan efaktura:hold {review} {action} --reason="…" [--actor=manager:7]`. Every action needs a reason and is
+recorded with who took it (`manager:<id>`, `mcp:<id>` or `console:<id>`):
+
+- `recheck` asks efaktura.sk afresh, past the cached answer. A buyer found now resolves the review, and the parked
+  delivery issues and sends the invoice. Otherwise the review stays open.
+- `send_anyway` issues the invoice and tries the Peppol send once. A refusal is recorded (`delivery: failed`) and
+  opens the issued-stage review; the send is never repeated (the refusal is kept on the order reference, whatever
+  delivery state K44 holds). The tax authority counts such a refused send as the
+  sending duty met (guidance, LB-SK-EINV-SENDFAIL), but it is no delivery to the buyer.
+- `alternative --channel=email|post|portal|in_person|other --basis=written|email|contract|terms|implied|other
+  --consent-on=YYYY-MM-DD` records that the buyer agreed to receive the e-invoice another way
+  ([legal basis](legal-basis.md), LB-SK-EINV-CONSENT). The invoice is issued in the same structured format with
+  no Peppol send (a plain PDF is no substitute), K44 records `delivery: sent` by the operator, and the UBL
+  efaktura.sk serves (a preview before `SENT`) is kept as the original. `sent` records the operator's decision to
+  hand the invoice over, not its receipt; `efaktura:peppol:record … delivery delivered` records that later. The consent date may not lie in the future, and the path is refused from
+  2030-07-01 (`peppol.alternative_until`); a decision not carried out by then is set aside (kept for the record) and the
+  delivery takes the Peppol path, holding a buyer still outside Peppol again. The package sends no e-mail and makes no second invoice: handing the
+  invoice over is the operator's. No payment is posted to efaktura.sk for such an invoice
+  (`PAYMENT_WITHOUT_SENT`), as a payment there follows only a confirmed send.
+
+The decision is kept with the hold, so a lost create, a redelivery or `efaktura:invoice` follow it. On an issued
+invoice whose send was refused, `recheck` only tells, and `alternative` records the other channel.
+
+A new review fires `aFinaEfaktura.ReviewRaised` once, after its row is committed, with ids and codes only.
+
+### Deadlines
+
+`efaktura:deadlines [connection]` runs hourly from the CMS scheduler over the rows of `efaktura_deadlines`:
+
+- `issue_by` of a held invoice: `ISSUE_DEADLINE_NEAR` `deadlines.alert_days_before` (3) days before, and
+  `ISSUE_DEADLINE_MISSED` once the due day ended in Bratislava. Each is raised once; an invoice issued meanwhile
+  closes the row.
+- `report_by`, only when the seller set `deadlines.report_days`: `REPORT_STATUS_UNKNOWN` once the day ended without
+  a reported state. A rejected report is `REPORT_REJECTED`, raised by the inbound job.
+- `status_by` of every Peppol send: `PEPPOL_STATUS_UNKNOWN` when efaktura.sk neither confirmed nor refused it within
+  `peppol.status_alert_hours` (4). The poll's 14-day review stays as it was.
+
+A row whose K44 document is gone is voided. The aFina kernel's deadline watcher keeps watching the K44 deadlines
+themselves.
+
+On its first run after the upgrade, the watch writes the rows of invoices already in flight, once per connection:
+`status_by` for each accepted send efaktura.sk has not settled yet, also one the poller has not found yet (from
+its send time), and, with `deadlines.report_days`, `report_by` for each issued document not yet reported (from its
+issue date). Rows already there stay; when `deadlines.report_days` changes, an open `report_by` moves to its issue
+date plus the new days (a closed row keeps its day; unsetting the setting leaves open rows as they are). Held orders already have their `issue_by` row from the hold. An interrupted
+pass runs again on the next run.
+
+### Recording a state by hand
+
+`php artisan efaktura:peppol:record {document} {dimension} {status} --reason="…" [--at=…] [--actor=…]` records what
+the operator learned elsewhere: `delivery` as `delivered` or `failed`, or the buyer's answer (`response`) as
+`accepted` or `rejected`. Submission and report states come only from efaktura.sk. The record carries the source
+`operator` and the actor; a time in the future is refused, and one older than the state K44 holds stays in the
+history only (`stale`).
+
+## Refunds and cancelled orders
+
+Every connection consumes `refunds.v1` (`PaymentRefunded`) and `orders.v1` (`OrderUpdated`), whatever its trigger.
+
+A refund becomes a credit note (`type=credit_note`, `original_invoice_id`) on the invoice of each order it returns
+money of:
+
+- The invoice is found by the order's reference, never by reading the order (a refunded order is usually
+  cancelled). Without an invoice the refund waits on the order (`AWAITING_INVOICE`; a refund delivered before its
+  capture is credited once the invoice is recorded). Only an order that can never be invoiced here is
+  `{skipped: no_invoice, reason}`: of another environment (`other_environment`) or pinned to another connection
+  (`other_connection`). A cancelled, deleted or vanished order (`order_not_found`), a buyer outside Peppol under
+  `invoice.scope = peppol_only` or routing to another connection by the current rules (`routed_elsewhere`) may
+  still change, and an invoice worker that read the order before it changed may still create its invoice, so these
+  wait too (the reason is named in the park). A refund parked longer than `refunds.no_invoice_review_days` (30; never
+  later than a day before the kernel's `delivery.park.max_days` for the refunds consumer) ends with the review
+  `REFUND_NO_INVOICE` (details: the order, the reason, the amount) instead of `PARKED_EXPIRED`. An invoice cancelled
+  in efaktura.sk is skipped.
+- One credit note per refund: a refund is keyed by its fact id, so a redelivery issues nothing more, and two refunds
+  of the same amount on the same day issue two. Partial refunds add up; the one that would credit more than the
+  invoice opens `REFUND_EXCEEDS_INVOICE` and issues nothing. A refund in another currency opens
+  `REFUND_CURRENCY_MISMATCH`.
+- The credit note has one line, `refunds.line_name` in the invoice's language, of the refunded amount at the
+  invoice's VAT rate, tax treatment and price mode (for net prices, the net whose VAT gives the refund exactly), and
+  the invoice's buyer, currency, language and order number. Its `delivery_date` is the invoice's supply date
+  (LB-SK-VAT-CREDIT). The sign of its prices follows `refunds.amount_sign`.
+- The request is frozen when the refund is accepted and sent again unchanged with the same `Idempotency-Key` while
+  efaktura.sk keeps it; after that the invoice's credit notes are read. A refusal releases the amount, and the next
+  delivery tries again.
+- It is recorded in K44 as `credit_note`, in the invoice's format, linked to the order, `corrects` the invoice's
+  document and `refund` the payment, with absolute totals. A total that differs from the refund opens
+  `REFUND_TOTAL_MISMATCH`. The invoice itself is never cancelled.
+- When the invoice went through Peppol, the credit note goes too (a send of its own, one credit from 2027), after
+  the same send window as invoices; otherwise it is only issued, like the invoice.
+
+A cancelled or deleted order (`orders.cancelled_statuses`) that has an invoice follows spec §13.3; the package
+never cancels or credits on its own here (owner decision 8):
+
+| The order's invoice | What happens |
+|---|---|
+| none | nothing |
+| cancelled in efaktura.sk already | nothing |
+| paid or partially paid | nothing: the refund decides |
+| not paid, not sent | review `CANCEL_UNSENT_INVOICE`: a person may cancel it in efaktura.sk (storno) |
+| not paid, sent through Peppol | review `CANCEL_SENT_INVOICE`: a credit note is needed |
+
+Each review is raised once per invoice; a later update of the order does not raise it again.
+
+### Known limits
+
+- The refund's order lines are not used yet: aFina sends none (KR-50), and efaktura.sk's invoice items do not carry
+  the order line they came from. An invoice of several VAT rates or treatments therefore opens `REFUND_MIXED_RATES`,
+  with or without lines in the refund.
+- The operator's storno (`invoice.cancel`, `PATCH …/status`) is not offered by a command yet; cancel in efaktura.sk
+  and resolve the review.
+- A credit note's Peppol send is recorded as `submission: pending` but not watched (webhooks and polling leave it
+  and the invoice alone); the original PDF of a non-Peppol credit note is not fetched yet.
+- A credit note whose answer was lost and that efaktura.sk no longer finds by its `Idempotency-Key` is looked for
+  among the invoice's credit notes by amount; none stays in doubt without a review, several (or one that another
+  refund of the same amount still in doubt could own) open `IN_DOUBT_AMBIGUOUS`.
+- A credit note's send refused for a buyer outside Peppol goes through the invoice's refusal path; an order gone
+  from the shop after the credit note was issued keeps it unsent.
+- A refund of an order that is never invoiced (cancelled, outside Peppol, a trigger that never fires, an operator who
+  never issues under `manual`) waits the full `refunds.no_invoice_review_days` before its review; a shop with many
+  refunds of uninvoiced orders sees one `REFUND_NO_INVOICE` per order and connection (each connection of a shop
+  with several consumes every refund: `not_peppol` on the routed one, `routed_elsewhere` on the others until the
+  order is pinned). An invoice created after that review gets no credit note by itself, also not from a refund of
+  several orders still waiting on another order (a credit note issued by hand is never doubled): credit it in
+  efaktura.sk and resolve the review.
+- The reason of a waiting refund (`not_peppol`, `routed_elsewhere`, `order_cancelled`) is read from the current
+  order, buyer, routing rules and settings, not from those at the capture; only the route pin, stored before an
+  invoice is created, is a durable decision. The reason only labels the wait and the review; it never acks a refund.
+- The review's age counts from when the kernel parked the delivery in its current wait (a retry in between starts
+  it again, as it does the kernel's deadline); a refund run outside the kernel's deliveries never reaches it.
+- How `already_paid`, the sign of the amounts and the number of credit notes per invoice behave in efaktura.sk is
+  not published (efaktura-api-notes.md).
