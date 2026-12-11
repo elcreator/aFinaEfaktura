@@ -62,6 +62,8 @@ final class ReviewQueue
         // EF10: the outcome and time of the last recheck that left a hold open (resolveWith() cannot return it).
         'recheck' => 'token',
         'recheck_at' => 'datetime',
+        'recheck_by' => 'id',
+        'recheck_reason' => 'text',
     ];
 
     /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
@@ -85,6 +87,8 @@ final class ReviewQueue
         'date' => '~^\d{4}-\d{2}-\d{2}$~',
         'token' => '~^[a-z][a-z0-9_]{0,63}$~',
         'id' => '~^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$~',
+        // An operator's reason, already redacted by the caller.
+        'text' => '~^.{1,500}$~su',
     ];
 
     private const FORMAT = 'Y-m-d H:i:s';

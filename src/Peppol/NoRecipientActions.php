@@ -13,6 +13,7 @@ use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
+use Elcreator\aFinaEfaktura\Http\Redactor;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Review\ReviewItem;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
@@ -100,11 +101,11 @@ final class NoRecipientActions
         if (self::issued($item) && !($result->found() && ($item->details['reason'] ?? null) === 'alternative_ended'
             && !$this->recorder->sendRefused($connection, (string) ($item->details['document_id'] ?? '')))) {
             // Information only: an issued invoice is not sent again (A.19).
-            return $this->stillOpen($item, $result->outcome);
+            return $this->stillOpen($item, $result->outcome, $actor, $reason);
         }
 
         if (!$result->found()) {
-            return $this->stillOpen($item, $result->outcome);
+            return $this->stillOpen($item, $result->outcome, $actor, $reason);
         }
 
         $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::RECHECK]);
@@ -230,14 +231,15 @@ final class NoRecipientActions
     }
 
     /**
-     * A recheck that leaves the review open: its outcome is kept in the review's details, the only place the Reviews
-     * tab and an agent see it.
+     * A recheck that leaves the review open: its outcome, actor and reason are kept in the review's details, the only
+     * place the Reviews tab and an agent see it. A NULL reason (an agent that gave none) drops the previous one.
      *
      * @return array<string, string|int>
      */
-    private function stillOpen(ReviewItem $item, string $outcome): array
+    private function stillOpen(ReviewItem $item, string $outcome, string $actor, ?string $reason): array
     {
-        $this->reviews->note($item->id, ['recheck' => $outcome, 'recheck_at' => $this->clock->now()->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\\TH:i:s\\Z')]);
+        $this->reviews->note($item->id, ['recheck' => $outcome, 'recheck_at' => $this->clock->now()->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\\TH:i:s\\Z'),
+            'recheck_by' => $actor, 'recheck_reason' => $reason === null ? null : Redactor::text($reason, [], 500)]);
 
         return ['action' => self::RECHECK, 'outcome' => $outcome, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
     }

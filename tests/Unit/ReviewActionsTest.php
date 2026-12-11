@@ -97,7 +97,8 @@ it('leaves the hold open when a recheck still finds no recipient, without an err
     expect($this->s['reviews']->find((int) $id)->isOpen())->toBeTrue()
         ->and(($this->keys)($this->source->find($id)))->toBe(['recheck', 'send_anyway'])
         ->and(array_values($this->fake->invoices()))->toBe([])
-        ->and($this->source->find($id)->details)->toMatchArray(['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z']);
+        ->and($this->source->find($id)->details)->toMatchArray(['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z',
+            'recheck_by' => 'manager:7', 'recheck_reason' => 'Checking again.']);
 });
 
 it('shows the outcome of an informational recheck on an issued invoice in the review details', function () {
@@ -110,7 +111,8 @@ it('shows the outcome of an informational recheck on an issued invoice in the re
     $this->source->resolveWith($issued, 'recheck', 'manager:7', 'Did they register?');
     $details = $this->source->find($issued)->details;
 
-    expect($details)->toMatchArray(['recheck' => 'found', 'recheck_at' => '2026-12-08T10:00:00Z'])
+    expect($details)->toMatchArray(['recheck' => 'found', 'recheck_at' => '2026-12-08T10:00:00Z',
+        'recheck_by' => 'manager:7', 'recheck_reason' => 'Did they register?'])
         ->and($details['invoice_id'])->not->toBe('')
         ->and($this->s['reviews']->find((int) $issued)->details['actions'])->toBe(NoRecipientActions::AFTER_ISSUE);
 });
@@ -151,9 +153,12 @@ it('lets an agent act without a reason: NULL is stored, never filler, and the ac
 
     ($this->deliver)();
     $issued = (string) DB::table('efaktura_reviews')->where('code', 'PEPPOL_NO_RECIPIENT')->orderByDesc('id')->value('id');
+    $this->source->resolveWith($issued, 'recheck', 'manager:7', 'Earlier check.');
     $this->source->resolveWith($issued, 'recheck', 'mcp:3', '  ');
+    $details = $this->s['reviews']->find((int) $issued)->details;
 
-    expect($this->s['reviews']->find((int) $issued)->details['recheck'])->toBe('not_registered');
+    expect($details)->toMatchArray(['recheck' => 'not_registered', 'recheck_by' => 'mcp:3'])
+        ->and($details)->not->toHaveKey('recheck_reason');
 });
 
 it('still needs a reason from the manager, on the console and for a generic close', function () {
