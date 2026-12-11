@@ -300,7 +300,10 @@ final class ReviewQueue
         foreach ($rows->map(static fn (object $row) => self::hydrate($row))->keyBy('subjectKey') as $subject => $item) {
             $subject = (string) $subject;
 
-            if (!str_starts_with($subject, $prefix) && ($item->details['order_hash'] ?? null) !== hash('sha256', $orderSubjectKey)) {
+            // Reviews raised before order_hash was stored are matched by the local order id.
+            $sameOrder = isset($item->details['order_hash']) ? $item->details['order_hash'] === hash('sha256', $orderSubjectKey) : ($item->details['order_id'] ?? null) === $orderId;
+
+            if (!str_starts_with($subject, $prefix) && !$sameOrder) {
                 continue;
             }
 

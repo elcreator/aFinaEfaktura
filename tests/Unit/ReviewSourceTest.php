@@ -79,6 +79,17 @@ it('finds the reviewed refunds of an order by a hashed long subject when its inv
         ->and($this->queue->findOpen($this->connection->id(), 'REFUND_INVOICE_APPEARED', $long)?->details)->toBe(['order_id' => str_repeat('9', 60), 'invoice_id' => 'inv-1', 'amount_minor' => 5]);
 });
 
+it('still finds a hashed refund review raised without an order hash by its local order id', function () {
+    $order = ReviewQueue::subject('order:demo-shop:' . str_repeat('9', 60));
+    $legacy = ReviewQueue::subject($order . ':refund:' . str_repeat('r', 80));
+    ($this->raise)('REFUND_NO_INVOICE', $legacy, ['order_id' => str_repeat('9', 60), 'amount_minor' => 5]);
+    // A row with an order hash is matched by it alone, even with the same local order id.
+    ($this->raise)('REFUND_NO_INVOICE', ReviewQueue::subject($order . 'x:refund:' . str_repeat('s', 80)), ['order_id' => str_repeat('9', 60), 'order_hash' => hash('sha256', $order . 'x')]);
+
+    expect($this->queue->invoiceAppeared($this->connection->id(), 'test', $order, str_repeat('9', 60), 'inv-1'))->toBe(1)
+        ->and($this->queue->findOpen($this->connection->id(), 'REFUND_INVOICE_APPEARED', $legacy))->not->toBeNull();
+});
+
 it('refuses to resolve or dismiss a PEPPOL_NO_RECIPIENT hold, which only efaktura:hold closes', function () {
     $hold = ($this->raise)('PEPPOL_NO_RECIPIENT', 'order:demo-shop:1', ['order_id' => '1']);
 
