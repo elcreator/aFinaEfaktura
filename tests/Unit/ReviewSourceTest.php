@@ -1,0 +1,66 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/*
+ * The efaktura.sk items in aFina's Reviews tab (kernel ReviewSource): listing, filters, counting and closing.
+ */
+
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewSource;
+use Elcreator\aFinaEfaktura\Review\EfakturaReviewSource;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
+use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
+
+beforeEach(function () {
+    efakturaBoot();
+    $this->queue = new ReviewQueue();
+    $this->source = new EfakturaReviewSource($this->queue);
+    $this->connection = efakturaBareConnection(FakeEfaktura::ORG);
+    $this->raise = fn (string $code, string $subject, array $details = []) => $this->queue->raise($this->connection->id(), 'test', $code, $subject, $details);
+});
+
+it('is a kernel review source with a stable key', function () {
+    expect($this->source)->toBeInstanceOf(ReviewSource::class)->and($this->source->key())->toBe('efaktura');
+});
+
+it('lists a refund without an invoice with its amount, refund subject and remedy', function () {
+    ($this->raise)('REFUND_NO_INVOICE', 'order:demo-shop:1001:refund:r7', ['order_id' => '1001', 'reason' => 'awaiting_invoice', 'amount_minor' => 1250]);
+
+    $items = $this->source->open(1);
+
+    expect($items)->toHaveCount(1)
+        ->and($items[0]->code)->toBe('REFUND_NO_INVOICE')
+        ->and($items[0]->subject)->toBe('order:demo-shop:1001:refund:r7')
+        ->and($items[0]->title)->toContain('1250')->toContain('1001')
+        ->and($items[0]->remedy)->toContain('credit note in efaktura.sk by hand')
+        ->and($items[0]->details)->toMatchArray(['amount_minor' => 1250, 'order_id' => '1001', 'count' => 1]);
+});
+
+it('lists list-valued details as text, filters by code, counts and pages', function () {
+    ($this->raise)('BUYER_IDS_MISMATCH', 'order:demo-shop:1', ['fields' => ['dic', 'ic_dph']]);
+    ($this->raise)('REFUND_NO_INVOICE', 'order:demo-shop:2');
+
+    expect($this->source->open(1, ['code' => 'BUYER_IDS_MISMATCH'])[0]->details['fields'])->toBe('dic,ic_dph')
+        ->and($this->source->open(1, ['code' => 'REFUND_NO_INVOICE']))->toHaveCount(1)
+        ->and($this->source->open(2))->toBe([])
+        ->and($this->source->openCount())->toBe(2)
+        ->and($this->source->openCount(new DateTimeImmutable('+1 day')))->toBe(0)
+        ->and($this->source->openCount(new DateTimeImmutable('-1 day')))->toBe(2);
+});
+
+it('resolves and dismisses by id, recording the actor, and refuses unknown or closed items', function () {
+    $a = ($this->raise)('REFUND_NO_INVOICE', 'order:demo-shop:1');
+    $b = ($this->raise)('REFUND_NO_INVOICE', 'order:demo-shop:2');
+
+    $this->source->resolve((string) $a->id, 'manager:3', 'credited by hand');
+    $this->source->dismiss((string) $b->id, 'manager:3', 'harmless');
+
+    expect($this->queue->find($a->id)->status)->toBe('resolved')
+        ->and($this->queue->find($a->id)->resolvedBy)->toBe('manager:3')
+        ->and($this->queue->find($b->id)->status)->toBe('dismissed')
+        ->and($this->source->openCount())->toBe(0)
+        ->and(fn () => $this->source->resolve((string) $a->id, 'manager:3', 'again'))->toThrow(ReviewException::class)
+        ->and(fn () => $this->source->dismiss('999', 'manager:3', 'x'))->toThrow(ReviewException::class)
+        ->and(fn () => $this->source->resolve('abc', 'manager:3', 'x'))->toThrow(ReviewException::class);
+});

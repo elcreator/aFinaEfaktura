@@ -379,7 +379,15 @@ return [
     'remedy_refund_exceeds_invoice' => 'Compare the refunds with the invoice and its credit notes in efaktura.sk; credit any rest by hand, then resolve the review.',
     'remedy_refund_currency_mismatch' => 'Issue the credit note in efaktura.sk by hand in the invoice currency, then resolve the review.',
     'remedy_refund_total_mismatch' => 'Compare the credit note with the refund in efaktura.sk and correct it with your accountant, then resolve the review.',
-    'remedy_refund_no_invoice' => 'If the order was invoiced after all, issue the credit note in efaktura.sk by hand: the package issues none for this refund any more. Then resolve the review.',
+    'remedy_refund_no_invoice' => 'Issue the credit note in efaktura.sk by hand (the package issues none for this refund) if the order was invoiced, or settle the refund otherwise. Then resolve the review.',
+    'error_refund_invoice_appeared' => 'An invoice appeared for a refund that was reviewed because it had none; no credit note is issued automatically.',
+    'remedy_refund_invoice_appeared' => 'Check whether the refund is credited: issue the credit note in efaktura.sk by hand if it is not, then resolve the review.',
+
+    // The package's items in aFina's Reviews tab (EF09).
+    'reviews' => 'efaktura.sk',
+    'review_title_refund_no_invoice' => 'Refund of :amount minor units for order :order has no invoice',
+    'review_title_refund_invoice_appeared' => 'Invoice appeared for the refund of :amount minor units of order :order',
+    'review_not_open' => 'Review :id does not exist or is closed already.',
     'remedy_cancel_unsent_invoice' => 'Decide with your accountant: cancel the invoice in efaktura.sk (storno is allowed while it is unpaid and unsent) or keep it, then resolve the review.',
     'remedy_cancel_sent_invoice' => 'A sent invoice is never cancelled: issue a credit note (refund the payment, or create it in efaktura.sk), then resolve the review.',
 ];

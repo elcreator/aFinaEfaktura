@@ -169,6 +169,14 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
                 $sources->add(new EfakturaConnectionSource(static fn () => $app->make(EfakturaClients::class), static fn (): string => self::siteName()));
             }
         });
+        // Open reviews in aFina's Reviews tab, digest and health (kernel K52).
+        if (class_exists(\Elcreator\aFina\Review\ReviewSources::class)) {
+            $this->whenResolved(\Elcreator\aFina\Review\ReviewSources::class, static function (\Elcreator\aFina\Review\ReviewSources $sources, Container $app): void {
+                if (KernelSupport::of($app)->supported()) {
+                    $sources->add(new \Elcreator\aFinaEfaktura\Review\EfakturaReviewSource($app->make(ReviewQueue::class)));
+                }
+            });
+        }
         $this->registerExport();
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
         $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs, Container $app): void {

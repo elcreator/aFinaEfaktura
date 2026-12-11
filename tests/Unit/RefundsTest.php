@@ -253,6 +253,25 @@ it('issues no credit note for a reviewed refund part once its invoice appears, n
         ->and(DB::table(CreditNotes::TABLE)->count())->toBe(0);
 });
 
+it('tells the operator once when the invoice of a reviewed refund part appears, also after the review is closed', function () {
+    $part = \Elcreator\aFinaEfaktura\Refunds\RefundPart::fromEvent(efakturaRefunded())[0];
+    $first = $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', CreditNoteIssuer::reviewSubject($part), ['order_id' => '1001']);
+    ($this->order)();
+    ($this->paid)();
+    ($this->refund)();
+    $appeared = fn () => $this->s['reviews']->findOpen($this->s['connection']->id(), 'REFUND_INVOICE_APPEARED', CreditNoteIssuer::reviewSubject($part));
+    $item = $appeared();
+    $this->s['reviews']->resolve($item->id, 'manager:1', 'credited by hand');
+    $this->s['reviews']->resolve($first->id, 'manager:1', 'done');
+    ($this->refund)();
+
+    expect($item)->not->toBeNull()
+        ->and($item->details)->toMatchArray(['order_id' => '1001', 'amount_minor' => $part->money->amount_minor])
+        ->and($appeared())->toBeNull()
+        ->and(DB::table(\Elcreator\aFinaEfaktura\Review\ReviewQueue::TABLE)->where('code', 'REFUND_INVOICE_APPEARED')->count())->toBe(1)
+        ->and(($this->credits)())->toBe([]);
+});
+
 it('parks a refund before any invoice while the order may still be invoiced: outside Peppol, cancelled or deleted', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
     ($this->order)(['customer' => efakturaPerson()]);

@@ -132,6 +132,8 @@ final class CreditNoteIssuer
 
         // After REFUND_NO_INVOICE a person credits or settles the refund: a later invoice never gets a second one.
         if ($fresh && $this->reviewed($connection, $part)) {
+            $this->tellInvoiceAppeared($connection, $part, $invoice);
+
             return ['skipped' => 'reviewed', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
         }
 
@@ -224,6 +226,17 @@ final class CreditNoteIssuer
     public static function reviewSubject(RefundPart $part): string
     {
         return ReviewQueue::subject(BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId) . ':refund:' . rawurlencode($part->ref));
+    }
+
+    /** The invoice of a refund already reviewed as REFUND_NO_INVOICE appeared: the operator sees it once, per refund, even after closing the first review. */
+    private function tellInvoiceAppeared(Connection $connection, RefundPart $part, IssuedInvoice $invoice): void
+    {
+        $subject = self::reviewSubject($part);
+
+        if (!$this->reviews->raised($connection->id(), ReviewRequired::REFUND_INVOICE_APPEARED, $subject)) {
+            $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::REFUND_INVOICE_APPEARED, $subject,
+                ['order_id' => $part->orderLocalId, 'invoice_id' => $invoice->id, 'amount_minor' => $part->money->amount_minor]);
+        }
     }
 
     private function reviewed(Connection $connection, RefundPart $part): bool
