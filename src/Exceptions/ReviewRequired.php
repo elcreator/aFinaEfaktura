@@ -56,6 +56,8 @@ final class ReviewRequired extends EfakturaException
     public const REFUND_TOTAL_MISMATCH = 'REFUND_TOTAL_MISMATCH';
     // EF08c: a refund that waited for its invoice up to `refunds.no_invoice_review_days`.
     public const REFUND_NO_INVOICE = 'REFUND_NO_INVOICE';
+    // EF09: the invoice of such a refund appeared later; it still gets no automatic credit note, the operator is told once.
+    public const REFUND_INVOICE_APPEARED = 'REFUND_INVOICE_APPEARED';
     public const CANCEL_UNSENT_INVOICE = 'CANCEL_UNSENT_INVOICE';
     public const CANCEL_SENT_INVOICE = 'CANCEL_SENT_INVOICE';
 

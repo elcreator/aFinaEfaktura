@@ -253,6 +253,58 @@ it('issues no credit note for a reviewed refund part once its invoice appears, n
         ->and(DB::table(CreditNotes::TABLE)->count())->toBe(0);
 });
 
+it('tells the operator once when the invoice of a reviewed refund part appears, also after the review is closed', function () {
+    $part = \Elcreator\aFinaEfaktura\Refunds\RefundPart::fromEvent(efakturaRefunded())[0];
+    $first = $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', CreditNoteIssuer::reviewSubject($part),
+        ['order_id' => '1001', 'amount_minor' => $part->money->amount_minor]);
+    ($this->order)();
+    ($this->paid)();
+    ($this->refund)();
+    $appeared = fn () => $this->s['reviews']->findOpen($this->s['connection']->id(), 'REFUND_INVOICE_APPEARED', CreditNoteIssuer::reviewSubject($part));
+    $item = $appeared();
+    $this->s['reviews']->resolve($item->id, 'manager:1', 'credited by hand');
+    $this->s['reviews']->resolve($first->id, 'manager:1', 'done');
+    ($this->refund)();
+
+    expect($item)->not->toBeNull()
+        ->and($item->details)->toMatchArray(['order_id' => '1001', 'amount_minor' => $part->money->amount_minor])
+        ->and($appeared())->toBeNull()
+        ->and(DB::table(\Elcreator\aFinaEfaktura\Review\ReviewQueue::TABLE)->where('code', 'REFUND_INVOICE_APPEARED')->count())->toBe(1)
+        ->and(($this->credits)())->toBe([]);
+});
+
+it('tells the operator when the invoice of a reviewed refund part is recorded, with no redelivery of the refund', function () {
+    $part = \Elcreator\aFinaEfaktura\Refunds\RefundPart::fromEvent(efakturaRefunded())[0];
+    $subject = CreditNoteIssuer::reviewSubject($part);
+    $first = $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', $subject, ['order_id' => '1001', 'amount_minor' => 1250]);
+    $other = $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', 'order:demo-shop:10010:refund:r1', ['order_id' => '10010']);
+    $this->s['reviews']->resolve($first->id, 'manager:1', 'settled by hand');
+    ($this->paid)();
+    ($this->paid)();
+
+    $item = $this->s['reviews']->findOpen($this->s['connection']->id(), 'REFUND_INVOICE_APPEARED', $subject);
+
+    expect($item)->not->toBeNull()
+        ->and($item->count)->toBe(1)
+        ->and($item->details)->toMatchArray(['order_id' => '1001', 'invoice_id' => ($this->invoice)()['id'], 'amount_minor' => 1250])
+        ->and($this->s['reviews']->raised($this->s['connection']->id(), 'REFUND_INVOICE_APPEARED', $other->subjectKey))->toBeFalse()
+        ->and(($this->credits)())->toBe([]);
+});
+
+it('looks for reviewed refunds of an order only after the recorded invoice is committed', function () {
+    $levels = [];
+    DB::listen(function ($query) use (&$levels): void {
+        if (str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'efaktura_reviews') && in_array('REFUND_NO_INVOICE', $query->bindings, true)) {
+            $levels[] = DB::transactionLevel();
+        }
+    });
+    $outside = DB::transactionLevel();
+    ($this->paid)();
+
+    expect($levels)->not->toBe([])
+        ->and(array_unique($levels))->toBe([$outside]);
+});
+
 it('parks a refund before any invoice while the order may still be invoiced: outside Peppol, cancelled or deleted', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
     ($this->order)(['customer' => efakturaPerson()]);

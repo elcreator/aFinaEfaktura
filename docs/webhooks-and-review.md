@@ -63,4 +63,14 @@ When a person has to decide (the buyer's DIČ and IČ DPH disagree, the month's 
 an item in its review queue. There is one open item per connection, problem and order; the same problem again raises
 its count. An item holds only listed keys with ids, codes, counts and field names, never the buyer's data or free
 text. It is closed as resolved or dismissed, with
-who closed it and why. Closing an item wakes the deliveries parked on it. The manager page and agent tools for the queue come later.
+who closed it and why. Closing an item wakes the deliveries parked on it.
+
+With an aFina that has review sources, the open items are listed in the aFina module's Reviews tab (source
+`efaktura`), counted in its daily digest and health, and closed there with the operator and a reason. Each item shows
+its code, the order (for a refund also the refund), a title, the remedy and its safe details. A refund that waited
+for an invoice in vain (`REFUND_NO_INVOICE`) shows the amount in minor units; issue the credit note in efaktura.sk by
+hand and resolve the item. If the order is invoiced later, no credit note is issued automatically; a review
+`REFUND_INVOICE_APPEARED` is raised once for that refund when the invoice is recorded in aFina, so that it is not
+missed, also when the first review is closed.
+`PEPPOL_NO_RECIPIENT` holds are not closed in the Reviews tab: they need an `efaktura:hold` action, which records
+the decision (and the buyer's consent for the alternative path) on the order.

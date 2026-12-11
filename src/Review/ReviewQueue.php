@@ -41,6 +41,7 @@ final class ReviewQueue
         'connection_id' => 'id',
         'organization_id' => 'id',
         'order_id' => 'id',
+        'order_hash' => 'id',
         'invoice_id' => 'id',
         'document_id' => 'id',
         'delivery_id' => 'id',
@@ -258,6 +259,62 @@ final class ReviewQueue
             ->orderBy('id')
             ->limit(max(1, min(500, $limit)))
             ->get()->map(static fn (object $row) => self::hydrate($row))->all();
+    }
+
+    /** Open items, only those created at or after `$since` when given. */
+    public function openCount(?\DateTimeInterface $since = null): int
+    {
+        return $this->table()->where('open_marker', true)
+            ->when($since !== null, static fn ($q) => $q->where('created_at', '>=', \DateTimeImmutable::createFromInterface($since)->setTimezone(new \DateTimeZone('UTC'))->format(self::FORMAT)))
+            ->count();
+    }
+
+    /**
+     * One page (from 1) of open items, oldest first.
+     *
+     * @return list<ReviewItem>
+     */
+    public function openPage(int $page, int $size, ?string $code = null): array
+    {
+        return $this->table()->where('open_marker', true)
+            ->when($code !== null, static fn ($q) => $q->where('code', $code))
+            ->orderBy('id')->offset(max(0, $page - 1) * $size)->limit($size)
+            ->get()->map(static fn (object $row) => self::hydrate($row))->all();
+    }
+
+    /**
+     * The invoice of an order was recorded: each of its refunds reviewed as REFUND_NO_INVOICE (open or closed) gets one
+     * REFUND_INVOICE_APPEARED. Raised here because that review settled the refund's delivery, so nothing redelivers it.
+     *
+     * @return int the items raised
+     */
+    public function invoiceAppeared(string $connectionId, string $environment, string $orderSubjectKey, string $orderId, string $invoiceId): int
+    {
+        $prefix = $orderSubjectKey . ':refund:';
+        // A long subject is hashed after its first bytes (subject()): those narrow the rows, then the details' hash of the full order subject decides.
+        $like = strtr(mb_strcut($prefix, 0, self::SUBJECT_MAX - 65, 'UTF-8'), ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
+        $raised = 0;
+        $rows = $this->table()->where(['connection_id' => $connectionId, 'code' => ReviewRequired::REFUND_NO_INVOICE])
+            ->whereRaw("subject_key LIKE ? ESCAPE '!'", [$like])->orderBy('id')->get();
+
+        foreach ($rows->map(static fn (object $row) => self::hydrate($row))->keyBy('subjectKey') as $subject => $item) {
+            $subject = (string) $subject;
+
+            // Reviews raised before order_hash was stored are matched by the local order id.
+            $sameOrder = isset($item->details['order_hash']) ? $item->details['order_hash'] === hash('sha256', $orderSubjectKey) : ($item->details['order_id'] ?? null) === $orderId;
+
+            if (!str_starts_with($subject, $prefix) && !$sameOrder) {
+                continue;
+            }
+
+            if (!$this->raised($connectionId, ReviewRequired::REFUND_INVOICE_APPEARED, $subject)) {
+                $this->raise($connectionId, $environment, ReviewRequired::REFUND_INVOICE_APPEARED, $subject,
+                    ['order_id' => $orderId, 'invoice_id' => $invoiceId, 'amount_minor' => $item->details['amount_minor'] ?? null]);
+                $raised++;
+            }
+        }
+
+        return $raised;
     }
 
     /** @return list<ReviewItem> open items about one subject, such as an order */

@@ -38,6 +38,7 @@ use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\Download;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Inbound\InboundQueue;
 use Elcreator\aFinaEfaktura\Inbound\ProviderTime;
 use Elcreator\aFinaEfaktura\Inbound\SentDocuments;
@@ -104,6 +105,7 @@ final class DocumentRecorder
         private readonly Clock $clock,
         private readonly ?SentDocuments $sent = null,
         private readonly ?InboundQueue $inbound = null,
+        private readonly ?ReviewQueue $reviews = null,
     ) {
     }
 
@@ -134,6 +136,12 @@ final class DocumentRecorder
         Parking::wakeKey(DB::connection(), Subject::of(['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId])->key(), Carbon::now());
     }
 
+    /** A refund of the order reviewed as REFUND_NO_INVOICE gets no credit note now: the operator is told the invoice appeared. */
+    private function refundsReviewed(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice): void
+    {
+        $this->reviews?->invoiceAppeared($connection->id(), $connection->environment(), BuyerPayload::subjectKey($order), $order->localId, $invoice->id);
+    }
+
     /**
      * @param \DateTimeImmutable|null $paidAt the capture that issued the invoice (`dates.payment`)
      * @param DocumentRecipient|null $recipient the buyer as issued; null (not known) records nothing new
@@ -148,6 +156,7 @@ final class DocumentRecorder
         if ($existing !== null) {
             $this->references->attach($connection, $order, $invoice, ['document_id' => $existing->id]);
             self::wakeOrder($order);
+            $this->refundsReviewed($connection, $order, $invoice);
                         $this->trackReport($connection, $order, $invoice, $existing->id); // idempotent: a document recovered after the backfill
 
             if (!$peppol && !self::hasOriginal($existing)) {
@@ -174,7 +183,7 @@ final class DocumentRecorder
             }
         }
 
-        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $peppol, $recipient, $check, $paidAt, $pdf): string {
+        $documentId = DB::connection()->transaction(function () use ($connection, $order, $invoice, $peppol, $recipient, $check, $paidAt, $pdf): string {
             try {
                 $document = $this->registry->record($this->change($connection, $order, $invoice, $peppol, $recipient, $check, $paidAt))->document;
             } catch (DocumentConflictException $e) {
@@ -194,6 +203,10 @@ final class DocumentRecorder
 
             return $document->id;
         });
+        // After the commit: a refund review inserted later then finds the invoice (CreditNoteIssuer::reviewNoInvoice()).
+        $this->refundsReviewed($connection, $order, $invoice);
+
+        return $documentId;
     }
 
     /**

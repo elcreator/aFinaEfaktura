@@ -5,6 +5,14 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Review source (EF09): with aFina that has `ReviewSource`, the open items of the review queue appear in aFina's Reviews
+  tab, the daily digest and health, and can be resolved or dismissed there (except `PEPPOL_NO_RECIPIENT` holds,
+  which need an `efaktura:hold` action). A refund without an invoice
+  (`REFUND_NO_INVOICE`) shows its amount and refund in the item. If the invoice is recorded after that review, a new
+  review `REFUND_INVOICE_APPEARED` is raised once per refund; the refund still gets no automatic credit note.
+
 ### Changed
 
 - README shortened; the manuals moved to docs pages (connection, routing and mappings, invoicing, webhooks).

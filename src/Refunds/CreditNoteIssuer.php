@@ -123,6 +123,10 @@ final class CreditNoteIssuer
                 return $wait;
             }
 
+            if ($wait instanceof ReviewRequired && $wait->errorCode === ReviewRequired::REFUND_NO_INVOICE) {
+                return $this->reviewNoInvoice($connection, $part, $wait);
+            }
+
             throw $wait;
         }
 
@@ -132,6 +136,8 @@ final class CreditNoteIssuer
 
         // After REFUND_NO_INVOICE a person credits or settles the refund: a later invoice never gets a second one.
         if ($fresh && $this->reviewed($connection, $part)) {
+            $this->tellInvoiceAppeared($connection, $part, $invoice);
+
             return ['skipped' => 'reviewed', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
         }
 
@@ -212,7 +218,7 @@ final class CreditNoteIssuer
 
             // One review per refund: refunds of an order differ in what is to be redelivered or credited by hand.
             return new ReviewRequired(ReviewRequired::REFUND_NO_INVOICE, "The refund of order {$part->orderLocalId} waited {$hours} hours for an invoice ({$reason}); no credit note was issued.",
-                $review, ['order_id' => $part->orderLocalId, 'reason' => $reason, 'amount_minor' => $part->money->amount_minor]);
+                $review, ['order_id' => $part->orderLocalId, 'order_hash' => hash('sha256', BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId)), 'reason' => $reason, 'amount_minor' => $part->money->amount_minor]);
         }
 
         return new WaitingFor(WaitingFor::AWAITING_INVOICE, $reason === 'invoice_unsettled'
@@ -220,10 +226,39 @@ final class CreditNoteIssuer
             : "Order {$part->orderLocalId} has no invoice yet ({$reason}); its refund is credited once the invoice is recorded.", [$orderSubject]);
     }
 
+    /**
+     * Raises REFUND_NO_INVOICE (as ReviewQueue::settle() would), then looks for the invoice again: one recorded
+     * meanwhile may have scanned the reviews before this one existed (ReviewQueue::invoiceAppeared()).
+     *
+     * @return array<string, mixed> the receipt
+     */
+    private function reviewNoInvoice(Connection $connection, RefundPart $part, ReviewRequired $review): array
+    {
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), $review->errorCode, $review->subjectKey, $review->details);
+        $invoice = IssuedInvoice::fromArray((array) ($this->references->metadataFor($connection, $part->commerceSource, $part->orderLocalId)['invoice'] ?? []));
+
+        if ($invoice->id !== '') {
+            $this->tellInvoiceAppeared($connection, $part, $invoice);
+        }
+
+        return ['order_local_id' => $part->orderLocalId, 'review' => $review->errorCode, 'review_id' => $item->id];
+    }
+
     /** The subject of the refund part's REFUND_NO_INVOICE review. */
     public static function reviewSubject(RefundPart $part): string
     {
         return ReviewQueue::subject(BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId) . ':refund:' . rawurlencode($part->ref));
+    }
+
+    /** The invoice of a refund already reviewed as REFUND_NO_INVOICE appeared: the operator sees it once, per refund, even after closing the first review. */
+    private function tellInvoiceAppeared(Connection $connection, RefundPart $part, IssuedInvoice $invoice): void
+    {
+        $subject = self::reviewSubject($part);
+
+        if (!$this->reviews->raised($connection->id(), ReviewRequired::REFUND_INVOICE_APPEARED, $subject)) {
+            $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::REFUND_INVOICE_APPEARED, $subject,
+                ['order_id' => $part->orderLocalId, 'invoice_id' => $invoice->id, 'amount_minor' => $part->money->amount_minor]);
+        }
     }
 
     private function reviewed(Connection $connection, RefundPart $part): bool
