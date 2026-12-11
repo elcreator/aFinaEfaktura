@@ -602,7 +602,8 @@ final class EfakturaTestOrders implements \Elcreator\aFina\Commerce\OrderProvide
  *
  * @return array<string, mixed>
  */
-function efakturaExport(FakeEfaktura $fake, array $package = [], array $connectionConfig = [], string $environment = 'test'): array
+function efakturaExport(FakeEfaktura $fake, array $package = [], array $connectionConfig = [], string $environment = 'test',
+    ?\Elcreator\aFina\Operations\OperationRunner $runner = null): array
 {
     $app = Container::getInstance();
     $s = efakturaServices($fake, $package);
@@ -627,7 +628,7 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     $s['orders'] = new EfakturaTestOrders();
     $s['clock'] = $s['quota']->clock();
     $s['references'] = new \Elcreator\aFina\References\ExternalReferenceRepository();
-    $s['runner'] = new \Elcreator\aFina\Operations\DatabaseOperationRunner();
+    $s['runner'] = $runner ?? new \Elcreator\aFina\Operations\DatabaseOperationRunner();
     $s['reviews'] = new \Elcreator\aFinaEfaktura\Review\ReviewQueue(null, new \Elcreator\aFina\Delivery\Parking());
     $s['intents'] = new \Elcreator\aFinaEfaktura\Payments\PaymentIntents();
     $s['createIntents'] = new \Elcreator\aFinaEfaktura\Invoice\CreateIntents();

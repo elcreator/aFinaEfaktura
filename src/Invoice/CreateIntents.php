@@ -93,10 +93,18 @@ final class CreateIntents
             'status' => self::PENDING,
             'attempt' => $intent->attempt + 1,
             'attempt_at' => Carbon::instance($at),
+            'create_sent_at' => null,
             'updated_at' => Carbon::instance($at),
         ]);
 
         return $this->reload($intent);
+    }
+
+    /** The attempt's create is about to be sent: committed first, so a stop before its answer reads as maybe landed. */
+    public function sending(CreateIntent $intent, \DateTimeImmutable $at): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->whereNull('create_sent_at')
+            ->update(['create_sent_at' => Carbon::instance($at), 'updated_at' => Carbon::instance($at)]);
     }
 
     /** The attempt was proven not to have been sent. */
