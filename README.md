@@ -36,7 +36,7 @@ composer require elcreator/afinaefaktura
 
 ## Quick start
 
-1. Create the connection in aFina, then Connections, with sign-in `oauth` on `live`, the seller DIДЊ and VAT payer.
+1. Create the connection in aFina, then Connections, with sign-in `oauth` on `live`, the seller DIČ and VAT payer.
    Leave the organisation empty.
 2. Press **Connect** on its card and sign in at efaktura.sk, approve the permissions and choose your company.
 3. aFina tests the connection; it is `active` or `degraded` with the reason. See [Connection](docs/connection.md).
