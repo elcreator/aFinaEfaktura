@@ -14,8 +14,7 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * The part of an invoice line that is not about money (spec §8.1): `description`, `quantity` and `unit`. Prices, the
  * price mode and `vat_rate` are the tax step's (EF04). efaktura.sk's product catalogue is not used.
  *
- * `ean` would go only with `items.send_ean` and an EAN in the snapshot, but aFina's OrderLine carries none
- * (EKR-35), so it is never sent; it is not guessed from the SKU.
+ * `ean` is never sent: aFina's OrderLine carries none (EKR-35); it is not guessed from the SKU.
  */
 final class LineItems
 {

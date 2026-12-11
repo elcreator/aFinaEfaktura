@@ -53,7 +53,7 @@ order stored them:
 
 Each line carries its name (cut to `items.description_max`, 255 by default) and its quantity. Its unit comes from the
 `efaktura.unit` mapping of its SKU, then `*`, then `items.unit` (`ks`). Prices and VAT rates are set when the invoice
-is built (see "Tax and the invoice"). `items.send_ean` has no effect yet, because aFina's order lines carry no EAN.
+is built (see "Tax and the invoice"). No EAN is sent, because aFina's order lines carry none.
 
 ## Mappings
 

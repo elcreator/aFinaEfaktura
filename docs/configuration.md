@@ -100,7 +100,6 @@ See [Routing, buyer, lines and mappings](routing-and-mappings.md).
 | `buyers.country_map` | map, `[]` | Country name to ISO-2 code, for shops that store only a name |
 | `buyers.derive_dic_from_vat` | bool, `false` | Derive the DIČ from the IČ DPH. Off: the two are only compared, a mismatch is a review |
 | `items.unit` | string, `ks` | Unit of a line unless an `efaktura.unit` mapping says otherwise |
-| `items.send_ean` | bool, `false` | Fixed: aFina's order lines carry no EAN, so it has no effect yet |
 | `items.discount_line_name` | map by language, `en` Discount | Name of the discount line |
 | `items.description_max` | int, `255` | Line names are cut to this length |
 | `shipping.line_name` | map by language, `[]` | Name of the shipping line |
@@ -134,12 +133,10 @@ See [Issuing, sending and payments](invoicing.md#issuing-sending-and-payments) a
 | `invoice.supply_statuses` | list, `[]` | With `on_status`, the shop statuses that issue the invoice |
 | `invoice.due_days` | int, `14` | Days from issue to the due date; not used with `on_payment`, where it is 0 |
 | `invoice.note` | map by language, `[]` | Note text on the invoice |
-| `invoice.dry_run_first` | bool, `false` | Fixed: not read by the code yet |
-| `invoice.mark_paid` | string, `after_send` | Fixed: the payment is recorded after a confirmed send; no other value is read |
+| `invoice.dry_run_first` | bool, `false` | Validate the invoice with `dry_run=true` before the create; a refusal issues nothing. It costs one call of the 30 per minute limit |
 | `peppol.supplier_sk_vat_payer` | bool or null, `null` | Whether the seller is a Slovak VAT payer, for Peppol eligibility; null: not stated |
 | `peppol.excluded_scenarios` | list, `[]` | Peppol scenarios treated as not expected |
 | `peppol.block_on_unknown` | bool, `true` | An unknown eligibility is held for a person; false issues nothing for it |
-| `peppol.on_not_registered` | string, `hold` | Fixed: a buyer not on Peppol is put on hold; no other value is read |
 | `peppol.alternative_until` | date, `2030-06-30` | The alternative path for a held invoice is offered until this date |
 | `peppol.preflight` | bool, `true` | Check the recipient before sending |
 | `peppol.lookup_retry_minutes` | int, `60` | Wait before a recipient lookup is repeated |
@@ -183,8 +180,6 @@ See [Webhooks and statuses](webhooks-and-review.md#webhooks-and-statuses) and
 | `quota.on_exhausted` | string, `defer` | `defer` waits for the next month; `continue` goes on with paid calls |
 | `operations.absent_margin_seconds` | int, `120` | Added to `http.timeout`: a request older than that with no answer is treated as absent |
 | `operations.idempotency_trust_hours` | int, `24` | Within this time the same key and body are sent again |
-| `mcp.enabled` | bool, `true` | Fixed: not read by the code yet |
-| `mcp.server` | string or null, `null` | Fixed: not read by the code yet |
 
 ## Connection form fields
 

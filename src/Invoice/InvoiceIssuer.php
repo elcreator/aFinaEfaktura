@@ -166,6 +166,15 @@ final class InvoiceIssuer
                 }
 
                 try {
+                    if ((bool) $this->settings->get($connection, 'invoice.dry_run_first', false)) {
+                        // Validation only: no number, no record. A refusal is the create's refusal; nothing is issued.
+                        try {
+                            $client->post('invoices', $draft->payload, ['dry_run' => 'true']);
+                        } catch (InDoubt) {
+                            throw new Transient(Transient::UNKNOWN, 'The dry run of the invoice was not answered; nothing was issued.', null, false);
+                        }
+                    }
+
                     $invoice = IssuedInvoice::fromApi($client->post('invoices', $draft->payload, [], $intent->idempotencyKey())->data, $order->currency);
                 } catch (InDoubt $e) {
                     throw $e;

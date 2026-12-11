@@ -72,8 +72,8 @@ it('takes the unit from efaktura.unit by the variant SKU, then *, then items.uni
     expect([$variant['unit'], $source['unit'], $config['unit']])->toBe(['bal', 'm', 'hod']);
 });
 
-it('sends no EAN even with send_ean on: the snapshot carries none (EKR-35)', function () {
-    expect(($this->lines)(['items' => ['send_ean' => true]])->describe($this->connection, efakturaLine()))->not->toHaveKey('ean');
+it('sends no EAN: the snapshot carries none (EKR-35)', function () {
+    expect(($this->lines)()->describe($this->connection, efakturaLine()))->not->toHaveKey('ean');
 });
 
 it('refuses a broken unit mapping, naming the key', function () {

@@ -561,7 +561,7 @@ final class InvoiceExporter
     }
 
     /**
-     * A buyer outside Peppol before the invoice is issued (spec §11.3, `peppol.on_not_registered = hold`): nothing is
+     * A buyer outside Peppol before the invoice is issued (spec §11.3: always held, never a silent PDF): nothing is
      * issued, the `issue_by` deadline is kept, and a person decides (EF07's actions); the delivery parks on the order
      * and the review.
      *
