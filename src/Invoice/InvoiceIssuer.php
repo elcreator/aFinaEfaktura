@@ -111,8 +111,11 @@ final class InvoiceIssuer
     {
         $key = self::key($connection, $order);
         $intent = $this->intents->find($connection, $key);
+        // Whether the attempt's key has never been sent, so a refused dry run may mark it unsent.
+        $untried = false;
 
         if ($intent === null) {
+            $untried = true;
             $beforeNewAttempt?->__invoke();
             $draft = $build($this->clock->now());
             $intent = $this->intents->open($connection, $key, $order, $documentType, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(),
@@ -139,7 +142,7 @@ final class InvoiceIssuer
         ]));
         $result = $this->runner->run(
             $request,
-            function () use ($connection, $order, $build, $client, $intent, $beforeNewAttempt, $peppolExpected, $context, &$refused, &$sent): array {
+            function () use ($connection, $order, $build, $client, $intent, $beforeNewAttempt, $peppolExpected, $context, &$refused, &$sent, &$untried): array {
                 $intent = $this->intents->reload($intent);
 
                 if ($intent->status === CreateIntents::FAILED) {
@@ -154,6 +157,7 @@ final class InvoiceIssuer
                     $draft = $build($this->clock->now());
                     $intent = $this->intents->redate($intent, $order, (string) $draft->payload['issue_date'], self::hash($draft), $this->clock->now(), self::orderNumber($draft),
                         $peppolExpected, $context, self::recipient($draft, $peppolExpected));
+                    $untried = true;
                 } else {
                     $draft = $build($this->dated($connection, $intent->issueDate));
 
@@ -166,14 +170,19 @@ final class InvoiceIssuer
                 }
 
                 try {
-                    if ((bool) $this->settings->get($connection, 'invoice.dry_run_first', false)) {
+                    // A retry of a create that may have landed skips it: its failure must not mark that create unsent.
+                    if ($untried && (bool) $this->settings->get($connection, 'invoice.dry_run_first', false)) {
                         // Validation only: no number, no record. A refusal is the create's refusal; nothing is issued.
                         try {
                             $client->post('invoices', $draft->payload, ['dry_run' => 'true']);
                         } catch (InDoubt) {
                             throw new Transient(Transient::UNKNOWN, 'The dry run of the invoice was not answered; nothing was issued.', null, false);
+                        } catch (Transient $e) {
+                            throw $e->sent ? new Transient($e->kind, $e->getMessage(), $e->httpStatus, false) : $e; // nothing was issued
                         }
                     }
+
+                    $untried = false;
 
                     $invoice = IssuedInvoice::fromApi($client->post('invoices', $draft->payload, [], $intent->idempotencyKey())->data, $order->currency);
                 } catch (InDoubt $e) {
@@ -207,7 +216,9 @@ final class InvoiceIssuer
 
                 return $invoice->toArray();
             },
-            function (OperationContext $context) use ($connection, $client, $intent, $orderNumber, $documentType, $changed, &$doubt): Recovery {
+            function (OperationContext $context) use ($connection, $client, $intent, $orderNumber, $documentType, $changed, &$doubt, &$untried): Recovery {
+                $untried = false;
+
                 return $this->recover($connection, $client, $intent, $orderNumber, $documentType, $context, $changed, $doubt);
             },
         );

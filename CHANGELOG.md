@@ -17,8 +17,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
-- Config (EF11): `invoice.dry_run_first` now works (a `dry_run=true` call before the create; a refusal issues nothing).
-  The keys that never had an effect are removed: `invoice.mark_paid` and `peppol.on_not_registered` (both are fixed
+- Config (EF11): `invoice.dry_run_first` now works (a `dry_run=true` call before the create; a refusal issues nothing,
+  and a retry of a create that may have landed skips it). The keys that never had an effect are removed: `invoice.mark_paid` and `peppol.on_not_registered` (both are fixed
   rules, described in the docs), `items.send_ean` (back with an EAN on the order line) and `mcp.enabled`/`mcp.server`
   (the package has no MCP tools yet).
 - README shortened; the manuals moved to docs pages (connection, routing and mappings, invoicing, webhooks).
@@ -157,10 +157,6 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
-- Config (EF11): `invoice.dry_run_first` now works (a `dry_run=true` call before the create; a refusal issues nothing).
-  The keys that never had an effect are removed: `invoice.mark_paid` and `peppol.on_not_registered` (both are fixed
-  rules, described in the docs), `items.send_ean` (back with an EAN on the order line) and `mcp.enabled`/`mcp.server`
-  (the package has no MCP tools yet).
 - EF08: an order event of a cancelled order that has an invoice raises `CANCEL_UNSENT_INVOICE` or
   `CANCEL_SENT_INVOICE` instead of holding it on `ORDER_CHANGED_AFTER_ISSUE`; payments of such an order are still
   held by the check before every send and payment.
