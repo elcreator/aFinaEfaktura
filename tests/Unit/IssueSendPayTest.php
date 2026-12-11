@@ -1608,6 +1608,42 @@ it('issues nothing when the dry run is refused', function () {
         ->and(($this->invoices)())->toBe([]);
 });
 
+it('retries a create that may have landed under its key without a dry run', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->setUp)(['invoice' => ['dry_run_first' => true]]);
+    ($this->order)();
+
+    ($this->deliver)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect($posts)->toHaveCount(2)
+        ->and(array_filter($posts, fn ($c) => isset($c->query['dry_run'])))->toBe([])
+        ->and($posts[1]->idempotencyKey)->toBe($posts[0]->idempotencyKey)
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(DB::table('efaktura_create_intents')->value('status'))->toBe('created');
+});
+
+it('treats a server error to the dry run as nothing sent, so the next run validates and creates at once', function () {
+    ($this->setUp)(['invoice' => ['dry_run_first' => true]]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(), 'POST', 'invoices');
+
+    $failed = ($this->deliver)();
+    $status = DB::table('efaktura_create_intents')->value('status');
+    ($this->deliver)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect($failed->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($status)->toBe('failed')
+        ->and($posts)->toHaveCount(3)
+        ->and($posts[1]->query['dry_run'] ?? null)->toBe('true')
+        ->and($posts[2]->query['dry_run'] ?? null)->toBeNull()
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
 it('makes no dry run by default', function () {
     ($this->order)();
 
