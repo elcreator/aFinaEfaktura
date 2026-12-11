@@ -126,9 +126,15 @@ final class EfakturaReviewSource implements ResolvesWithAction
             ? Lang::get('review_title_' . $name, ['amount' => $row->details['amount_minor'] ?? '?', 'order' => $row->details['order_id'] ?? '?'])
             : (Lang::has('error_' . $name) ? Lang::get('error_' . $name) : $row->code);
         $details = ['count' => $row->count, 'environment' => $row->environment];
+        $offered = NoRecipientActions::reviewActions($row);
 
         foreach ($row->details as $key => $value) {
-            $details[$key] = is_array($value) ? implode(',', $value) : $value;
+            // Only the actions offered as buttons; `alternative` stays a console command (it needs input fields).
+            $value = $key === 'actions' ? array_values(array_intersect((array) $value, $offered)) : $value;
+
+            if ($value !== []) {
+                $details[$key] = is_array($value) ? implode(',', $value) : $value;
+            }
         }
 
         return new AfinaReviewItem(
@@ -139,7 +145,7 @@ final class EfakturaReviewSource implements ResolvesWithAction
             $title,
             Lang::has('remedy_' . $name) ? Lang::get('remedy_' . $name) : '',
             $details,
-            array_map(self::action(...), NoRecipientActions::reviewActions($row)),
+            array_map(self::action(...), $offered),
             $row->code === ReviewRequired::PEPPOL_NO_RECIPIENT ? AfinaReviewItem::CLOSABLE_ACTIONS_ONLY : AfinaReviewItem::CLOSABLE_ANY,
         );
     }

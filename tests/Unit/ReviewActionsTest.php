@@ -54,6 +54,8 @@ it('offers recheck and a confirmed send_anyway on a held invoice, closable only 
         ->and($found->action('send_anyway')->needsConfirm)->toBeTrue()
         ->and($found->action('send_anyway')->confirm)->toBe('aFinaEfaktura::global.review_action_send_anyway_confirm')
         ->and($found->action('alternative'))->toBeNull()
+        ->and($found->details['actions'])->toBe('recheck,send_anyway')
+        ->and($listed->details['actions'])->toBe('recheck,send_anyway')
         ->and($found->remedy)->toContain('efaktura:hold')->toContain('--consent-on')
         ->and($this->built)->toBe(0);
 });
@@ -66,6 +68,7 @@ it('offers only recheck once the invoice is issued', function () {
 
     expect($issued)->not->toBe($id)
         ->and(($this->keys)($this->source->find($issued)))->toBe(['recheck'])
+        ->and($this->source->find($issued)->details['actions'])->toBe('recheck')
         ->and($this->source->find($issued)->closableBy)->toBe(ReviewItem::CLOSABLE_ACTIONS_ONLY)
         ->and(fn () => $this->source->resolveWith($issued, 'send_anyway', 'manager:7', 'Again'))->toThrow(ReviewException::class, 'does not offer')
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
@@ -173,6 +176,7 @@ it('keeps the other codes closable by resolve or dismiss, with no actions', func
     $item = $this->source->find((string) $other->id);
 
     expect($item->actions)->toBe([])
+        ->and($item->details)->not->toHaveKey('actions')
         ->and($item->closableBy)->toBe(ReviewItem::CLOSABLE_ANY)
         ->and(fn () => $this->source->resolveWith((string) $other->id, 'recheck', 'manager:7', 'x'))->toThrow(ReviewException::class, 'does not offer');
 
