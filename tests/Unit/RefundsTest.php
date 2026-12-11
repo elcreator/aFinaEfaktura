@@ -291,6 +291,20 @@ it('tells the operator when the invoice of a reviewed refund part is recorded, w
         ->and(($this->credits)())->toBe([]);
 });
 
+it('looks for reviewed refunds of an order only after the recorded invoice is committed', function () {
+    $levels = [];
+    DB::listen(function ($query) use (&$levels): void {
+        if (str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'efaktura_reviews') && in_array('REFUND_NO_INVOICE', $query->bindings, true)) {
+            $levels[] = DB::transactionLevel();
+        }
+    });
+    $outside = DB::transactionLevel();
+    ($this->paid)();
+
+    expect($levels)->not->toBe([])
+        ->and(array_unique($levels))->toBe([$outside]);
+});
+
 it('parks a refund before any invoice while the order may still be invoiced: outside Peppol, cancelled or deleted', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
     ($this->order)(['customer' => efakturaPerson()]);
