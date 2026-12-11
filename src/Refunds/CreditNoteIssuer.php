@@ -123,6 +123,10 @@ final class CreditNoteIssuer
                 return $wait;
             }
 
+            if ($wait instanceof ReviewRequired && $wait->errorCode === ReviewRequired::REFUND_NO_INVOICE) {
+                return $this->reviewNoInvoice($connection, $part, $wait);
+            }
+
             throw $wait;
         }
 
@@ -220,6 +224,24 @@ final class CreditNoteIssuer
         return new WaitingFor(WaitingFor::AWAITING_INVOICE, $reason === 'invoice_unsettled'
             ? "The invoice of order {$part->orderLocalId} may be in efaktura.sk already; its refund is credited once it is known."
             : "Order {$part->orderLocalId} has no invoice yet ({$reason}); its refund is credited once the invoice is recorded.", [$orderSubject]);
+    }
+
+    /**
+     * Raises REFUND_NO_INVOICE (as ReviewQueue::settle() would), then looks for the invoice again: one recorded
+     * meanwhile may have scanned the reviews before this one existed (ReviewQueue::invoiceAppeared()).
+     *
+     * @return array<string, mixed> the receipt
+     */
+    private function reviewNoInvoice(Connection $connection, RefundPart $part, ReviewRequired $review): array
+    {
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), $review->errorCode, $review->subjectKey, $review->details);
+        $invoice = IssuedInvoice::fromArray((array) ($this->references->metadataFor($connection, $part->commerceSource, $part->orderLocalId)['invoice'] ?? []));
+
+        if ($invoice->id !== '') {
+            $this->tellInvoiceAppeared($connection, $part, $invoice);
+        }
+
+        return ['order_local_id' => $part->orderLocalId, 'review' => $review->errorCode, 'review_id' => $item->id];
     }
 
     /** The subject of the refund part's REFUND_NO_INVOICE review. */

@@ -310,6 +310,40 @@ it('ends a refund that waited for its invoice up to refunds.no_invoice_review_da
         ->and(json_decode((string) $review->details, true))->toMatchArray(['order_id' => '1001', 'reason' => 'not_peppol', 'amount_minor' => 12300]);
 });
 
+it('tells the operator the invoice appeared when it is recorded while the refund turns into REFUND_NO_INVOICE', function () {
+    ($this->setUp)(['refunds' => ['no_invoice_review_days' => 10]]);
+    $this->s['orders']->put(efakturaOrder(['customer' => efakturaPerson()]));
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new \Elcreator\aFina\Delivery\DeliveryWorker($this->s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+        new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+    $refund = \Elcreator\aFina\Events\Payments\PaymentEvents::refunded('afina', '0192a4f0-7c1e-7d3a-9b1e-00000000beef', '2026-12-08T09:45:00.000Z',
+        new \Elcreator\aFina\Events\Money(12300, 'EUR'), 'final', 'card', 're_1', 'test', null,
+        [new \Elcreator\aFina\Events\Payments\PaymentAllocation(EFAKTURA_TEST_SOURCE, '1001', 12300)], [], [], 'card', 'refund-fact-1');
+    $recorded = false;
+    // The invoice recorder scanned the reviews before this one was inserted, and its reference lands right after the insert.
+    DB::listen(function ($query) use (&$recorded): void {
+        if (!$recorded && str_starts_with(strtolower($query->sql), 'insert') && str_contains($query->sql, 'efaktura_reviews') && in_array('REFUND_NO_INVOICE', $query->bindings, true)) {
+            $recorded = true;
+            $this->s['orderRefs']->attach($this->s['connection'], $this->s['reader']->readAny($this->s['connection'], '1001'),
+                \Elcreator\aFinaEfaktura\Invoice\IssuedInvoice::fromArray(['id' => 'inv-late', 'number' => '2026001', 'status' => 'sent', 'type' => 'invoice', 'currency' => 'EUR']));
+        }
+    });
+
+    $this->s['publisher']->publish($refund);
+    $worker();
+    efakturaTravel($this->fake, 10 * 86400 + 60);
+    $worker();
+    $subject = 'order:' . EFAKTURA_TEST_SOURCE . ':1001:refund:';
+    $appeared = DB::table('efaktura_reviews')->where('code', 'REFUND_INVOICE_APPEARED')->get();
+
+    expect($recorded)->toBeTrue()
+        ->and(DB::table('efaktura_reviews')->where('code', 'REFUND_NO_INVOICE')->count())->toBe(1)
+        ->and($appeared)->toHaveCount(1)
+        ->and($appeared[0]->subject_key)->toStartWith($subject)
+        ->and(json_decode((string) $appeared[0]->details, true))->toMatchArray(['order_id' => '1001', 'invoice_id' => 'inv-late', 'amount_minor' => 12300]);
+});
+
 it('keeps the refund review limit a day short of the kernel\'s park limit of the refunds consumer', function () {
     $parks = fn (\Elcreator\aFina\Delivery\Parking $parking) => new \Elcreator\aFinaEfaktura\Refunds\RefundParks(null, $parking);
 

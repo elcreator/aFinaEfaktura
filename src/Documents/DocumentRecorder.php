@@ -183,7 +183,7 @@ final class DocumentRecorder
             }
         }
 
-        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $peppol, $recipient, $check, $paidAt, $pdf): string {
+        $documentId = DB::connection()->transaction(function () use ($connection, $order, $invoice, $peppol, $recipient, $check, $paidAt, $pdf): string {
             try {
                 $document = $this->registry->record($this->change($connection, $order, $invoice, $peppol, $recipient, $check, $paidAt))->document;
             } catch (DocumentConflictException $e) {
@@ -200,10 +200,13 @@ final class DocumentRecorder
             $this->holds->met($connection, $order);
             $this->trackReport($connection, $order, $invoice, $document->id);
             self::wakeOrder($order);
-            $this->refundsReviewed($connection, $order, $invoice);
 
             return $document->id;
         });
+        // After the commit: a refund review inserted later then finds the invoice (CreditNoteIssuer::reviewNoInvoice()).
+        $this->refundsReviewed($connection, $order, $invoice);
+
+        return $documentId;
     }
 
     /**
