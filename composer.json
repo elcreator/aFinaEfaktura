@@ -1,6 +1,6 @@
 {
   "name": "elcreator/afinaefaktura",
-  "description": "aFinaEfaktura: efaktura.sk e-invoicing and Peppol connector for Evolution CMS shops, built on the aFina integration kernel.",
+  "description": "aFinaEfaktura helps Slovak Evolution CMS shop owners meet Peppol e-invoicing duties for B2B and B2G orders by issuing each paid order's invoice in efaktura.sk, sending it through efaktura.sk's Peppol access point and recording it as a legal document in aFina.",
   "type": "evolutioncms-plugin",
   "keywords": ["evo", "evocms", "evolution-cms", "efaktura", "peppol", "e-invoicing", "slovakia", "integration"],
   "license": "GPL-3.0-or-later",
