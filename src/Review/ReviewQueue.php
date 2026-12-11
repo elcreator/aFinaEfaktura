@@ -149,8 +149,9 @@ final class ReviewQueue
         $encode = static fn (array $d): ?string => $d === [] ? null : json_encode($d, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $json = $encode($safe);
         $key = ['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey, 'open_marker' => true];
-        $counted = function () use ($key, $safe, $encode, $now): int {
-            $open = $this->table()->where($key)->first();
+        // Row-locked read-modify-write, so a concurrent note() is neither overwritten nor overwrites this one.
+        $counted = fn (): int => $this->connection()->transaction(function () use ($key, $safe, $encode, $now): int {
+            $open = $this->table()->where($key)->lockForUpdate()->first();
 
             if ($open === null) {
                 return 0;
@@ -161,7 +162,7 @@ final class ReviewQueue
 
             return $this->table()->where('id', $open->id)->where('open_marker', true)
                 ->update(['count' => DB::raw('count + 1'), 'details' => $encode(self::safeDetails($safe + $kept)), 'updated_at' => $now]);
-        };
+        });
 
         $opened = false;
 
@@ -252,18 +253,22 @@ final class ReviewQueue
     /** Merges $details into an open item's details (the others are kept); false when it is not open. */
     public function note(int $id, array $details): bool
     {
-        $item = $this->find($id);
+        // Row-locked like raise(), so a concurrent raise neither loses this merge nor has its details reverted.
+        return $this->connection()->transaction(function () use ($id, $details): bool {
+            $row = $this->table()->where('id', $id)->lockForUpdate()->first();
+            $item = $row === null ? null : self::hydrate($row);
 
-        if ($item === null || !$item->isOpen()) {
-            return false;
-        }
+            if ($item === null || !$item->isOpen()) {
+                return false;
+            }
 
-        $merged = self::safeDetails(array_replace($item->details, $details));
+            $merged = self::safeDetails(array_replace($item->details, $details));
 
-        return $this->table()->where('id', $id)->where('open_marker', true)->update([
-            'details' => $merged === [] ? null : json_encode($merged, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
-            'updated_at' => gmdate(self::FORMAT),
-        ]) === 1;
+            return $this->table()->where('id', $id)->where('open_marker', true)->update([
+                'details' => $merged === [] ? null : json_encode($merged, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                'updated_at' => gmdate(self::FORMAT),
+            ]) === 1;
+        });
     }
 
     public function find(int $id): ?ReviewItem
