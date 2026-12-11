@@ -101,11 +101,19 @@ return new class () extends Migration {
                 $table->text('recipient')->nullable();
             });
         }
+
+        // When the attempt's create was handed to efaktura.sk (null while only its dry run may have run): from then on
+        // the attempt may have landed, so a retry skips the dry run.
+        if (!Schema::hasColumn('efaktura_create_intents', 'create_sent_at')) {
+            Schema::table('efaktura_create_intents', function (Blueprint $table) {
+                $table->timestamp('create_sent_at')->nullable();
+            });
+        }
     }
 
     public function down(): void
     {
-        foreach (['recipient', 'build_context', 'held_fingerprint', 'accepted_fingerprint', 'hold_review_id', 'peppol_expected', 'changed_fields', 'order_number'] as $column) {
+        foreach (['create_sent_at', 'recipient', 'build_context', 'held_fingerprint', 'accepted_fingerprint', 'hold_review_id', 'peppol_expected', 'changed_fields', 'order_number'] as $column) {
             if (Schema::hasColumn('efaktura_create_intents', $column)) {
                 Schema::table('efaktura_create_intents', function (Blueprint $table) use ($column) {
                     $table->dropColumn($column);
