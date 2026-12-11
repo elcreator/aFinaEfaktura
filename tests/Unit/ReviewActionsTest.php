@@ -126,7 +126,6 @@ it('refuses alternative, unknown actions, closed or unknown reviews and passes o
 
     expect(fn () => $this->source->resolveWith($id, 'alternative', 'manager:7', 'By e-mail'))->toThrow(ReviewException::class, 'does not offer')
         ->and(fn () => $this->source->resolveWith($id, 'cancel', 'manager:7', 'x'))->toThrow(ReviewException::class, 'does not offer')
-        ->and(fn () => $this->source->resolveWith($id, 'recheck', 'manager:7', ' '))->toThrow(ReviewException::class, 'Give the reason')
         ->and(fn () => $this->source->resolveWith($id, 'recheck', 'Jana Novak', 'x'))->toThrow(ReviewException::class, 'manager:<id>')
         ->and(fn () => $this->source->resolveWith('999', 'recheck', 'manager:7', 'x'))->toThrow(ReviewException::class, 'closed already')
         ->and(fn () => $this->source->resolveWith('abc', 'recheck', 'manager:7', 'x'))->toThrow(ReviewException::class, 'closed already')
@@ -136,6 +135,37 @@ it('refuses alternative, unknown actions, closed or unknown reviews and passes o
 
     expect($this->source->find($id))->toBeNull()
         ->and(fn () => $this->source->resolveWith($id, 'recheck', 'manager:7', 'Again'))->toThrow(ReviewException::class, 'closed already');
+});
+
+it('lets an agent act without a reason: NULL is stored, never filler, and the actor is recorded', function () {
+    $held = ($this->hold)();
+    $this->source->resolveWith($held, 'send_anyway', 'mcp:3', '');
+    $sent = $this->s['reviews']->find((int) $held);
+
+    expect([$sent->status, $sent->resolvedBy, $sent->reason])->toBe(['resolved', 'mcp:3', null])
+        ->and(DB::table('efaktura_reviews')->where('id', $held)->value('reason'))->toBeNull()
+        ->and(DB::table('efaktura_deadlines')->where('kind', 'issue_by')->value('decided_by'))->toBe('mcp:3');
+
+    ($this->deliver)();
+    $issued = (string) DB::table('efaktura_reviews')->where('code', 'PEPPOL_NO_RECIPIENT')->orderByDesc('id')->value('id');
+    $this->source->resolveWith($issued, 'recheck', 'mcp:3', '  ');
+
+    expect($this->s['reviews']->find((int) $issued)->details['recheck'])->toBe('not_registered');
+});
+
+it('still needs a reason on the console and for a generic close', function () {
+    $id = ($this->hold)();
+    $actions = new NoRecipientActions($this->s['reviews'], $this->s['holds'], $this->s['lookup'], $this->s['repo'], $this->s['queries'],
+        $this->s['recorder'], $this->s['orderRefs'], $this->s['settings'], $this->s['clock']);
+    $other = $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', 'order:demo-shop:5', ['order_id' => '5']);
+
+    expect(fn () => $actions->act((int) $id, 'recheck', 'console:ops', ' '))->toThrow(\InvalidArgumentException::class, 'Give the reason')
+        ->and(fn () => $actions->sendAnyway((int) $id, 'console:ops', ''))->toThrow(\InvalidArgumentException::class, 'Give the reason')
+        ->and(fn () => $this->s['reviews']->resolve((int) $id, 'mcp:3', ''))->toThrow(\InvalidArgumentException::class)
+        ->and(fn () => $this->source->resolve((string) $other->id, 'mcp:3', ' '))->toThrow(\InvalidArgumentException::class)
+        ->and(fn () => $this->source->dismiss((string) $other->id, 'mcp:3', ''))->toThrow(\InvalidArgumentException::class)
+        ->and($this->s['reviews']->find((int) $id)->isOpen())->toBeTrue()
+        ->and($this->s['reviews']->find($other->id)->isOpen())->toBeTrue();
 });
 
 it('keeps the other codes closable by resolve or dismiss, with no actions', function () {

@@ -215,8 +215,11 @@ final class ReviewQueue
             : DeliveryOutcome::succeeded(['review' => $error->errorCode, 'review_id' => $item->id]);
     }
 
-    /** @param array<string, mixed>|null $resolution the chosen action; for a buyer outside Peppol the path and the basis of consent, never correspondence */
-    public function resolve(int $id, string $actorId, string $reason, ?array $resolution = null): ReviewItem
+    /**
+     * @param string|null $reason null only for an agent that gave none (stored as NULL); a blank string is refused
+     * @param array<string, mixed>|null $resolution the chosen action; for a buyer outside Peppol the path and the basis of consent, never correspondence
+     */
+    public function resolve(int $id, string $actorId, ?string $reason, ?array $resolution = null): ReviewItem
     {
         return $this->close($id, ReviewItem::RESOLVED, $actorId, $reason, $resolution);
     }
@@ -389,10 +392,10 @@ final class ReviewQueue
     }
 
     /** @param array<string, mixed>|null $resolution */
-    private function close(int $id, string $status, string $actorId, string $reason, ?array $resolution): ReviewItem
+    private function close(int $id, string $status, string $actorId, ?string $reason, ?array $resolution): ReviewItem
     {
         $actorId = trim($actorId);
-        $reason = trim($reason);
+        $reason = $reason === null ? null : trim($reason);
 
         if ($actorId === '' || strlen($actorId) > 64 || $reason === '') {
             throw new \InvalidArgumentException('Closing a review item needs an operator id (1 to 64 bytes) and a reason.');
@@ -402,7 +405,7 @@ final class ReviewQueue
             'status' => $status,
             'open_marker' => null,
             'resolved_by' => $actorId,
-            'reason' => Redactor::text($reason, [], 500),
+            'reason' => $reason === null ? null : Redactor::text($reason, [], 500),
             'resolution' => $resolution === null ? null : json_encode(self::safeDetails($resolution, self::RESOLUTION_KEYS), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
             'updated_at' => gmdate(self::FORMAT),
         ]);

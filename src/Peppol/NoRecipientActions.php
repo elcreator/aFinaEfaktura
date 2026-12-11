@@ -89,7 +89,7 @@ final class NoRecipientActions
     }
 
     /** @return array<string, string|int> */
-    public function recheck(int $reviewId, string $actor, string $reason): array
+    public function recheck(int $reviewId, string $actor, ?string $reason): array
     {
         [$item, $connection, $actor, $reason] = $this->open($reviewId, $actor, $reason);
         $participant = ParticipantId::parse((string) ($item->details['peppol_id'] ?? ''))
@@ -118,7 +118,7 @@ final class NoRecipientActions
      *
      * @return array<string, string|int>
      */
-    public function sendAnyway(int $reviewId, string $actor, string $reason): array
+    public function sendAnyway(int $reviewId, string $actor, ?string $reason): array
     {
         [$item, $connection, $actor, $reason] = $this->open($reviewId, $actor, $reason);
 
@@ -241,11 +241,14 @@ final class NoRecipientActions
         return ['action' => self::RECHECK, 'outcome' => $outcome, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
     }
 
-    /** @return array{0: ReviewItem, 1: Connection, 2: string, 3: string} */
-    private function open(int $reviewId, string $actor, string $reason): array
+    /**
+     * @param string|null $reason null only from an agent that gave none (owner decision: kept as NULL); blank is refused
+     * @return array{0: ReviewItem, 1: Connection, 2: string, 3: ?string}
+     */
+    private function open(int $reviewId, string $actor, ?string $reason): array
     {
         $actor = Actor::check($actor);
-        $reason = trim($reason);
+        $reason = $reason === null ? null : trim($reason);
 
         if ($reason === '') {
             throw new \InvalidArgumentException(Lang::get('operator_reason_missing'));
