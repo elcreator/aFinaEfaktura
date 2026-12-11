@@ -55,7 +55,7 @@ composer require elcreator/afinaefaktura
 ## Turning the package off
 
 Set `AFINAEFAKTURA_ENABLED=false` (config key `enabled`). The package then registers nothing in the aFina kernel: no
-efaktura.sk connection kind, event consumers, job handlers, webhook, Reviews source or schedules. Migrations, config and
+efaktura.sk connection kind, event consumers, job handlers, webhook, Reviews source, schedules or `efaktura:*` commands. Migrations, config and
 translations stay, and the data already stored stays in aFina's tables, where the kernel's erasure and export still
 cover it.
 

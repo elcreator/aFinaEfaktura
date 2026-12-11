@@ -394,10 +394,15 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
+        // Off, the commands go too, so a staging copy cannot reach efaktura.sk by hand either.
+        if (!self::enabled($this->app)) {
+            return;
+        }
+
         $this->commands([OrganizationsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
             WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, HoldCommand::class, RecordCommand::class, DeadlinesCommand::class]);
 
-        if (self::enabled($this->app) && class_exists(Schedules::class) && KernelSupport::of($this->app)->supported()) {
+        if (class_exists(Schedules::class) && KernelSupport::of($this->app)->supported()) {
             Schedules::everyMinute($this->app, 'efaktura:poll');
 
             // Hourly: the hold deadlines are days, the Peppol status alert is `peppol.status_alert_hours`.

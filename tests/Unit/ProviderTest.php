@@ -258,3 +258,20 @@ it('reads the package switch from AFINAEFAKTURA_ENABLED', function () {
 
     expect($source)->toContain("'enabled' => (bool) env('AFINAEFAKTURA_ENABLED', true)");
 });
+
+it('registers its console commands only while the package is enabled', function (bool $enabled) {
+    $app = efakturaBoot();
+    $app['config']->set('cms.settings.aFinaEfaktura.enabled', $enabled);
+    $provider = new class ($app) extends aFinaEfakturaServiceProvider {
+        public array $registered = [];
+
+        public function commands($commands)
+        {
+            $this->registered = is_array($commands) ? $commands : func_get_args();
+        }
+    };
+
+    $provider->boot();
+
+    expect($provider->registered !== [])->toBe($enabled);
+})->with([[false], [true]]);
