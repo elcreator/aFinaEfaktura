@@ -83,7 +83,7 @@ parameters, as `efaktura:hold` runs them, with the operator and the reason:
 
 A recheck that leaves the review open records its outcome in the item's details: `recheck` (`found`,
 `not_registered` or `unknown`), `recheck_at` (UTC), `recheck_by` (the actor) and `recheck_reason` (absent when an agent
-gave none), shown in the Reviews tab and to an agent.
+gave none), shown in the Reviews tab and to an agent and kept when the parked delivery meets the hold again.
 
 The alternative path needs the channel, how the buyer consented and the day, which an action in the Reviews tab cannot
 carry: run `efaktura:hold <review> alternative --channel= --basis= --consent-on=YYYY-MM-DD --reason=`. The item's

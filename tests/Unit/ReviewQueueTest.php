@@ -37,6 +37,17 @@ it('opens an item, counts a repeat on it with fresh details, and keeps one row',
         ->and(DB::table(ReviewQueue::TABLE)->count())->toBe(1);
 });
 
+it('keeps the last recheck of an open item when the same hold is raised again', function () {
+    $first = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['reason' => 'not_registered', 'order_id' => '1001']);
+    $this->queue->note($first->id, ['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7', 'recheck_reason' => 'Asked them.']);
+
+    $again = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['reason' => 'unknown', 'order_id' => '1001']);
+
+    expect($again->count)->toBe(2)
+        ->and($again->details)->toBe(['order_id' => '1001', 'reason' => 'unknown', 'recheck' => 'not_registered',
+            'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7', 'recheck_reason' => 'Asked them.']);
+});
+
 it('counts on an open row written by another process', function () {
     // Another process's row, written straight to the table.
     DB::table(ReviewQueue::TABLE)->insert(['connection_id' => $this->connection->id(), 'environment' => 'test', 'code' => 'BUYER_IDS_MISMATCH',

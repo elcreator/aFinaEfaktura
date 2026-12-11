@@ -93,6 +93,9 @@ final class ReviewQueue
 
     private const FORMAT = 'Y-m-d H:i:s';
 
+    /** Details a repeat raise() keeps on an open item: the last recheck that left it open. */
+    private const KEPT_ON_RAISE = ['recheck', 'recheck_at', 'recheck_by', 'recheck_reason'];
+
     /** Entity type of the subject a delivery parked on a review waits on (`afinaefaktura/review/<id>`). */
     public const SUBJECT_TYPE = 'review';
 
@@ -143,9 +146,22 @@ final class ReviewQueue
 
         $now = gmdate(self::FORMAT);
         $safe = self::safeDetails($details);
-        $json = $safe === [] ? null : json_encode($safe, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $encode = static fn (array $d): ?string => $d === [] ? null : json_encode($d, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $json = $encode($safe);
         $key = ['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey, 'open_marker' => true];
-        $counted = fn () => $this->table()->where($key)->update(['count' => DB::raw('count + 1'), 'details' => $json, 'updated_at' => $now]);
+        $counted = function () use ($key, $safe, $encode, $now): int {
+            $open = $this->table()->where($key)->first();
+
+            if ($open === null) {
+                return 0;
+            }
+
+            // Fresh details replace the old ones, except the last recheck the operator saw (note()).
+            $kept = array_intersect_key(self::hydrate($open)->details, array_flip(self::KEPT_ON_RAISE));
+
+            return $this->table()->where('id', $open->id)->where('open_marker', true)
+                ->update(['count' => DB::raw('count + 1'), 'details' => $encode(self::safeDetails($safe + $kept)), 'updated_at' => $now]);
+        };
 
         $opened = false;
 
