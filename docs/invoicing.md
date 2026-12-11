@@ -84,7 +84,9 @@ each order:
 
 1. The buyer's participant is looked up. A buyer outside Peppol holds the invoice: nothing is issued, a review
    item (`PEPPOL_NO_RECIPIENT`) is opened with the due date and the operator's actions, and an `issue_by` deadline
-   row (`deadlines.issue_days` after the supply) is kept. See [A buyer outside Peppol](#a-buyer-outside-peppol).
+   row (`deadlines.issue_days` after the supply) is kept. See [A buyer outside Peppol](#a-buyer-outside-peppol). Holding is a fixed rule, not an option.
+   With `invoice.dry_run_first` on, the invoice is first validated with `dry_run=true`; a refusal ends the attempt
+   before anything is issued. A retry of a create that may have landed is sent without it.
 2. After `send.cutoff_local` (23:30 in Bratislava) the order waits until 00:05, so the invoice is sent on the day it
    is issued (required from 2027).
 3. The invoice is created once per order. If the answer was lost, the package finds out before sending anything
@@ -119,7 +121,7 @@ each order:
    not confirmed within `original.max_wait_hours`, the job opens a review.
 7. The payment is posted to efaktura.sk only after a confirmed `SENT` and once the original is kept (or the package
    has stopped waiting for it). It is dated by the capture in Bratislava, net of refunds, and never twice for one
-   capture.
+   capture. This is a fixed rule, not an option: the payment is never sent as `already_paid` at create.
 
 `efaktura:invoice {order} --reason="…"` issues the invoice of one order by hand (the `manual` trigger). With
 `invoice.trigger = on_status`, an order reaching one of `invoice.supply_statuses` is invoiced.

@@ -166,6 +166,22 @@ final class InvoiceIssuer
                 }
 
                 try {
+                    // Only while the attempt's create was never sent: a retry of one that may have landed skips it, so its
+                    // failure cannot mark that create unsent.
+                    if ($intent->createSentAt === null && (bool) $this->settings->get($connection, 'invoice.dry_run_first', false)) {
+                        // Validation only: no number, no record. A refusal is the create's refusal; nothing is issued.
+                        try {
+                            $client->post('invoices', $draft->payload, ['dry_run' => 'true']);
+                        } catch (InDoubt) {
+                            throw new Transient(Transient::UNKNOWN, 'The dry run of the invoice was not answered; nothing was issued.', null, false);
+                        } catch (Conflict $e) {
+                            throw new Transient(Transient::UNKNOWN, $e->getMessage(), 409, false); // not the create's key: nothing was issued
+                        } catch (Transient $e) {
+                            throw $e->sent ? new Transient($e->kind, $e->getMessage(), $e->httpStatus, false) : $e; // nothing was issued
+                        }
+                    }
+
+                    $this->intents->sending($intent, $this->clock->now());
                     $invoice = IssuedInvoice::fromApi($client->post('invoices', $draft->payload, [], $intent->idempotencyKey())->data, $order->currency);
                 } catch (InDoubt $e) {
                     throw $e;

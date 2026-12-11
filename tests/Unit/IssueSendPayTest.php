@@ -1581,3 +1581,144 @@ it('keeps the original job asking until original.max_wait_hours by time, going o
         ->and(DB::table('efaktura_reviews')->where('code', 'ORIGINAL_MISSING')->count())->toBe(1)
         ->and([$delay(1, 86400), $delay(2, 86400), $delay(6, 86000), $delay(40, 600), $delay(1, 30)])->toBe([60, 120, 1800, 600, 30]);
 });
+
+it('validates with a dry run before the create when invoice.dry_run_first is on', function () {
+    ($this->setUp)(['invoice' => ['dry_run_first' => true]]);
+    ($this->order)();
+
+    ($this->deliver)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect($posts)->toHaveCount(2)
+        ->and($posts[0]->query['dry_run'] ?? null)->toBe('true')
+        ->and($posts[1]->query['dry_run'] ?? null)->toBeNull()
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('issues nothing when the dry run is refused', function () {
+    ($this->setUp)(['invoice' => ['dry_run_first' => true]]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'VALIDATION_ERROR', 'Neplatné údaje.'), 'POST', 'invoices');
+
+    $refused = ($this->deliver)();
+
+    expect($refused->kind)->toBe(DeliveryOutcome::PERMANENT)
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'invoices')[0]->query['dry_run'] ?? null)->toBe('true')
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('retries a create that may have landed under its key without a dry run', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+    ($this->setUp)(['invoice' => ['dry_run_first' => true]]);
+    ($this->order)();
+
+    ($this->deliver)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect($posts)->toHaveCount(2)
+        ->and(array_filter($posts, fn ($c) => isset($c->query['dry_run'])))->toBe([])
+        ->and($posts[1]->idempotencyKey)->toBe($posts[0]->idempotencyKey)
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(DB::table('efaktura_create_intents')->value('status'))->toBe('created');
+});
+
+it('treats a server error to the dry run as nothing sent, so the next run validates and creates at once', function () {
+    ($this->setUp)(['invoice' => ['dry_run_first' => true]]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::serverError(), 'POST', 'invoices');
+
+    $failed = ($this->deliver)();
+    $status = DB::table('efaktura_create_intents')->value('status');
+    ($this->deliver)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect($failed->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($status)->toBe('failed')
+        ->and($posts)->toHaveCount(3)
+        ->and($posts[1]->query['dry_run'] ?? null)->toBe('true')
+        ->and($posts[2]->query['dry_run'] ?? null)->toBeNull()
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('treats a conflict on the dry run as nothing sent, so the next run validates again', function () {
+    ($this->setUp)(['invoice' => ['dry_run_first' => true]]);
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(409, 'CONFLICT', 'Konflikt.'), 'POST', 'invoices');
+
+    $failed = ($this->deliver)();
+    $status = DB::table('efaktura_create_intents')->value('status');
+    ($this->deliver)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect($failed->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($status)->toBe('failed')
+        ->and(array_map(fn ($c) => $c->query['dry_run'] ?? null, $posts))->toBe(['true', 'true', null])
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('validates with a dry run when a worker stopped after opening the create intent and before sending anything', function () {
+    $runner = new class () implements \Elcreator\aFina\Operations\OperationRunner {
+        public bool $stopped = false;
+
+        private \Elcreator\aFina\Operations\DatabaseOperationRunner $inner;
+
+        public function __construct()
+        {
+            $this->inner = new \Elcreator\aFina\Operations\DatabaseOperationRunner();
+        }
+
+        public function run(\Elcreator\aFina\Operations\OperationRequest $request, callable $effect, ?callable $recover = null): \Elcreator\aFina\Operations\OperationResult
+        {
+            if (!$this->stopped && $request->scope === \Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer::SCOPE) {
+                $this->stopped = true;
+
+                throw new \RuntimeException('The worker stopped.');
+            }
+
+            return $this->inner->run($request, $effect, $recover);
+        }
+    };
+    $this->s = efakturaExport($this->fake, ['invoice' => ['dry_run_first' => true]], [], 'test', $runner);
+    ($this->order)();
+
+    try {
+        ($this->deliver)();
+    } catch (\RuntimeException) {
+    }
+    $status = DB::table('efaktura_create_intents')->value('status');
+    ($this->deliver)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect($runner->stopped)->toBeTrue()
+        ->and($status)->toBe('pending')
+        ->and(array_map(fn ($c) => $c->query['dry_run'] ?? null, $posts))->toBe(['true', null])
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('validates again before the next key after a refused create', function () {
+    ($this->order)();
+    $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::error(422, 'VALIDATION_ERROR', 'Neplatné údaje.'), 'POST', 'invoices');
+    ($this->deliver)();
+    ($this->setUp)(['invoice' => ['dry_run_first' => true]]);
+    ($this->order)();
+
+    ($this->deliver)();
+    $posts = $this->fake->calls('POST', 'invoices');
+
+    expect(array_map(fn ($c) => $c->query['dry_run'] ?? null, $posts))->toBe([null, 'true', null])
+        ->and($posts[2]->idempotencyKey)->not->toBe($posts[0]->idempotencyKey)
+        ->and(DB::table('efaktura_create_intents')->value('create_sent_at'))->not->toBeNull()
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('makes no dry run by default', function () {
+    ($this->order)();
+
+    ($this->deliver)();
+
+    expect($this->fake->calls('POST', 'invoices'))->toHaveCount(1);
+});
