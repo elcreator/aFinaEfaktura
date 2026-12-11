@@ -14,6 +14,7 @@ follows its status through webhooks. It talks to the shop only through aFina.
 
 ## Features
 
+- [Configuration reference](docs/configuration.md): every option in one place.
 - [Connection](docs/connection.md): OAuth connect (recommended) or API key, health check.
 - [Plans, calls and Peppol credits](docs/connection.md#plans-calls-and-peppol-credits).
 - [Routing](docs/routing-and-mappings.md#routing), [buyer](docs/routing-and-mappings.md#buyer), [lines](docs/routing-and-mappings.md#lines) and [mappings](docs/routing-and-mappings.md#mappings).
@@ -47,6 +48,7 @@ composer require elcreator/afinaefaktura
 - [Routing, buyer, lines and mappings](docs/routing-and-mappings.md)
 - [Tax, Peppol eligibility, issuing and payments](docs/invoicing.md)
 - [Webhooks, statuses and the review queue](docs/webhooks-and-review.md)
+- [Configuration reference](docs/configuration.md)
 - [Legal basis](docs/legal-basis.md)
 - [efaktura.sk API notes](docs/efaktura-api-notes.md)
 
