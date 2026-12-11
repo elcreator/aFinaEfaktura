@@ -7,6 +7,7 @@ namespace Elcreator\aFinaEfaktura\Review;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem as AfinaReviewItem;
 use Elcreator\aFina\Review\ReviewSource;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Support\Lang;
 
 /**
@@ -58,6 +59,11 @@ final class EfakturaReviewSource implements ReviewSource
     {
         if (preg_match('~^[1-9][0-9]{0,18}$~', $id) !== 1) {
             throw new ReviewException(Lang::get('review_not_open', ['id' => substr($id, 0, 20)]));
+        }
+
+        // The hold of a buyer outside Peppol needs a decision (and consent) kept on the order: only efaktura:hold closes it.
+        if ($this->queue->find((int) $id)?->code === ReviewRequired::PEPPOL_NO_RECIPIENT) {
+            throw new ReviewException(Lang::get('review_needs_hold_action', ['id' => $id]));
         }
 
         try {

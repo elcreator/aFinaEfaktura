@@ -72,3 +72,5 @@ for an invoice in vain (`REFUND_NO_INVOICE`) shows the amount in minor units; is
 hand and resolve the item. If the order is invoiced later, no credit note is issued automatically; a review
 `REFUND_INVOICE_APPEARED` is raised once for that refund when the invoice is recorded in aFina, so that it is not
 missed, also when the first review is closed.
+`PEPPOL_NO_RECIPIENT` holds are not closed in the Reviews tab: they need an `efaktura:hold` action, which records
+the decision (and the buyer's consent for the alternative path) on the order.

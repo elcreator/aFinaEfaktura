@@ -76,3 +76,11 @@ it('finds the reviewed refunds of an order by a hashed long subject when its inv
         ->and($this->queue->invoiceAppeared($this->connection->id(), 'test', $order, str_repeat('9', 60), 'inv-1'))->toBe(0)
         ->and($this->queue->findOpen($this->connection->id(), 'REFUND_INVOICE_APPEARED', $long)?->details)->toBe(['order_id' => str_repeat('9', 60), 'invoice_id' => 'inv-1', 'amount_minor' => 5]);
 });
+
+it('refuses to resolve or dismiss a PEPPOL_NO_RECIPIENT hold, which only efaktura:hold closes', function () {
+    $hold = ($this->raise)('PEPPOL_NO_RECIPIENT', 'order:demo-shop:1', ['order_id' => '1']);
+
+    expect(fn () => $this->source->resolve((string) $hold->id, 'manager:3', 'x'))->toThrow(ReviewException::class, 'efaktura:hold')
+        ->and(fn () => $this->source->dismiss((string) $hold->id, 'manager:3', 'x'))->toThrow(ReviewException::class, 'efaktura:hold')
+        ->and($this->queue->find($hold->id)->status)->toBe('open');
+});

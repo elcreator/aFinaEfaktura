@@ -388,6 +388,7 @@ return [
     'review_title_refund_no_invoice' => 'Refund of :amount minor units for order :order has no invoice',
     'review_title_refund_invoice_appeared' => 'Invoice appeared for the refund of :amount minor units of order :order',
     'review_not_open' => 'Review :id does not exist or is closed already.',
+    'review_needs_hold_action' => 'Review :id is closed with an efaktura:hold action (recheck, send_anyway or alternative), which records the decision on the invoice.',
     'remedy_cancel_unsent_invoice' => 'Decide with your accountant: cancel the invoice in efaktura.sk (storno is allowed while it is unpaid and unsent) or keep it, then resolve the review.',
     'remedy_cancel_sent_invoice' => 'A sent invoice is never cancelled: issue a credit note (refund the payment, or create it in efaktura.sk), then resolve the review.',
 ];
