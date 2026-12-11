@@ -99,11 +99,11 @@ final class NoRecipientActions
         if (self::issued($item) && !($result->found() && ($item->details['reason'] ?? null) === 'alternative_ended'
             && !$this->recorder->sendRefused($connection, (string) ($item->details['document_id'] ?? '')))) {
             // Information only: an issued invoice is not sent again (A.19).
-            return ['action' => self::RECHECK, 'outcome' => $result->outcome, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
+            return $this->stillOpen($item, $result->outcome);
         }
 
         if (!$result->found()) {
-            return ['action' => self::RECHECK, 'outcome' => $result->outcome, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
+            return $this->stillOpen($item, $result->outcome);
         }
 
         $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::RECHECK]);
@@ -226,6 +226,19 @@ final class NoRecipientActions
         $until = (string) $settings->get($connection, 'peppol.alternative_until', '2030-06-30');
 
         return $until !== '' && $now->setTimezone($settings->timeZone($connection))->format('Y-m-d') > $until ? $until : null;
+    }
+
+    /**
+     * A recheck that leaves the review open: its outcome is kept in the review's details, the only place the Reviews
+     * tab and an agent see it.
+     *
+     * @return array<string, string|int>
+     */
+    private function stillOpen(ReviewItem $item, string $outcome): array
+    {
+        $this->reviews->note($item->id, ['recheck' => $outcome, 'recheck_at' => $this->clock->now()->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\\TH:i:s\\Z')]);
+
+        return ['action' => self::RECHECK, 'outcome' => $outcome, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
     }
 
     /** @return array{0: ReviewItem, 1: Connection, 2: string, 3: string} */

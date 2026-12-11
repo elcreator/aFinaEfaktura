@@ -93,7 +93,23 @@ it('leaves the hold open when a recheck still finds no recipient, without an err
 
     expect($this->s['reviews']->find((int) $id)->isOpen())->toBeTrue()
         ->and(($this->keys)($this->source->find($id)))->toBe(['recheck', 'send_anyway'])
-        ->and(array_values($this->fake->invoices()))->toBe([]);
+        ->and(array_values($this->fake->invoices()))->toBe([])
+        ->and($this->source->find($id)->details)->toMatchArray(['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z']);
+});
+
+it('shows the outcome of an informational recheck on an issued invoice in the review details', function () {
+    $id = ($this->hold)();
+    $this->source->resolveWith($id, 'send_anyway', 'manager:7', 'Keep the attempt on record.');
+    ($this->deliver)();
+    $issued = (string) DB::table('efaktura_reviews')->where('code', 'PEPPOL_NO_RECIPIENT')->orderByDesc('id')->value('id');
+    $this->fake->registerParticipant(...$this->participants);
+
+    $this->source->resolveWith($issued, 'recheck', 'manager:7', 'Did they register?');
+    $details = $this->source->find($issued)->details;
+
+    expect($details)->toMatchArray(['recheck' => 'found', 'recheck_at' => '2026-12-08T10:00:00Z'])
+        ->and($details['invoice_id'])->not->toBe('')
+        ->and($this->s['reviews']->find((int) $issued)->details['actions'])->toBe(NoRecipientActions::AFTER_ISSUE);
 });
 
 it('decides send_anyway on the order\'s hold and resolves the review', function () {

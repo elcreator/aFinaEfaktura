@@ -81,6 +81,9 @@ parameters, as `efaktura:hold` runs them, with the operator and the reason:
 - after it is issued: `recheck` only, which just tells whether the buyer is registered now, except for an invoice whose
   alternative decision ended unsent (see `NoRecipientActions`).
 
+A recheck that leaves the review open records its outcome in the item's details: `recheck` (`found`,
+`not_registered` or `unknown`) and `recheck_at` (UTC), shown in the Reviews tab and to an agent.
+
 The alternative path needs the channel, how the buyer consented and the day, which an action in the Reviews tab cannot
 carry: run `efaktura:hold <review> alternative --channel= --basis= --consent-on=YYYY-MM-DD --reason=`. The item's
 remedy names this command.

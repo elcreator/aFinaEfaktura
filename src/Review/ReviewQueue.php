@@ -59,6 +59,9 @@ final class ReviewQueue
         // EF07: the deadline a notice names and the operator actions a hold offers.
         'due_on' => 'date',
         'actions' => 'tokens',
+        // EF10: the outcome and time of the last recheck that left a hold open (resolveWith() cannot return it).
+        'recheck' => 'token',
+        'recheck_at' => 'datetime',
     ];
 
     /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
@@ -221,6 +224,23 @@ final class ReviewQueue
     public function dismiss(int $id, string $actorId, string $reason): ReviewItem
     {
         return $this->close($id, ReviewItem::DISMISSED, $actorId, $reason, null);
+    }
+
+    /** Merges $details into an open item's details (the others are kept); false when it is not open. */
+    public function note(int $id, array $details): bool
+    {
+        $item = $this->find($id);
+
+        if ($item === null || !$item->isOpen()) {
+            return false;
+        }
+
+        $merged = self::safeDetails(array_replace($item->details, $details));
+
+        return $this->table()->where('id', $id)->where('open_marker', true)->update([
+            'details' => $merged === [] ? null : json_encode($merged, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            'updated_at' => gmdate(self::FORMAT),
+        ]) === 1;
     }
 
     public function find(int $id): ?ReviewItem
