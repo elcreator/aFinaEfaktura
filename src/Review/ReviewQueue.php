@@ -41,6 +41,7 @@ final class ReviewQueue
         'connection_id' => 'id',
         'organization_id' => 'id',
         'order_id' => 'id',
+        'order_hash' => 'id',
         'invoice_id' => 'id',
         'document_id' => 'id',
         'delivery_id' => 'id',
@@ -290,7 +291,7 @@ final class ReviewQueue
     public function invoiceAppeared(string $connectionId, string $environment, string $orderSubjectKey, string $orderId, string $invoiceId): int
     {
         $prefix = $orderSubjectKey . ':refund:';
-        // A long subject is hashed after its first bytes (subject()): those are matched, then the order id in the details.
+        // A long subject is hashed after its first bytes (subject()): those narrow the rows, then the details' hash of the full order subject decides.
         $like = strtr(mb_strcut($prefix, 0, self::SUBJECT_MAX - 65, 'UTF-8'), ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
         $raised = 0;
         $rows = $this->table()->where(['connection_id' => $connectionId, 'code' => ReviewRequired::REFUND_NO_INVOICE])
@@ -299,7 +300,7 @@ final class ReviewQueue
         foreach ($rows->map(static fn (object $row) => self::hydrate($row))->keyBy('subjectKey') as $subject => $item) {
             $subject = (string) $subject;
 
-            if (!str_starts_with($subject, $prefix) && ($item->details['order_id'] ?? null) !== $orderId) {
+            if (!str_starts_with($subject, $prefix) && ($item->details['order_hash'] ?? null) !== hash('sha256', $orderSubjectKey)) {
                 continue;
             }
 

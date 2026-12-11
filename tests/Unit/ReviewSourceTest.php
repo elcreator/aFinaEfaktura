@@ -68,8 +68,10 @@ it('resolves and dismisses by id, recording the actor, and refuses unknown or cl
 it('finds the reviewed refunds of an order by a hashed long subject when its invoice appears', function () {
     $order = ReviewQueue::subject('order:demo-shop:' . str_repeat('9', 60));
     $long = ReviewQueue::subject($order . ':refund:' . str_repeat('r', 80));
-    ($this->raise)('REFUND_NO_INVOICE', $long, ['order_id' => str_repeat('9', 60), 'amount_minor' => 5]);
-    ($this->raise)('REFUND_NO_INVOICE', ReviewQueue::subject('order:demo-shop:' . str_repeat('9', 61) . ':refund:' . str_repeat('r', 80)), ['order_id' => str_repeat('9', 61)]);
+    ($this->raise)('REFUND_NO_INVOICE', $long, ['order_id' => str_repeat('9', 60), 'order_hash' => hash('sha256', $order), 'amount_minor' => 5]);
+    ($this->raise)('REFUND_NO_INVOICE', ReviewQueue::subject('order:demo-shop:' . str_repeat('9', 61) . ':refund:' . str_repeat('r', 80)), ['order_id' => str_repeat('9', 61), 'order_hash' => hash('sha256', 'order:demo-shop:' . str_repeat('9', 61))]);
+    // Same prefix and same local order id, but another source: must not match.
+    ($this->raise)('REFUND_NO_INVOICE', ReviewQueue::subject($order . 'x:refund:' . str_repeat('s', 80)), ['order_id' => str_repeat('9', 60), 'order_hash' => hash('sha256', $order . 'x')]);
 
     expect($long)->toContain('#')
         ->and($this->queue->invoiceAppeared($this->connection->id(), 'test', $order, str_repeat('9', 60), 'inv-1'))->toBe(1)

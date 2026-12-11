@@ -214,7 +214,7 @@ final class CreditNoteIssuer
 
             // One review per refund: refunds of an order differ in what is to be redelivered or credited by hand.
             return new ReviewRequired(ReviewRequired::REFUND_NO_INVOICE, "The refund of order {$part->orderLocalId} waited {$hours} hours for an invoice ({$reason}); no credit note was issued.",
-                $review, ['order_id' => $part->orderLocalId, 'reason' => $reason, 'amount_minor' => $part->money->amount_minor]);
+                $review, ['order_id' => $part->orderLocalId, 'order_hash' => hash('sha256', BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId)), 'reason' => $reason, 'amount_minor' => $part->money->amount_minor]);
         }
 
         return new WaitingFor(WaitingFor::AWAITING_INVOICE, $reason === 'invoice_unsettled'
