@@ -281,6 +281,38 @@ final class ReviewQueue
             ->get()->map(static fn (object $row) => self::hydrate($row))->all();
     }
 
+    /**
+     * The invoice of an order was recorded: each of its refunds reviewed as REFUND_NO_INVOICE (open or closed) gets one
+     * REFUND_INVOICE_APPEARED. Raised here because that review settled the refund's delivery, so nothing redelivers it.
+     *
+     * @return int the items raised
+     */
+    public function invoiceAppeared(string $connectionId, string $environment, string $orderSubjectKey, string $orderId, string $invoiceId): int
+    {
+        $prefix = $orderSubjectKey . ':refund:';
+        // A long subject is hashed after its first bytes (subject()): those are matched, then the order id in the details.
+        $like = strtr(mb_strcut($prefix, 0, self::SUBJECT_MAX - 65, 'UTF-8'), ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
+        $raised = 0;
+        $rows = $this->table()->where(['connection_id' => $connectionId, 'code' => ReviewRequired::REFUND_NO_INVOICE])
+            ->whereRaw("subject_key LIKE ? ESCAPE '!'", [$like])->orderBy('id')->get();
+
+        foreach ($rows->map(static fn (object $row) => self::hydrate($row))->keyBy('subjectKey') as $subject => $item) {
+            $subject = (string) $subject;
+
+            if (!str_starts_with($subject, $prefix) && ($item->details['order_id'] ?? null) !== $orderId) {
+                continue;
+            }
+
+            if (!$this->raised($connectionId, ReviewRequired::REFUND_INVOICE_APPEARED, $subject)) {
+                $this->raise($connectionId, $environment, ReviewRequired::REFUND_INVOICE_APPEARED, $subject,
+                    ['order_id' => $orderId, 'invoice_id' => $invoiceId, 'amount_minor' => $item->details['amount_minor'] ?? null]);
+                $raised++;
+            }
+        }
+
+        return $raised;
+    }
+
     /** @return list<ReviewItem> open items about one subject, such as an order */
     public function openFor(string $connectionId, string $subjectKey): array
     {

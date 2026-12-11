@@ -255,7 +255,8 @@ it('issues no credit note for a reviewed refund part once its invoice appears, n
 
 it('tells the operator once when the invoice of a reviewed refund part appears, also after the review is closed', function () {
     $part = \Elcreator\aFinaEfaktura\Refunds\RefundPart::fromEvent(efakturaRefunded())[0];
-    $first = $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', CreditNoteIssuer::reviewSubject($part), ['order_id' => '1001']);
+    $first = $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', CreditNoteIssuer::reviewSubject($part),
+        ['order_id' => '1001', 'amount_minor' => $part->money->amount_minor]);
     ($this->order)();
     ($this->paid)();
     ($this->refund)();
@@ -269,6 +270,24 @@ it('tells the operator once when the invoice of a reviewed refund part appears, 
         ->and($item->details)->toMatchArray(['order_id' => '1001', 'amount_minor' => $part->money->amount_minor])
         ->and($appeared())->toBeNull()
         ->and(DB::table(\Elcreator\aFinaEfaktura\Review\ReviewQueue::TABLE)->where('code', 'REFUND_INVOICE_APPEARED')->count())->toBe(1)
+        ->and(($this->credits)())->toBe([]);
+});
+
+it('tells the operator when the invoice of a reviewed refund part is recorded, with no redelivery of the refund', function () {
+    $part = \Elcreator\aFinaEfaktura\Refunds\RefundPart::fromEvent(efakturaRefunded())[0];
+    $subject = CreditNoteIssuer::reviewSubject($part);
+    $first = $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', $subject, ['order_id' => '1001', 'amount_minor' => 1250]);
+    $other = $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', 'order:demo-shop:10010:refund:r1', ['order_id' => '10010']);
+    $this->s['reviews']->resolve($first->id, 'manager:1', 'settled by hand');
+    ($this->paid)();
+    ($this->paid)();
+
+    $item = $this->s['reviews']->findOpen($this->s['connection']->id(), 'REFUND_INVOICE_APPEARED', $subject);
+
+    expect($item)->not->toBeNull()
+        ->and($item->count)->toBe(1)
+        ->and($item->details)->toMatchArray(['order_id' => '1001', 'invoice_id' => ($this->invoice)()['id'], 'amount_minor' => 1250])
+        ->and($this->s['reviews']->raised($this->s['connection']->id(), 'REFUND_INVOICE_APPEARED', $other->subjectKey))->toBeFalse()
         ->and(($this->credits)())->toBe([]);
 });
 

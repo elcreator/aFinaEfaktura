@@ -300,6 +300,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(Clock::class),
             $app->make(SentDocuments::class),
             $app->make(InboundQueue::class),
+            $app->make(ReviewQueue::class),
         ));
         $this->app->singleton(PeppolSender::class, static fn ($app) => new PeppolSender(
             $app->make(OperationRunner::class),

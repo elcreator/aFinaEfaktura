@@ -64,3 +64,15 @@ it('resolves and dismisses by id, recording the actor, and refuses unknown or cl
         ->and(fn () => $this->source->dismiss('999', 'manager:3', 'x'))->toThrow(ReviewException::class)
         ->and(fn () => $this->source->resolve('abc', 'manager:3', 'x'))->toThrow(ReviewException::class);
 });
+
+it('finds the reviewed refunds of an order by a hashed long subject when its invoice appears', function () {
+    $order = ReviewQueue::subject('order:demo-shop:' . str_repeat('9', 60));
+    $long = ReviewQueue::subject($order . ':refund:' . str_repeat('r', 80));
+    ($this->raise)('REFUND_NO_INVOICE', $long, ['order_id' => str_repeat('9', 60), 'amount_minor' => 5]);
+    ($this->raise)('REFUND_NO_INVOICE', ReviewQueue::subject('order:demo-shop:' . str_repeat('9', 61) . ':refund:' . str_repeat('r', 80)), ['order_id' => str_repeat('9', 61)]);
+
+    expect($long)->toContain('#')
+        ->and($this->queue->invoiceAppeared($this->connection->id(), 'test', $order, str_repeat('9', 60), 'inv-1'))->toBe(1)
+        ->and($this->queue->invoiceAppeared($this->connection->id(), 'test', $order, str_repeat('9', 60), 'inv-1'))->toBe(0)
+        ->and($this->queue->findOpen($this->connection->id(), 'REFUND_INVOICE_APPEARED', $long)?->details)->toBe(['order_id' => str_repeat('9', 60), 'invoice_id' => 'inv-1', 'amount_minor' => 5]);
+});

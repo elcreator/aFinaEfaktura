@@ -70,4 +70,5 @@ With an aFina that has review sources, the open items are listed in the aFina mo
 its code, the order (for a refund also the refund), a title, the remedy and its safe details. A refund that waited
 for an invoice in vain (`REFUND_NO_INVOICE`) shows the amount in minor units; issue the credit note in efaktura.sk by
 hand and resolve the item. If the order is invoiced later, no credit note is issued automatically; a review
-`REFUND_INVOICE_APPEARED` is raised once for that refund so that it is not missed, also when the first review is closed.
+`REFUND_INVOICE_APPEARED` is raised once for that refund when the invoice is recorded in aFina, so that it is not
+missed, also when the first review is closed.

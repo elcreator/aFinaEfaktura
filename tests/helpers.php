@@ -645,7 +645,7 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     $s['router'] = new \Elcreator\aFinaEfaktura\Routing\Router($s['connections'], $s['references'], $s['settings']);
     $s['sent'] = new \Elcreator\aFinaEfaktura\Inbound\SentDocuments(null, new \Elcreator\aFinaEfaktura\Inbound\EventSchedule(new \Elcreator\aFina\Checkpoints\CheckpointRepository(), $s['settings'], $s['clock']));
     $s['recorder'] = new \Elcreator\aFinaEfaktura\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['transport'], $s['holds'], $s['settings'], $s['clock'],
-        $s['sent'], new \Elcreator\aFinaEfaktura\Inbound\InboundQueue($s['queue']));
+        $s['sent'], new \Elcreator\aFinaEfaktura\Inbound\InboundQueue($s['queue']), $s['reviews']);
     // efakturaInbound() registers the real handler; until then the inbound job the recorder queues does nothing.
     $s['jobs']->register(\Elcreator\aFinaEfaktura\Inbound\InboundJob::TYPE, new class () implements \Elcreator\aFina\Jobs\JobHandlerInterface {
         public function execute(\Elcreator\aFina\Jobs\JobRequest $request, \Elcreator\aFina\Jobs\JobRuntime $runtime): \Elcreator\aFina\Jobs\JobOutcome
