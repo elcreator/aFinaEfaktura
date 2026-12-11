@@ -83,4 +83,8 @@ it('refuses to resolve or dismiss a PEPPOL_NO_RECIPIENT hold, which only efaktur
     expect(fn () => $this->source->resolve((string) $hold->id, 'manager:3', 'x'))->toThrow(ReviewException::class, 'efaktura:hold')
         ->and(fn () => $this->source->dismiss((string) $hold->id, 'manager:3', 'x'))->toThrow(ReviewException::class, 'efaktura:hold')
         ->and($this->queue->find($hold->id)->status)->toBe('open');
+
+    $this->queue->dismiss($hold->id, 'manager:3', 'closed by efaktura:hold');
+
+    expect(fn () => $this->source->resolve((string) $hold->id, 'manager:3', 'x'))->toThrow(ReviewException::class, 'closed already');
 });

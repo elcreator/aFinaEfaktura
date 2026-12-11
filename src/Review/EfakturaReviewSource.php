@@ -62,7 +62,9 @@ final class EfakturaReviewSource implements ReviewSource
         }
 
         // The hold of a buyer outside Peppol needs a decision (and consent) kept on the order: only efaktura:hold closes it.
-        if ($this->queue->find((int) $id)?->code === ReviewRequired::PEPPOL_NO_RECIPIENT) {
+        $item = $this->queue->find((int) $id);
+
+        if ($item?->isOpen() === true && $item->code === ReviewRequired::PEPPOL_NO_RECIPIENT) {
             throw new ReviewException(Lang::get('review_needs_hold_action', ['id' => $id]));
         }
 
