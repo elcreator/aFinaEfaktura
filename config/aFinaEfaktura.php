@@ -9,7 +9,9 @@
  */
 
 return [
-    'enabled' => true,
+    // false: nothing of the package is registered in the kernel (AFINAEFAKTURA_ENABLED=false); data stays and is
+    // still erased and exported by aFina.
+    'enabled' => (bool) env('AFINAEFAKTURA_ENABLED', true),
 
     // Legal dates (issue, delivery, payment, months of the quota) are local dates in this zone.
     'timezone' => 'Europe/Bratislava',
@@ -59,9 +61,8 @@ return [
         'derive_dic_from_vat' => false,
     ],
 
-    // `unit` unless an efaktura.unit mapping says otherwise. `send_ean` has no effect yet: aFina's order lines carry
-    // no EAN. `description_max` cuts line names (efaktura.sk publishes no limit).
-    'items' => ['unit' => 'ks', 'send_ean' => false, 'discount_line_name' => ['en' => 'Discount'], 'description_max' => 255],
+    // `unit` unless an efaktura.unit mapping says otherwise. `description_max` cuts line names (efaktura.sk publishes no limit).
+    'items' => ['unit' => 'ks', 'discount_line_name' => ['en' => 'Discount'], 'description_max' => 255],
 
     'tax' => [
         // Rates efaktura.sk accepts (LB-SK-VAT-RATES); never 0 % by default. Null price mode refuses (PRICE_MODE_UNKNOWN).
@@ -92,19 +93,18 @@ return [
         'supply_statuses' => [],
         'due_days' => 14,
         'note' => [],
+        // Validates the invoice with `dry_run=true` before the create (it costs a call of the 30/min limit); a refusal issues nothing.
         'dry_run_first' => false,
-        // Owner decision (Q8, 2026-12-08): the payment is recorded in efaktura.sk only after a confirmed SENT,
-        // never via `already_paid` at create. No automatic cancel or reissue.
-        'mark_paid' => 'after_send',
+        // Owner decision (Q8, 2026-12-08), a fixed rule with no option: the payment is recorded in efaktura.sk only after a
+        // confirmed SENT, never via `already_paid` at create. No automatic cancel or reissue.
     ],
 
     'peppol' => [
         'supplier_sk_vat_payer' => null,
         'excluded_scenarios' => [],
         'block_on_unknown' => true,
-        // Owner decision (Q3, 2026-12-08): a buyer not on Peppol is put on hold with a notification, a deadline
-        // and a required operator action. Never a silent PDF, never a second invoice.
-        'on_not_registered' => 'hold',
+        // Owner decision (Q3, 2026-12-08), a fixed rule with no option: a buyer not on Peppol is put on hold with a
+        // notification, a deadline and a required operator action. Never a silent PDF, never a second invoice.
         // The operator's alternative path for a held invoice (efaktura:hold … alternative: the same structured invoice sent
         // outside Peppol with the buyer's consent, § 85o ods. 2) is offered until the transitional regime of § 85o ods. 1 ends
         // (LB-SK-EINV-CONSENT, docs/legal-basis.md).
@@ -158,6 +158,4 @@ return [
     'quota' => ['monthly' => 'auto', 'on_exhausted' => 'defer'],
 
     'operations' => ['absent_margin_seconds' => 120, 'idempotency_trust_hours' => 24],
-
-    'mcp' => ['enabled' => true, 'server' => null],
 ];

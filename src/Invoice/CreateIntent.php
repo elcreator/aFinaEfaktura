@@ -32,6 +32,8 @@ final readonly class CreateIntent
         /** @var array<string, ?string>|null DocumentRecipient::toArray() of the buyer the attempt was issued to */
         public ?array $recipient = null,
         public string $connectionId = '',
+        /** When the attempt's create (not its dry run) was handed to efaktura.sk; null: it cannot have landed */
+        public ?\DateTimeImmutable $createSentAt = null,
     ) {
     }
 
@@ -56,7 +58,8 @@ final readonly class CreateIntent
             ($row->held_fingerprint ?? null) === null ? null : (string) $row->held_fingerprint,
             ($row->accepted_fingerprint ?? null) === null ? null : (string) $row->accepted_fingerprint,
             ($row->hold_review_id ?? null) === null ? null : (int) $row->hold_review_id,
-            is_string($row->recipient ?? null) ? (array) json_decode($row->recipient, true) : null, (string) ($row->connection_id ?? ''));
+            is_string($row->recipient ?? null) ? (array) json_decode($row->recipient, true) : null, (string) ($row->connection_id ?? ''),
+            ($row->create_sent_at ?? null) === null ? null : new \DateTimeImmutable((string) $row->create_sent_at, new \DateTimeZone('UTC')));
     }
 
     /** The `Idempotency-Key` of the attempt: the operation key for the first, `/a<n>` after it (efaktura.sk takes 255). */

@@ -14,6 +14,7 @@ follows its status through webhooks. It talks to the shop only through aFina.
 
 ## Features
 
+- [Configuration reference](docs/configuration.md): every option in one place.
 - [Connection](docs/connection.md): OAuth connect (recommended) or API key, health check.
 - [Plans, calls and Peppol credits](docs/connection.md#plans-calls-and-peppol-credits).
 - [Routing](docs/routing-and-mappings.md#routing), [buyer](docs/routing-and-mappings.md#buyer), [lines](docs/routing-and-mappings.md#lines) and [mappings](docs/routing-and-mappings.md#mappings).
@@ -47,8 +48,20 @@ composer require elcreator/afinaefaktura
 - [Routing, buyer, lines and mappings](docs/routing-and-mappings.md)
 - [Tax, Peppol eligibility, issuing and payments](docs/invoicing.md)
 - [Webhooks, statuses and the review queue](docs/webhooks-and-review.md)
+- [Configuration reference](docs/configuration.md)
 - [Legal basis](docs/legal-basis.md)
 - [efaktura.sk API notes](docs/efaktura-api-notes.md)
+
+## Turning the package off
+
+Set `AFINAEFAKTURA_ENABLED=false` (config key `enabled`). The package then registers nothing in the aFina kernel: no
+efaktura.sk connection kind, event consumers, job handlers, webhook, Reviews source, schedules or `efaktura:*` commands. Migrations, config and
+translations stay, and the data already stored stays in aFina's tables, where the kernel's erasure and export still
+cover it.
+
+Events published while the package is off are not queued for it and do not arrive after it is turned on again. To
+pause only temporarily, pause the package's consumer in Manager (Deliveries): the queue keeps filling meanwhile. For a staging copy of a site, set
+`AFINAEFAKTURA_ENABLED=false`.
 
 ## Support, security, license
 

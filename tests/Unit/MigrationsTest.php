@@ -48,6 +48,7 @@ it('ships the §22 migration, the connection flags, organisation locks and payme
         '2026_12_08_200006_create_efaktura_leases.php',
         '2026_12_08_200007_extend_efaktura_deadlines.php',
         '2026_12_08_200008_create_efaktura_credit_notes.php',
+        '2026_12_08_200009_add_efaktura_create_sent_at.php',
     ]);
 
     ($this->migration)()->up();
@@ -232,4 +233,19 @@ it('extends the deadline rows with the watch and the hold decision, harmless twi
         'id', 'connection_id', 'environment', 'order_local_id', 'commerce_source', 'kind', 'due_on', 'status', 'created_at', 'updated_at',
     ])
         ->and(DB::table('efaktura_deadlines')->count())->toBe(1);
+});
+
+it('adds the create-sent mark in its own migration, which runs twice and rolls back cleanly', function () {
+    ($this->migration)()->up();
+    (require efakturaPath('database/migrations/2026_12_08_200004_create_efaktura_payment_tables.php'))->up();
+    $mark = require efakturaPath('database/migrations/2026_12_08_200009_add_efaktura_create_sent_at.php');
+    $mark->up();
+    $mark->up();
+
+    expect(Schema::hasColumn('efaktura_create_intents', 'create_sent_at'))->toBeTrue();
+
+    $mark->down();
+
+    expect(Schema::hasColumn('efaktura_create_intents', 'create_sent_at'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_create_intents', 'recipient'))->toBeTrue();
 });

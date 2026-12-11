@@ -10,8 +10,6 @@ it('carries the owner decisions as defaults', function () {
     $config = require efakturaPath('config/aFinaEfaktura.php');
 
     expect($config['invoice']['scope'])->toBe('peppol_only')
-        ->and($config['invoice']['mark_paid'])->toBe('after_send')
-        ->and($config['peppol']['on_not_registered'])->toBe('hold')
         ->and($config['buyers']['derive_dic_from_vat'])->toBeFalse()
         ->and($config['deadlines']['report_days'])->toBeNull()
         ->and($config['timezone'])->toBe('Europe/Bratislava');
@@ -22,7 +20,7 @@ it('ships the §21 keys with safe defaults and no secrets', function () {
 
     expect(array_keys($config))->toBe([
         'enabled', 'timezone', 'http', 'oauth', 'routing', 'orders', 'buyers', 'items', 'tax', 'rounding', 'currency', 'shipping',
-        'invoice', 'peppol', 'send', 'deadlines', 'original', 'refunds', 'poll', 'webhooks', 'evidence', 'quota', 'operations', 'mcp',
+        'invoice', 'peppol', 'send', 'deadlines', 'original', 'refunds', 'poll', 'webhooks', 'evidence', 'quota', 'operations',
     ])
         ->and($config['http']['base_url'])->toBeNull()
         ->and($config['http']['allow_custom_base_url'])->toBeFalse()

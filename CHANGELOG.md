@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- Docs: `docs/configuration.md` lists every option of the package, where it is set and its default, with a test that
+  keeps it complete.
 - Review source (EF09): with aFina that has `ReviewSource`, the open items of the review queue appear in aFina's Reviews
   tab, the daily digest and health, and can be resolved or dismissed there. A `PEPPOL_NO_RECIPIENT` hold closes
   only through an action (EF10, needs aFina 0.1.32): `recheck` and, before the invoice is issued, `send_anyway` are
@@ -16,6 +18,12 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
+- Config (EN1): `enabled` (env `AFINAEFAKTURA_ENABLED`) now turns the whole package off: with `false` nothing is registered
+  in the kernel (connection kind, event consumers, job handlers, webhook, Reviews source, schedules, console commands).
+- Config (EF11): `invoice.dry_run_first` now works (a `dry_run=true` call before the create; a refusal issues nothing,
+  and a retry of a create that may have landed skips it). The keys that never had an effect are removed: `invoice.mark_paid` and `peppol.on_not_registered` (both are fixed
+  rules, described in the docs), `items.send_ean` (back with an EAN on the order line) and `mcp.enabled`/`mcp.server`
+  (the package has no MCP tools yet).
 - README shortened; the manuals moved to docs pages (connection, routing and mappings, invoicing, webhooks).
 
 ### Fixed
