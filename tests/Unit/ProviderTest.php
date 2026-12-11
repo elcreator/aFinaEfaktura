@@ -123,6 +123,11 @@ it('finds every kernel API it needs in the aFina under test', function () {
         ->and((new KernelSupport())->supported())->toBeTrue();
 });
 
+it('needs the review actions of aFina 0.1.32, so an older aFina registers nothing rather than hiding the reviews', function () {
+    expect(KernelSupport::REQUIRED)->toContain(['Elcreator\\aFina\\Review\\ResolvesWithAction', 'resolveWith'])
+        ->and(KernelSupport::MINIMUM)->toStartWith('aFina 0.1.32 ');
+});
+
 it('logs a kernel failure during registration instead of taking the site down', function () {
     $app = new Container();
     Container::setInstance($app);

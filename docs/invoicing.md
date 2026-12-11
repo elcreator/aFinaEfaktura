@@ -129,8 +129,9 @@ each order:
 ### A buyer outside Peppol
 
 A held invoice waits for the operator, who answers its review with
-`php artisan efaktura:hold {review} {action} --reason="…" [--actor=manager:7]`. Every action needs a reason and is
-recorded with who took it (`manager:<id>`, `mcp:<id>` or `console:<id>`):
+`php artisan efaktura:hold {review} {action} --reason="…" [--actor=manager:7]` (`recheck` and `send_anyway` are
+also buttons in aFina's Reviews tab, see [webhooks and review](webhooks-and-review.md)). Every action needs a reason
+(only an agent acting through aFina's MCP tools may omit it; no reason is then stored) and is recorded with who took it (`manager:<id>`, `mcp:<id>` or `console:<id>`):
 
 - `recheck` asks efaktura.sk afresh, past the cached answer. A buyer found now resolves the review, and the parked
   delivery issues and sends the invoice. Otherwise the review stays open.

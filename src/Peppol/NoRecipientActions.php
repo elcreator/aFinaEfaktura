@@ -13,6 +13,7 @@ use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
+use Elcreator\aFinaEfaktura\Http\Redactor;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Review\ReviewItem;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
@@ -24,7 +25,8 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * The operator's actions on an open PEPPOL_NO_RECIPIENT review (spec §14.4, owner decision 3). Each needs an actor
- * and a reason; nothing here e-mails anything or issues a second invoice.
+ * and a reason (only an agent's recheck or send_anyway may come without one, kept as NULL); nothing here e-mails
+ * anything or issues a second invoice.
  *
  * Before the invoice is issued (the hold):
  * - `recheck`: a fresh recipient lookup now. Found: the review is resolved and the parked delivery issues and sends
@@ -89,7 +91,7 @@ final class NoRecipientActions
     }
 
     /** @return array<string, string|int> */
-    public function recheck(int $reviewId, string $actor, string $reason): array
+    public function recheck(int $reviewId, string $actor, ?string $reason): array
     {
         [$item, $connection, $actor, $reason] = $this->open($reviewId, $actor, $reason);
         $participant = ParticipantId::parse((string) ($item->details['peppol_id'] ?? ''))
@@ -99,11 +101,11 @@ final class NoRecipientActions
         if (self::issued($item) && !($result->found() && ($item->details['reason'] ?? null) === 'alternative_ended'
             && !$this->recorder->sendRefused($connection, (string) ($item->details['document_id'] ?? '')))) {
             // Information only: an issued invoice is not sent again (A.19).
-            return ['action' => self::RECHECK, 'outcome' => $result->outcome, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
+            return $this->stillOpen($item, $result->outcome, $actor, $reason);
         }
 
         if (!$result->found()) {
-            return ['action' => self::RECHECK, 'outcome' => $result->outcome, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
+            return $this->stillOpen($item, $result->outcome, $actor, $reason);
         }
 
         $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::RECHECK]);
@@ -118,7 +120,7 @@ final class NoRecipientActions
      *
      * @return array<string, string|int>
      */
-    public function sendAnyway(int $reviewId, string $actor, string $reason): array
+    public function sendAnyway(int $reviewId, string $actor, ?string $reason): array
     {
         [$item, $connection, $actor, $reason] = $this->open($reviewId, $actor, $reason);
 
@@ -228,11 +230,28 @@ final class NoRecipientActions
         return $until !== '' && $now->setTimezone($settings->timeZone($connection))->format('Y-m-d') > $until ? $until : null;
     }
 
-    /** @return array{0: ReviewItem, 1: Connection, 2: string, 3: string} */
-    private function open(int $reviewId, string $actor, string $reason): array
+    /**
+     * A recheck that leaves the review open: its outcome, actor and reason are kept in the review's details, the only
+     * place the Reviews tab and an agent see it. A NULL reason (an agent that gave none) drops the previous one.
+     *
+     * @return array<string, string|int>
+     */
+    private function stillOpen(ReviewItem $item, string $outcome, string $actor, ?string $reason): array
+    {
+        $this->reviews->note($item->id, ['recheck' => $outcome, 'recheck_at' => $this->clock->now()->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\\TH:i:s\\Z'),
+            'recheck_by' => $actor, 'recheck_reason' => $reason === null ? null : Redactor::text($reason, [], 500)]);
+
+        return ['action' => self::RECHECK, 'outcome' => $outcome, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
+    }
+
+    /**
+     * @param string|null $reason null only from an agent that gave none (owner decision: kept as NULL); blank is refused
+     * @return array{0: ReviewItem, 1: Connection, 2: string, 3: ?string}
+     */
+    private function open(int $reviewId, string $actor, ?string $reason): array
     {
         $actor = Actor::check($actor);
-        $reason = trim($reason);
+        $reason = $reason === null ? null : trim($reason);
 
         if ($reason === '') {
             throw new \InvalidArgumentException(Lang::get('operator_reason_missing'));
@@ -257,6 +276,21 @@ final class NoRecipientActions
         }
 
         throw new \LogicException(Lang::get('hold_row_missing'));
+    }
+
+    /**
+     * The actions offered as buttons in aFina's Reviews tab and to agents: they take no parameters, so `alternative`
+     * (channel, consent, day) stays with efaktura:hold. Empty for a closed item or another code.
+     *
+     * @return list<string>
+     */
+    public static function reviewActions(ReviewItem $item): array
+    {
+        if (!$item->isOpen() || $item->code !== ReviewRequired::PEPPOL_NO_RECIPIENT) {
+            return [];
+        }
+
+        return self::issued($item) ? [self::RECHECK] : [self::RECHECK, self::SEND_ANYWAY];
     }
 
     private static function issued(ReviewItem $item): bool

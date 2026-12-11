@@ -59,6 +59,11 @@ final class ReviewQueue
         // EF07: the deadline a notice names and the operator actions a hold offers.
         'due_on' => 'date',
         'actions' => 'tokens',
+        // EF10: the outcome and time of the last recheck that left a hold open (resolveWith() cannot return it).
+        'recheck' => 'token',
+        'recheck_at' => 'datetime',
+        'recheck_by' => 'id',
+        'recheck_reason' => 'text',
     ];
 
     /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
@@ -82,9 +87,14 @@ final class ReviewQueue
         'date' => '~^\d{4}-\d{2}-\d{2}$~',
         'token' => '~^[a-z][a-z0-9_]{0,63}$~',
         'id' => '~^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$~',
+        // An operator's reason, already redacted by the caller.
+        'text' => '~^.{1,500}$~su',
     ];
 
     private const FORMAT = 'Y-m-d H:i:s';
+
+    /** Details a repeat raise() keeps on an open item: the last recheck that left it open. */
+    private const KEPT_ON_RAISE = ['recheck', 'recheck_at', 'recheck_by', 'recheck_reason'];
 
     /** Entity type of the subject a delivery parked on a review waits on (`afinaefaktura/review/<id>`). */
     public const SUBJECT_TYPE = 'review';
@@ -136,9 +146,23 @@ final class ReviewQueue
 
         $now = gmdate(self::FORMAT);
         $safe = self::safeDetails($details);
-        $json = $safe === [] ? null : json_encode($safe, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $encode = static fn (array $d): ?string => $d === [] ? null : json_encode($d, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $json = $encode($safe);
         $key = ['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey, 'open_marker' => true];
-        $counted = fn () => $this->table()->where($key)->update(['count' => DB::raw('count + 1'), 'details' => $json, 'updated_at' => $now]);
+        // Row-locked read-modify-write, so a concurrent note() is neither overwritten nor overwrites this one.
+        $counted = fn (): int => $this->connection()->transaction(function () use ($key, $safe, $encode, $now): int {
+            $open = $this->table()->where($key)->lockForUpdate()->first();
+
+            if ($open === null) {
+                return 0;
+            }
+
+            // Fresh details replace the old ones, except the last recheck the operator saw (note()).
+            $kept = array_intersect_key(self::hydrate($open)->details, array_flip(self::KEPT_ON_RAISE));
+
+            return $this->table()->where('id', $open->id)->where('open_marker', true)
+                ->update(['count' => DB::raw('count + 1'), 'details' => $encode(self::safeDetails($safe + $kept)), 'updated_at' => $now]);
+        });
 
         $opened = false;
 
@@ -212,8 +236,11 @@ final class ReviewQueue
             : DeliveryOutcome::succeeded(['review' => $error->errorCode, 'review_id' => $item->id]);
     }
 
-    /** @param array<string, mixed>|null $resolution the chosen action; for a buyer outside Peppol the path and the basis of consent, never correspondence */
-    public function resolve(int $id, string $actorId, string $reason, ?array $resolution = null): ReviewItem
+    /**
+     * @param string|null $reason null only for an agent that gave none (stored as NULL); a blank string is refused
+     * @param array<string, mixed>|null $resolution the chosen action; for a buyer outside Peppol the path and the basis of consent, never correspondence
+     */
+    public function resolve(int $id, string $actorId, ?string $reason, ?array $resolution = null): ReviewItem
     {
         return $this->close($id, ReviewItem::RESOLVED, $actorId, $reason, $resolution);
     }
@@ -221,6 +248,27 @@ final class ReviewQueue
     public function dismiss(int $id, string $actorId, string $reason): ReviewItem
     {
         return $this->close($id, ReviewItem::DISMISSED, $actorId, $reason, null);
+    }
+
+    /** Merges $details into an open item's details (the others are kept); false when it is not open. */
+    public function note(int $id, array $details): bool
+    {
+        // Row-locked like raise(), so a concurrent raise neither loses this merge nor has its details reverted.
+        return $this->connection()->transaction(function () use ($id, $details): bool {
+            $row = $this->table()->where('id', $id)->lockForUpdate()->first();
+            $item = $row === null ? null : self::hydrate($row);
+
+            if ($item === null || !$item->isOpen()) {
+                return false;
+            }
+
+            $merged = self::safeDetails(array_replace($item->details, $details));
+
+            return $this->table()->where('id', $id)->where('open_marker', true)->update([
+                'details' => $merged === [] ? null : json_encode($merged, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                'updated_at' => gmdate(self::FORMAT),
+            ]) === 1;
+        });
     }
 
     public function find(int $id): ?ReviewItem
@@ -369,10 +417,10 @@ final class ReviewQueue
     }
 
     /** @param array<string, mixed>|null $resolution */
-    private function close(int $id, string $status, string $actorId, string $reason, ?array $resolution): ReviewItem
+    private function close(int $id, string $status, string $actorId, ?string $reason, ?array $resolution): ReviewItem
     {
         $actorId = trim($actorId);
-        $reason = trim($reason);
+        $reason = $reason === null ? null : trim($reason);
 
         if ($actorId === '' || strlen($actorId) > 64 || $reason === '') {
             throw new \InvalidArgumentException('Closing a review item needs an operator id (1 to 64 bytes) and a reason.');
@@ -382,7 +430,7 @@ final class ReviewQueue
             'status' => $status,
             'open_marker' => null,
             'resolved_by' => $actorId,
-            'reason' => Redactor::text($reason, [], 500),
+            'reason' => $reason === null ? null : Redactor::text($reason, [], 500),
             'resolution' => $resolution === null ? null : json_encode(self::safeDetails($resolution, self::RESOLUTION_KEYS), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
             'updated_at' => gmdate(self::FORMAT),
         ]);

@@ -16,6 +16,9 @@ use Elcreator\aFinaEfaktura\Review\ReviewItem;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Settings;
 use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
+use Illuminate\Database\Connection;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
@@ -35,6 +38,50 @@ it('opens an item, counts a repeat on it with fresh details, and keeps one row',
         ->and($again->count)->toBe(2)
         ->and($again->details)->toBe(['fields' => ['dic', 'ic_dph']])
         ->and(DB::table(ReviewQueue::TABLE)->count())->toBe(1);
+});
+
+it('keeps the last recheck of an open item when the same hold is raised again', function () {
+    $first = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['reason' => 'not_registered', 'order_id' => '1001']);
+    $this->queue->note($first->id, ['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7', 'recheck_reason' => 'Asked them.']);
+
+    $again = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['reason' => 'unknown', 'order_id' => '1001']);
+
+    expect($again->count)->toBe(2)
+        ->and($again->details)->toBe(['order_id' => '1001', 'reason' => 'unknown', 'recheck' => 'not_registered',
+            'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7', 'recheck_reason' => 'Asked them.']);
+});
+
+it('merges a recheck and counts a repeat each under a row lock inside a transaction (review ef10-c)', function () {
+    $first = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['reason' => 'not_registered']);
+    // SQLite drops FOR UPDATE from the SQL, so the grammar records the lock each query asks for.
+    $db = DB::connection();
+    $log = [];
+    $db->setQueryGrammar(new class($db, $log) extends SQLiteGrammar {
+        public function __construct(Connection $connection, private array &$log)
+        {
+            parent::__construct($connection);
+        }
+
+        protected function compileLock(Builder $query, $value)
+        {
+            $this->log[] = ['lock' => $value, 'level' => $query->getConnection()->transactionLevel()];
+
+            return parent::compileLock($query, $value);
+        }
+    });
+    $writes = [];
+    DB::listen(function ($query) use (&$writes): void {
+        if (str_starts_with(strtolower($query->sql), 'update') && str_contains($query->sql, ReviewQueue::TABLE)) {
+            $writes[] = DB::transactionLevel();
+        }
+    });
+    $outside = DB::transactionLevel();
+
+    $this->queue->note($first->id, ['recheck' => 'not_registered']);
+    ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['reason' => 'unknown']);
+
+    expect($log)->toBe([['lock' => true, 'level' => $outside + 1], ['lock' => true, 'level' => $outside + 1]])
+        ->and($writes)->toBe([$outside + 1, $outside + 1]);
 });
 
 it('counts on an open row written by another process', function () {
