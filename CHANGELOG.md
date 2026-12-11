@@ -5,6 +5,10 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- README shortened; the manuals moved to docs pages (connection, routing and mappings, invoicing, webhooks).
+
 ### Fixed
 
 - Refunds without an invoice (EF08c): a refund of a cancelled or deleted order, of a buyer outside Peppol or of an
