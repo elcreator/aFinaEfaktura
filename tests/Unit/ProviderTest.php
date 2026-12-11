@@ -229,3 +229,32 @@ it('builds the routing, buyer, line and mapping services on first use and lists 
         expect($source)->toContain($command . '::class');
     }
 });
+
+it('registers nothing in the kernel registries when enabled is false, and everything when it is true', function (bool $enabled) {
+    $app = efakturaBoot();
+    $app['config']->set('cms.settings.aFinaEfaktura.enabled', $enabled);
+    $app->singleton(ConnectionSources::class);
+    $app->singleton(\Elcreator\aFina\Events\SubscriptionRegistry::class);
+    $app->singleton(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+    $app->singleton(\Elcreator\aFina\Webhooks\WebhookRegistry::class);
+    $app->singleton(\Elcreator\aFina\Review\ReviewSources::class);
+    (new aFinaEfakturaServiceProvider($app))->register();
+
+    $jobs = $app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+    $app->instance(\Elcreator\aFina\Jobs\TaskQueue::class, new \Elcreator\aFina\Jobs\DatabaseTaskQueue($jobs));
+    $reviews = $app->make(\Elcreator\aFina\Review\ReviewSources::class);
+    $present = [
+        'source' => $app->make(ConnectionSources::class)->schema('efaktura') !== null,
+        'jobs' => $jobs->has(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB) || $jobs->has(\Elcreator\aFinaEfaktura\Inbound\PollJob::TYPE),
+        'webhook' => $app->make(\Elcreator\aFina\Webhooks\WebhookRegistry::class)->verifier('efaktura') !== null,
+        'reviews' => count($reviews->all()) > 0,
+    ];
+
+    expect($present)->toBe(array_fill_keys(array_keys($present), $enabled));
+})->with([[false], [true]]);
+
+it('reads the package switch from AFINAEFAKTURA_ENABLED', function () {
+    $source = (string) file_get_contents(efakturaPath('config/aFinaEfaktura.php'));
+
+    expect($source)->toContain("'enabled' => (bool) env('AFINAEFAKTURA_ENABLED', true)");
+});
