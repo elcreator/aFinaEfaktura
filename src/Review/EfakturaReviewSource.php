@@ -4,22 +4,28 @@
 
 namespace Elcreator\aFinaEfaktura\Review;
 
+use Elcreator\aFina\Review\ResolvesWithAction;
+use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem as AfinaReviewItem;
-use Elcreator\aFina\Review\ReviewSource;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
 use Elcreator\aFinaEfaktura\Support\Lang;
 
 /**
  * The open items of {@see ReviewQueue} for aFina's Reviews tab, digest and health. Only ids, codes, amounts in minor
  * units and counts are passed on (the queue stores nothing else); the subject is the order, and for a refund the
  * refund too (`order:<source>:<id>:refund:<ref>`).
+ *
+ * A PEPPOL_NO_RECIPIENT hold closes only through an action (NoRecipientActions::reviewActions()); the other codes
+ * through resolve or dismiss.
  */
-final class EfakturaReviewSource implements ReviewSource
+final class EfakturaReviewSource implements ResolvesWithAction
 {
     public const KEY = 'efaktura';
 
-    public function __construct(private readonly ReviewQueue $queue)
+    /** @param (\Closure(): NoRecipientActions)|null $actions built on the first action only */
+    public function __construct(private readonly ReviewQueue $queue, private readonly ?\Closure $actions = null)
     {
     }
 
@@ -45,6 +51,37 @@ final class EfakturaReviewSource implements ReviewSource
         return array_map($this->item(...), $this->queue->openPage($page, self::PAGE_SIZE, $code));
     }
 
+    public function find(string $id): ?AfinaReviewItem
+    {
+        $item = self::validId($id) ? $this->queue->find((int) $id) : null;
+
+        return $item?->isOpen() === true ? $this->item($item) : null;
+    }
+
+    public function resolveWith(string $id, string $action, string $actor, string $reason): void
+    {
+        $item = self::validId($id) ? $this->queue->find((int) $id) : null;
+
+        if ($item?->isOpen() !== true) {
+            throw new ReviewException(Lang::get('review_not_open', ['id' => substr($id, 0, 20)]));
+        }
+
+        if (!in_array($action, NoRecipientActions::reviewActions($item), true) || $this->actions === null) {
+            throw new ReviewException(Lang::get('review_action_unavailable', ['id' => $id, 'action' => substr($action, 0, 64)]));
+        }
+
+        $actions = ($this->actions)();
+
+        try {
+            // A recheck that still finds no recipient leaves the review open on purpose.
+            $action === NoRecipientActions::SEND_ANYWAY
+                ? $actions->sendAnyway($item->id, $actor, $reason)
+                : $actions->recheck($item->id, $actor, $reason);
+        } catch (\InvalidArgumentException|\LogicException|\RuntimeException $e) {
+            throw new ReviewException($e->getMessage(), 0, $e);
+        }
+    }
+
     public function resolve(string $id, string $actor, string $reason): void
     {
         $this->close($id, fn (int $n) => $this->queue->resolve($n, $actor, $reason));
@@ -57,7 +94,7 @@ final class EfakturaReviewSource implements ReviewSource
 
     private function close(string $id, \Closure $close): void
     {
-        if (preg_match('~^[1-9][0-9]{0,18}$~', $id) !== 1) {
+        if (!self::validId($id)) {
             throw new ReviewException(Lang::get('review_not_open', ['id' => substr($id, 0, 20)]));
         }
 
@@ -73,6 +110,11 @@ final class EfakturaReviewSource implements ReviewSource
         } catch (\RuntimeException) {
             throw new ReviewException(Lang::get('review_not_open', ['id' => $id]));
         }
+    }
+
+    private static function validId(string $id): bool
+    {
+        return preg_match('~^[1-9][0-9]{0,18}$~', $id) === 1;
     }
 
     private function item(ReviewItem $row): AfinaReviewItem
@@ -95,6 +137,17 @@ final class EfakturaReviewSource implements ReviewSource
             $title,
             Lang::has('remedy_' . $name) ? Lang::get('remedy_' . $name) : '',
             $details,
+            array_map(self::action(...), NoRecipientActions::reviewActions($row)),
+            $row->code === ReviewRequired::PEPPOL_NO_RECIPIENT ? AfinaReviewItem::CLOSABLE_ACTIONS_ONLY : AfinaReviewItem::CLOSABLE_ANY,
+        );
+    }
+
+    private static function action(string $key): ReviewAction
+    {
+        return new ReviewAction(
+            $key,
+            Lang::key('review_action_' . $key),
+            $key === NoRecipientActions::SEND_ANYWAY ? Lang::key('review_action_send_anyway_confirm') : '',
         );
     }
 }

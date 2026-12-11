@@ -173,7 +173,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
         if (class_exists(\Elcreator\aFina\Review\ReviewSources::class)) {
             $this->whenResolved(\Elcreator\aFina\Review\ReviewSources::class, static function (\Elcreator\aFina\Review\ReviewSources $sources, Container $app): void {
                 if (KernelSupport::of($app)->supported()) {
-                    $sources->add(new \Elcreator\aFinaEfaktura\Review\EfakturaReviewSource($app->make(ReviewQueue::class)));
+                    $sources->add(new \Elcreator\aFinaEfaktura\Review\EfakturaReviewSource($app->make(ReviewQueue::class), static fn () => $app->make(NoRecipientActions::class)));
                 }
             });
         }

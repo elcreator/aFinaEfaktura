@@ -72,5 +72,15 @@ for an invoice in vain (`REFUND_NO_INVOICE`) shows the amount in minor units; is
 hand and resolve the item. If the order is invoiced later, no credit note is issued automatically; a review
 `REFUND_INVOICE_APPEARED` is raised once for that refund when the invoice is recorded in aFina, so that it is not
 missed, also when the first review is closed.
-`PEPPOL_NO_RECIPIENT` holds are not closed in the Reviews tab: they need an `efaktura:hold` action, which records
-the decision (and the buyer's consent for the alternative path) on the order.
+`PEPPOL_NO_RECIPIENT` holds are never resolved or dismissed: they close only through an action, which records the
+decision on the order. The Reviews tab (and an agent through aFina's MCP tools) offers the actions that take no
+parameters, as `efaktura:hold` runs them, with the operator and the reason:
+
+- before the invoice is issued: `recheck` (resolves the hold when the buyer is found; otherwise it stays open) and
+  `send_anyway` (asks for a confirmation: efaktura.sk will likely refuse the send);
+- after it is issued: `recheck` only, which just tells whether the buyer is registered now, except for an invoice whose
+  alternative decision ended unsent (see `NoRecipientActions`).
+
+The alternative path needs the channel, how the buyer consented and the day, which an action in the Reviews tab cannot
+carry: run `efaktura:hold <review> alternative --channel= --basis= --consent-on=YYYY-MM-DD --reason=`. The item's
+remedy names this command.

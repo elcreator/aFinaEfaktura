@@ -259,6 +259,21 @@ final class NoRecipientActions
         throw new \LogicException(Lang::get('hold_row_missing'));
     }
 
+    /**
+     * The actions offered as buttons in aFina's Reviews tab and to agents: they take no parameters, so `alternative`
+     * (channel, consent, day) stays with efaktura:hold. Empty for a closed item or another code.
+     *
+     * @return list<string>
+     */
+    public static function reviewActions(ReviewItem $item): array
+    {
+        if (!$item->isOpen() || $item->code !== ReviewRequired::PEPPOL_NO_RECIPIENT) {
+            return [];
+        }
+
+        return self::issued($item) ? [self::RECHECK] : [self::RECHECK, self::SEND_ANYWAY];
+    }
+
     private static function issued(ReviewItem $item): bool
     {
         return is_string($item->details['invoice_id'] ?? null) && $item->details['invoice_id'] !== '';
