@@ -52,6 +52,17 @@ composer require elcreator/afinaefaktura
 - [Legal basis](docs/legal-basis.md)
 - [efaktura.sk API notes](docs/efaktura-api-notes.md)
 
+## Turning the package off
+
+Set `AFINAEFAKTURA_ENABLED=false` (config key `enabled`). The package then registers nothing in the aFina kernel: no
+efaktura.sk connection kind, event consumers, job handlers, webhook, Reviews source, schedules or `efaktura:*` commands. Migrations, config and
+translations stay, and the data already stored stays in aFina's tables, where the kernel's erasure and export still
+cover it.
+
+Events published while the package is off are not queued for it and do not arrive after it is turned on again. To
+pause only temporarily, pause the package's consumer in Manager (Deliveries): the queue keeps filling meanwhile. For a staging copy of a site, set
+`AFINAEFAKTURA_ENABLED=false`.
+
 ## Support, security, license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [LICENSE](LICENSE).

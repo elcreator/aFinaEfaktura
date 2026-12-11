@@ -9,7 +9,9 @@
  */
 
 return [
-    'enabled' => true,
+    // false: nothing of the package is registered in the kernel (AFINAEFAKTURA_ENABLED=false); data stays and is
+    // still erased and exported by aFina.
+    'enabled' => (bool) env('AFINAEFAKTURA_ENABLED', true),
 
     // Legal dates (issue, delivery, payment, months of the quota) are local dates in this zone.
     'timezone' => 'Europe/Bratislava',

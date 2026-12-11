@@ -60,7 +60,7 @@ reads it yet, so changing it has no effect.
 
 | Option | Type, default | Meaning |
 |---|---|---|
-| `enabled` | bool, `true` | `false` stops polling, deadline checks and inbound jobs of the package; checked at run time |
+| `enabled` / `AFINAEFAKTURA_ENABLED` | bool, `true` | `false` registers nothing of the package in the kernel (connection kind, consumers, job handlers, webhook, Reviews source, schedules); polling, deadline checks and inbound jobs also stop at run time. Migrations, config and lang stay |
 | `timezone` | string, `Europe/Bratislava` | Zone of legal dates: issue, delivery, payment, months of the quota |
 
 ### HTTP

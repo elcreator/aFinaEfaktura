@@ -163,43 +163,55 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->bound('cache.store') ? $app->make('cache.store') : null,
         ));
 
-        // The efaktura.sk kind in aFina's Connections tab (with Connect), `afina:connection:*` commands and agent tools.
-        $this->whenResolved(ConnectionSources::class, static function (ConnectionSources $sources, Container $app): void {
-            if (KernelSupport::of($app)->supported()) {
-                $sources->add(new EfakturaConnectionSource(static fn () => $app->make(EfakturaClients::class), static fn (): string => self::siteName()));
-            }
-        });
-        // Open reviews in aFina's Reviews tab, digest and health (kernel K52).
-        if (class_exists(\Elcreator\aFina\Review\ReviewSources::class)) {
-            $this->whenResolved(\Elcreator\aFina\Review\ReviewSources::class, static function (\Elcreator\aFina\Review\ReviewSources $sources, Container $app): void {
-                if (KernelSupport::of($app)->supported()) {
-                    $sources->add(new \Elcreator\aFinaEfaktura\Review\EfakturaReviewSource($app->make(ReviewQueue::class)));
-                }
-            });
-        }
         $this->registerExport();
-        $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
-        $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs, Container $app): void {
-            if (!KernelSupport::of($app)->supported()) {
-                return;
-            }
-
-            foreach ([DocumentRecorder::JOB => OriginalFetchJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class] as $type => $handler) {
-                if (!$jobs->has($type)) {
-                    $jobs->register($type, $handler);
-                }
-            }
-        });
-        $this->whenResolved(WebhookRegistry::class, static function (WebhookRegistry $webhooks, Container $app): void {
-            // Disabled: no verifier, so the kernel answers 404 to efaktura.sk's deliveries.
-            if (!KernelSupport::of($app)->supported() || !(bool) $app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
-                return;
-            }
-
-            $webhooks->register(self::PROVIDER, $app->make(WebhookVerifier::class), $app->make(WebhookProcessor::class));
-        });
         $this->registerInbound();
         $this->registerExceptions();
+
+        // Disabled (`enabled` = false): nothing is registered in the kernel. The package keeps no data-subject
+        // listener of its own: its data lives in aFina's tables, which the kernel erases and exports.
+        if (!self::enabled($this->app)) {
+            return;
+        }
+
+            // The efaktura.sk kind in aFina's Connections tab (with Connect), `afina:connection:*` commands and agent tools.
+            $this->whenResolved(ConnectionSources::class, static function (ConnectionSources $sources, Container $app): void {
+                if (KernelSupport::of($app)->supported()) {
+                    $sources->add(new EfakturaConnectionSource(static fn () => $app->make(EfakturaClients::class), static fn (): string => self::siteName()));
+                }
+            });
+            // Open reviews in aFina's Reviews tab, digest and health (kernel K52).
+            if (class_exists(\Elcreator\aFina\Review\ReviewSources::class)) {
+                $this->whenResolved(\Elcreator\aFina\Review\ReviewSources::class, static function (\Elcreator\aFina\Review\ReviewSources $sources, Container $app): void {
+                    if (KernelSupport::of($app)->supported()) {
+                        $sources->add(new \Elcreator\aFinaEfaktura\Review\EfakturaReviewSource($app->make(ReviewQueue::class)));
+                    }
+                });
+            }
+            $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
+            $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs, Container $app): void {
+                if (!KernelSupport::of($app)->supported()) {
+                    return;
+                }
+
+                foreach ([DocumentRecorder::JOB => OriginalFetchJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class] as $type => $handler) {
+                    if (!$jobs->has($type)) {
+                        $jobs->register($type, $handler);
+                    }
+                }
+            });
+            $this->whenResolved(WebhookRegistry::class, static function (WebhookRegistry $webhooks, Container $app): void {
+                if (!KernelSupport::of($app)->supported()) {
+                    return;
+                }
+
+                $webhooks->register(self::PROVIDER, $app->make(WebhookVerifier::class), $app->make(WebhookProcessor::class));
+            });
+    }
+
+    /** The package switch: `enabled` in the config, `AFINAEFAKTURA_ENABLED` in the environment. */
+    public static function enabled(Container $app): bool
+    {
+        return (bool) $app['config']->get('cms.settings.' . self::NAME . '.enabled', true);
     }
 
     /** Operator actions, manual records and the deadline watch (EF07): all lazy. */
@@ -382,10 +394,15 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
+        // Off, the commands go too, so a staging copy cannot reach efaktura.sk by hand either.
+        if (!self::enabled($this->app)) {
+            return;
+        }
+
         $this->commands([OrganizationsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
             WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, HoldCommand::class, RecordCommand::class, DeadlinesCommand::class]);
 
-        if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true) && class_exists(Schedules::class) && KernelSupport::of($this->app)->supported()) {
+        if (class_exists(Schedules::class) && KernelSupport::of($this->app)->supported()) {
             Schedules::everyMinute($this->app, 'efaktura:poll');
 
             // Hourly: the hold deadlines are days, the Peppol status alert is `peppol.status_alert_hours`.
@@ -440,7 +457,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
      */
     public static function usable(Container $app): bool
     {
-        if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
+        if (!self::enabled($app)) {
             return false;
         }
 
