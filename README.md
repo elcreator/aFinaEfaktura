@@ -60,8 +60,7 @@ translations stay, and the data already stored stays in aFina's tables, where th
 cover it.
 
 Events published while the package is off are not queued for it and do not arrive after it is turned on again. To
-pause only temporarily, pause the package's consumer in Manager (Deliveries) or disable the connection
-(`afina:connection:disable`): the queue keeps filling meanwhile. For a staging copy of a site, set
+pause only temporarily, pause the package's consumer in Manager (Deliveries): the queue keeps filling meanwhile. For a staging copy of a site, set
 `AFINAEFAKTURA_ENABLED=false`.
 
 ## Support, security, license
