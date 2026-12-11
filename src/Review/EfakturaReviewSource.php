@@ -71,8 +71,8 @@ final class EfakturaReviewSource implements ResolvesWithAction
         }
 
         $actions = ($this->actions)();
-        // aFina requires the manager's reason; an agent may omit it, which is kept as NULL, never as filler.
-        $reason = trim($reason) === '' ? null : $reason;
+        // Only an agent (aFina's MCP channel) may omit the reason: kept as NULL, never as filler.
+        $reason = trim($reason) === '' && str_starts_with($actor, 'mcp:') ? null : $reason;
 
         try {
             // A recheck that still finds no recipient leaves the review open on purpose.

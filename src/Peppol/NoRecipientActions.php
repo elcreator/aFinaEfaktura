@@ -24,7 +24,8 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * The operator's actions on an open PEPPOL_NO_RECIPIENT review (spec §14.4, owner decision 3). Each needs an actor
- * and a reason; nothing here e-mails anything or issues a second invoice.
+ * and a reason (only an agent's recheck or send_anyway may come without one, kept as NULL); nothing here e-mails
+ * anything or issues a second invoice.
  *
  * Before the invoice is issued (the hold):
  * - `recheck`: a fresh recipient lookup now. Found: the review is resolved and the parked delivery issues and sends

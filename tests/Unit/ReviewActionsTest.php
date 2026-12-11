@@ -156,13 +156,15 @@ it('lets an agent act without a reason: NULL is stored, never filler, and the ac
     expect($this->s['reviews']->find((int) $issued)->details['recheck'])->toBe('not_registered');
 });
 
-it('still needs a reason on the console and for a generic close', function () {
+it('still needs a reason from the manager, on the console and for a generic close', function () {
     $id = ($this->hold)();
     $actions = new NoRecipientActions($this->s['reviews'], $this->s['holds'], $this->s['lookup'], $this->s['repo'], $this->s['queries'],
         $this->s['recorder'], $this->s['orderRefs'], $this->s['settings'], $this->s['clock']);
     $other = $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'REFUND_NO_INVOICE', 'order:demo-shop:5', ['order_id' => '5']);
 
-    expect(fn () => $actions->act((int) $id, 'recheck', 'console:ops', ' '))->toThrow(\InvalidArgumentException::class, 'Give the reason')
+    expect(fn () => $this->source->resolveWith($id, 'recheck', 'manager:7', ' '))->toThrow(ReviewException::class, 'Give the reason')
+        ->and(fn () => $this->source->resolveWith($id, 'send_anyway', 'manager:7', ''))->toThrow(ReviewException::class, 'Give the reason')
+        ->and(fn () => $actions->act((int) $id, 'recheck', 'console:ops', ' '))->toThrow(\InvalidArgumentException::class, 'Give the reason')
         ->and(fn () => $actions->sendAnyway((int) $id, 'console:ops', ''))->toThrow(\InvalidArgumentException::class, 'Give the reason')
         ->and(fn () => $this->s['reviews']->resolve((int) $id, 'mcp:3', ''))->toThrow(\InvalidArgumentException::class)
         ->and(fn () => $this->source->resolve((string) $other->id, 'mcp:3', ' '))->toThrow(\InvalidArgumentException::class)
