@@ -63,8 +63,11 @@ function efakturaBoot(bool $migrate = true): Container
     Carbon::setTestNow();
 
     if ($migrate) {
+        // Each require of a migration compiles a new anonymous class, so the suite reuses one instance per file.
+        static $migrations = [];
+
         foreach ([...efakturaMigrations('aFina'), ...efakturaMigrations()] as $file) {
-            (require $file)->up();
+            ($migrations[$file] ??= require $file)->up();
         }
     }
 
