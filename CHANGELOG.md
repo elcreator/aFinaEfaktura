@@ -7,6 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- Manager icon constants `MODULE_ICON` (Tabler, for 3.6) and `MODULE_ICON_FALLBACK` (Font Awesome 5, for 3.5).
 - Docs: `docs/configuration.md` lists every option of the package, where it is set and its default, with a test that
   keeps it complete.
 - Review source (EF09): with aFina that has `ReviewSource`, the open items of the review queue appear in aFina's Reviews
