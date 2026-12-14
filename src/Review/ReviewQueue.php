@@ -63,7 +63,6 @@ final class ReviewQueue
         'recheck' => 'token',
         'recheck_at' => 'datetime',
         'recheck_by' => 'id',
-        'recheck_reason' => 'text',
     ];
 
     /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
@@ -87,14 +86,12 @@ final class ReviewQueue
         'date' => '~^\d{4}-\d{2}-\d{2}$~',
         'token' => '~^[a-z][a-z0-9_]{0,63}$~',
         'id' => '~^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}$~',
-        // An operator's reason, already redacted by the caller.
-        'text' => '~^.{1,500}$~su',
     ];
 
     private const FORMAT = 'Y-m-d H:i:s';
 
     /** Details a repeat raise() keeps on an open item: the last recheck that left it open. */
-    private const KEPT_ON_RAISE = ['recheck', 'recheck_at', 'recheck_by', 'recheck_reason'];
+    private const KEPT_ON_RAISE = ['recheck', 'recheck_at', 'recheck_by'];
 
     /** Entity type of the subject a delivery parked on a review waits on (`afinaefaktura/review/<id>`). */
     public const SUBJECT_TYPE = 'review';
@@ -253,8 +250,33 @@ final class ReviewQueue
     /** Merges $details into an open item's details (the others are kept); false when it is not open. */
     public function note(int $id, array $details): bool
     {
+        return $this->merge($id, $details, []);
+    }
+
+    /**
+     * note() for a recheck that leaves the item open, with the operator's free-text reason kept in the audit column
+     * `recheck_reason`, never in details (shown in the Reviews tab and to agents). NULL (an agent gave none) clears it.
+     */
+    public function noteRecheck(int $id, array $details, ?string $reason): bool
+    {
+        $reason = $reason === null ? null : trim($reason);
+
+        return $this->merge($id, $details, ['recheck_reason' => $reason === null || $reason === '' ? null : Redactor::text($reason, [], 500)]);
+    }
+
+    /** The audit-only reason of the item's last recheck, if any. */
+    public function recheckReason(int $id): ?string
+    {
+        $reason = $this->table()->where('id', $id)->value('recheck_reason');
+
+        return $reason === null ? null : (string) $reason;
+    }
+
+    /** @param array<string, ?string> $columns */
+    private function merge(int $id, array $details, array $columns): bool
+    {
         // Row-locked like raise(), so a concurrent raise neither loses this merge nor has its details reverted.
-        return $this->connection()->transaction(function () use ($id, $details): bool {
+        return $this->connection()->transaction(function () use ($id, $details, $columns): bool {
             $row = $this->table()->where('id', $id)->lockForUpdate()->first();
             $item = $row === null ? null : self::hydrate($row);
 
@@ -264,7 +286,7 @@ final class ReviewQueue
 
             $merged = self::safeDetails(array_replace($item->details, $details));
 
-            return $this->table()->where('id', $id)->where('open_marker', true)->update([
+            return $this->table()->where('id', $id)->where('open_marker', true)->update($columns + [
                 'details' => $merged === [] ? null : json_encode($merged, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
                 'updated_at' => gmdate(self::FORMAT),
             ]) === 1;

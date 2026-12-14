@@ -92,13 +92,20 @@ it('resolves the hold when a recheck finds the buyer, and the woken delivery sen
 it('leaves the hold open when a recheck still finds no recipient, without an error', function () {
     $id = ($this->hold)();
 
-    $this->source->resolveWith($id, 'recheck', 'manager:7', 'Checking again.');
+    $this->source->resolveWith($id, 'recheck', 'manager:7', 'Called Jana Novakova on +421 900 123 456.');
 
     expect($this->s['reviews']->find((int) $id)->isOpen())->toBeTrue()
         ->and(($this->keys)($this->source->find($id)))->toBe(['recheck', 'send_anyway'])
         ->and(array_values($this->fake->invoices()))->toBe([])
         ->and($this->source->find($id)->details)->toMatchArray(['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z',
-            'recheck_by' => 'manager:7', 'recheck_reason' => 'Checking again.']);
+            'recheck_by' => 'manager:7']);
+
+    // EF10b: the free-text reason may name the buyer, so only the audit column keeps it, never what the tab or an agent sees.
+    $listed = array_values(array_filter($this->source->open(1), static fn ($i) => (string) $i->id === $id))[0];
+    expect($this->source->find($id)->details)->not->toHaveKey('recheck_reason')
+        ->and($listed->details)->not->toHaveKey('recheck_reason')
+        ->and(json_encode([$this->source->find($id), $listed]))->not->toContain('Novakova')
+        ->and($this->s['reviews']->recheckReason((int) $id))->toBe('Called Jana Novakova on +421 900 123 456.');
 });
 
 it('shows the outcome of an informational recheck on an issued invoice in the review details', function () {
@@ -112,7 +119,9 @@ it('shows the outcome of an informational recheck on an issued invoice in the re
     $details = $this->source->find($issued)->details;
 
     expect($details)->toMatchArray(['recheck' => 'found', 'recheck_at' => '2026-12-08T10:00:00Z',
-        'recheck_by' => 'manager:7', 'recheck_reason' => 'Did they register?'])
+        'recheck_by' => 'manager:7'])
+        ->and($details)->not->toHaveKey('recheck_reason')
+        ->and($this->s['reviews']->recheckReason((int) $issued))->toBe('Did they register?')
         ->and($details['invoice_id'])->not->toBe('')
         ->and($this->s['reviews']->find((int) $issued)->details['actions'])->toBe(NoRecipientActions::AFTER_ISSUE);
 });

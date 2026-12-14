@@ -42,13 +42,41 @@ it('opens an item, counts a repeat on it with fresh details, and keeps one row',
 
 it('keeps the last recheck of an open item when the same hold is raised again', function () {
     $first = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['reason' => 'not_registered', 'order_id' => '1001']);
-    $this->queue->note($first->id, ['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7', 'recheck_reason' => 'Asked them.']);
+    $this->queue->noteRecheck($first->id, ['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7'], 'Asked them.');
 
     $again = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['reason' => 'unknown', 'order_id' => '1001']);
 
     expect($again->count)->toBe(2)
         ->and($again->details)->toBe(['order_id' => '1001', 'reason' => 'unknown', 'recheck' => 'not_registered',
-            'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7', 'recheck_reason' => 'Asked them.']);
+            'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7'])
+        ->and($this->queue->recheckReason($first->id))->toBe('Asked them.');
+});
+
+it('keeps a recheck reason out of details, whatever note() is given, and clears it for an agent that gave none (EF10b)', function () {
+    $item = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['order_id' => '1001']);
+    $this->queue->note($item->id, ['recheck_reason' => 'Jana Novakova, +421 900 123 456']);
+
+    expect($this->queue->find($item->id)->details)->toBe(['order_id' => '1001'])
+        ->and($this->queue->recheckReason($item->id))->toBeNull();
+
+    $this->queue->noteRecheck($item->id, ['recheck' => 'unknown'], '  Called Jana Novakova  ');
+    expect($this->queue->recheckReason($item->id))->toBe('Called Jana Novakova');
+
+    $this->queue->noteRecheck($item->id, ['recheck' => 'unknown'], null);
+    expect($this->queue->recheckReason($item->id))->toBeNull()
+        ->and($this->queue->find($item->id)->details)->toBe(['order_id' => '1001', 'recheck' => 'unknown']);
+});
+
+it('moves reasons kept in details by an earlier version to the audit column (EF10b migration)', function () {
+    $item = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['order_id' => '1001']);
+    $migration = require efakturaPath('database/migrations/2026_12_14_200010_add_efaktura_review_recheck_reason.php');
+    $migration->down();
+    DB::table(ReviewQueue::TABLE)->where('id', $item->id)->update(['details' => json_encode(['order_id' => '1001', 'recheck_reason' => 'Called Jana'])]);
+
+    $migration->up();
+
+    expect($this->queue->find($item->id)->details)->toBe(['order_id' => '1001'])
+        ->and($this->queue->recheckReason($item->id))->toBe('Called Jana');
 });
 
 it('merges a recheck and counts a repeat each under a row lock inside a transaction (review ef10-c)', function () {

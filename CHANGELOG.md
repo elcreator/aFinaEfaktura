@@ -5,6 +5,12 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Review queue (EF10b): the free-text reason of a recheck that leaves a hold open is no longer in the review's details
+  (seen in aFina's Reviews tab and by agents) but in a new audit column `efaktura_reviews.recheck_reason`; the
+  migration moves reasons already stored in details there.
+
 ### Added
 
 - Manager icon constants `MODULE_ICON` (Tabler, for 3.6) and `MODULE_ICON_FALLBACK` (Font Awesome 5, for 3.5).
