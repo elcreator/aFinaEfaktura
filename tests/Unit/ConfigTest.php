@@ -20,7 +20,7 @@ it('ships the §21 keys with safe defaults and no secrets', function () {
 
     expect(array_keys($config))->toBe([
         'enabled', 'timezone', 'http', 'oauth', 'routing', 'orders', 'buyers', 'items', 'tax', 'rounding', 'currency', 'shipping',
-        'invoice', 'peppol', 'send', 'deadlines', 'original', 'refunds', 'poll', 'webhooks', 'evidence', 'quota', 'operations',
+        'invoice', 'peppol', 'send', 'deadlines', 'original', 'refunds', 'poll', 'webhooks', 'evidence', 'quota', 'operations', 'mcp',
     ])
         ->and($config['http']['base_url'])->toBeNull()
         ->and($config['http']['allow_custom_base_url'])->toBeFalse()

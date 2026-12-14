@@ -58,6 +58,8 @@ function efakturaBoot(bool $migrate = true): Container
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
     EfakturaTestCore::$config = [];
+    EfakturaTestCore::$manager = 0;
+    EfakturaTestCore::$permissions = [];
     $container->instance(Crypt::class, new Crypt(Crypt::generateKey()));
     $container->singleton(ConnectionRepository::class);
     Carbon::setTestNow();

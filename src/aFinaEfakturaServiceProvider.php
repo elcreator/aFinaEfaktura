@@ -417,6 +417,28 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
                 Schedules::every($this->app, 'efaktura:deadlines', 60);
             }
         }
+
+        $this->registerMcpTools();
+    }
+
+    /**
+     * Offers the package to AI agents when eMCP (evolution-cms/emcp) is installed, on aFina's shared admin and MCP
+     * layer. A soft dependency: the tool classes extend Laravel MCP's Tool, which exists only alongside eMCP, so
+     * without it, with `mcp.enabled` off or on a kernel without that layer, nothing under Mcp is loaded.
+     */
+    private function registerMcpTools(): void
+    {
+        $registry = 'EvolutionCMS\\eMCP\\Services\\ToolRegistry';
+
+        if (!(bool) $this->app['config']->get('cms.settings.' . self::NAME . '.mcp.enabled', true)
+            || !interface_exists('EvolutionCMS\\eMCP\\Contracts\\ToolProvider') || !class_exists($registry)
+            || !class_exists('Elcreator\\aFina\\Mcp\\CompatWriteGate') || !class_exists(\Elcreator\aFina\Admin\Access::class)
+            || !KernelSupport::of($this->app)->supported()) {
+            return;
+        }
+
+        \Elcreator\aFina\Mcp\Compat::ensure();
+        $this->app->make($registry)->register(new Mcp\ToolProvider());
     }
 
     /** The shop's name for the OAuth client name; empty when the CMS cannot tell. */

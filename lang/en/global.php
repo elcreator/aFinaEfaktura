@@ -286,6 +286,7 @@ return [
     'console_invoice_ambiguous' => 'Order :order has :count invoice creates in doubt or issued in different connections or shops; the command cannot tell which one is meant. Nothing was done.',
     'console_invoice_review' => 'No invoice: a review item was raised (:code). :message',
     'console_invoice_skipped' => 'No invoice was issued (:reason).',
+    'mcp_invoice_confirm' => 'This issues a legal invoice that cannot be taken back, and sends it through Peppol when Peppol is expected. Tell the owner exactly this and call again with confirm=true only after they agreed.',
 
     // Mapping checks (spec §8.2).
     'mapping_domain_unknown' => 'Unknown efaktura.sk mapping domain :domain.',

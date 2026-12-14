@@ -158,4 +158,8 @@ return [
     'quota' => ['monthly' => 'auto', 'on_exhausted' => 'defer'],
 
     'operations' => ['absent_margin_seconds' => 120, 'idempotency_trust_hours' => 24],
+
+    // Agent tools (efaktura.*) through eMCP, registered only when eMCP is installed. `server`: the eMCP server
+    // handle; null follows aFina's own tools.
+    'mcp' => ['enabled' => true, 'server' => null],
 ];

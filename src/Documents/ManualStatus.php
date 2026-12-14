@@ -23,7 +23,8 @@ use Illuminate\Support\Facades\DB;
  *
  * - Only `delivery: delivered|failed` and `response: accepted|rejected`: a hand-made submission state would open the
  *   payment gate, and the alternative path's `delivery: sent` needs the buyer's consent (NoRecipientActions).
- * - `source: operator`, the actor and the reason (redacted, at most 191 characters) go to K44.
+ * - `source: operator`, the actor and the reason (redacted, at most 191 characters) go to K44. The reason is
+ *   required except for an `mcp:` actor, whose missing reason is kept as NULL.
  * - `$at` is the time efaktura.sk shows, now by default, never in the future. K44 keeps a record older than the
  *   dimension's current state in its history only (`stale`); a provider event older than this record is history
  *   too, so give the real time.
@@ -52,7 +53,8 @@ final class ManualStatus
         $actor = Actor::check($actor);
         $reason = trim($reason);
 
-        if ($reason === '') {
+        // Only an agent (the MCP channel) may leave the reason out: it is stored as NULL, never as filler text.
+        if ($reason === '' && !str_starts_with($actor, 'mcp:')) {
             throw new \InvalidArgumentException(Lang::get('operator_reason_missing'));
         }
 
@@ -82,7 +84,7 @@ final class ManualStatus
             DocumentRecorder::lock($connection->id(), $known->externalId);
             $document = $this->queries->find($known->id) ?? $known;
             $stale = DocumentRecorder::stale($document, $dimension, $at);
-            $this->registry->transition($document->id, new StatusReport($dimension, $status, $at, Redactor::text($reason, [], 191), 'operator', $actor));
+            $this->registry->transition($document->id, new StatusReport($dimension, $status, $at, $reason === '' ? null : Redactor::text($reason, [], 191), 'operator', $actor));
         });
 
         return ['document_id' => $document->id, 'dimension' => $dimension, 'status' => $status, 'at' => Timestamp::format($at), 'applied' => !$stale];

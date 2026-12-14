@@ -5,9 +5,8 @@
 namespace Elcreator\aFinaEfaktura\Console;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
-use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
-use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Export\InvoiceExporter;
+use Elcreator\aFinaEfaktura\Export\ManualInvoice;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
 use Elcreator\aFinaEfaktura\Orders\OrderReader;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
@@ -15,7 +14,6 @@ use Elcreator\aFinaEfaktura\Routing\Router;
 use Elcreator\aFinaEfaktura\Support\Clock;
 use Elcreator\aFinaEfaktura\Support\Lang;
 use Illuminate\Console\Command;
-use Illuminate\Container\Container;
 
 /**
  * The `manual` trigger (spec §10.1): issues the invoice of one order in its routed connection, records it in K44 and
@@ -39,73 +37,33 @@ class InvoiceCommand extends Command
         }
 
         $localId = (string) $this->argument('order');
-        $connection = null;
+        $result = (new ManualInvoice($orders, $router, $connections, $clients, $exporter, $reviews, $clock))->issue($localId, 'console:cli', $reason);
 
-        try {
-            // A create in doubt is found by the order id before the order is read: an order the source no longer gives
-            // is still recovered from its intent (source and connection as stored), as deliveries do.
-            $earlier = $exporter->earlierCreatesFor($localId);
-
-            if (count($earlier) > 1) {
-                $this->error(Lang::get('console_invoice_ambiguous', ['order' => $localId, 'count' => count($earlier)]));
+        switch ($result['status']) {
+            case ManualInvoice::AMBIGUOUS:
+                $this->error(Lang::get('console_invoice_ambiguous', ['order' => $localId, 'count' => $result['count']]));
 
                 return self::FAILURE;
-            }
+            case ManualInvoice::REVIEW:
+                $this->error(Lang::get('console_invoice_review', ['code' => $result['code'], 'message' => $result['message']]));
 
-            if ($earlier !== []) {
-                $connection = $connections->get($earlier[0]->connectionId);
-                $this->log($localId, $connection->id(), $reason);
-                $receipt = $exporter->exportInvoiced($connection, $orders, $earlier[0]->commerceSource, $localId, $clients->forConnection($connection),
-                    InvoiceExporter::MANUAL, null, $clock->now());
-            } else {
-                $snapshot = $orders->snapshot($localId);
-                $route = $router->route($snapshot);
-                $connection = $connections->get($route->connectionId);
-                $client = $clients->forConnection($connection);
+                return self::FAILURE;
+            case ManualInvoice::FAILED:
+                $this->error($result['message']);
 
-                // An order with an invoice goes around the order's filters, as deliveries do.
-                if ($exporter->invoiced($connection, $snapshot->source, $localId)) {
-                    $this->log($localId, $connection->id(), $reason);
-                    $receipt = $exporter->exportInvoiced($connection, $orders, $snapshot->source, $localId, $client, InvoiceExporter::MANUAL, null, $clock->now());
-                } else {
-                    $order = $orders->read($connection, $localId);
-                    $this->log($localId, $connection->id(), $reason);
-                    $receipt = $exporter->export($connection, $order, $client, InvoiceExporter::MANUAL, null, $clock->now());
+                if ($result['remedy'] !== null) {
+                    $this->line(Lang::get($result['remedy']));
                 }
-            }
-        } catch (ReviewRequired $e) {
-            $connection !== null && $reviews->settle($e, $connection);
-            $this->error(Lang::get('console_invoice_review', ['code' => $e->errorCode, 'message' => $e->getMessage()]));
 
-            return self::FAILURE;
-        } catch (EfakturaException $e) {
-            $this->error($e->deliveryReason());
-            $remedy = $e->remedy();
+                return self::FAILURE;
+            case ManualInvoice::SKIPPED:
+                $this->warn(Lang::get('console_invoice_skipped', ['reason' => $result['reason']]));
 
-            if ($remedy !== null) {
-                $this->line(Lang::get($remedy));
-            }
-
-            return self::FAILURE;
+                return self::FAILURE;
         }
 
-        if (isset($receipt['skipped'])) {
-            $this->warn(Lang::get('console_invoice_skipped', ['reason' => (string) $receipt['skipped']]));
-
-            return self::FAILURE;
-        }
-
-        $this->info(Lang::get('console_invoice_issued', ['number' => $receipt['number'], 'id' => $receipt['invoice_id'], 'document' => $receipt['document_id']]));
+        $this->info(Lang::get('console_invoice_issued', ['number' => $result['number'], 'id' => $result['invoice_id'], 'document' => $result['document_id']]));
 
         return self::SUCCESS;
-    }
-
-    private function log(string $order, string $connectionId, string $reason): void
-    {
-        $app = Container::getInstance();
-
-        if ($app->bound('log')) {
-            $app->make('log')->info('aFinaEfaktura: invoice issued by hand', ['order' => $order, 'connection' => $connectionId, 'reason' => $reason]);
-        }
     }
 }
