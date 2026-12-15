@@ -7,6 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- The connection form asks for a short account name (or the organisation id) and checks the form of the API key.
 - Manager icon constants `MODULE_ICON` (Tabler, for 3.6) and `MODULE_ICON_FALLBACK` (Font Awesome 5, for 3.5).
 - Docs: `docs/configuration.md` lists every option of the package, where it is set and its default, with a test that
   keeps it complete.
