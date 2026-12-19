@@ -134,7 +134,8 @@ final class BuyerPayload
 
     /**
      * The country the order's goods go to as ISO-2: as stored, the billing country when both name it alike, or mapped by
-     * `buyers.country_map`. Null when the order names none or ships nothing, '' for text nothing explains.
+     * `buyers.country_map`. Null when the order ships nothing; '' when it is not known: the order names none, or text
+     * nothing explains.
      *
      * @param array<array-key, mixed> $countryMap
      */
@@ -143,9 +144,13 @@ final class BuyerPayload
         $text = $order->shipping['country'] ?? null;
         $text = is_string($text) ? trim($text) : '';
 
-        // An order without a delivery may still carry an address.
-        if ($text === '' || ($order->deliveryRequired === false && array_filter($order->lines, static fn (OrderLine $line) => $line->requiresShipping) === [])) {
+        // As aFina's issuer rules: an order without a delivery may still carry an address, and one stored as such a shipped line.
+        if ($order->deliveryRequired === false && array_filter($order->lines, static fn (OrderLine $line) => $line->requiresShipping) === []) {
             return null;
+        }
+
+        if ($text === '') {
+            return '';
         }
 
         if (preg_match('~^[A-Za-z]{2}$~', $text) === 1) {

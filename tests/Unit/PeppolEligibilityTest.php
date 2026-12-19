@@ -194,6 +194,14 @@ it('decides as before until the end of 2026 and takes nothing uncertain for a de
     'goods delivered abroad, taxed in Slovakia by the mapping' => [['delivery' => 'CZ', 'treatment' => new TaxTreatment(TaxTreatment::STANDARD, 'standard', null, 'delivery:CZ')], [], [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
     'an export by the mapping' => [['delivery' => 'GB', 'treatment' => new TaxTreatment(TaxTreatment::EXEMPT, 'exempt', '§ 47', 'delivery:GB')], [], [true, ['domestic_b2b']], [true, ['domestic_b2b_exempt']]],
     'a delivery country nobody can read' => [['delivery' => ''], [], [true, ['domestic_b2b']], [null, ['delivery_country_unknown']]],
+    'goods shipped nobody knows where, whatever is mapped by the billing country' => [['delivery' => '', 'treatment' => new TaxTreatment(TaxTreatment::STANDARD, 'used_goods', null, 'country:SK')],
+        ['peppol' => ['excluded_scenarios' => ['used_goods']]], [false, ['excluded_scenario']], [null, ['delivery_country_unknown']]],
+    'an exempt supply shipped nobody knows where' => [['delivery' => '', 'treatment' => new TaxTreatment(TaxTreatment::EXEMPT, 'exempt', '§ 38', 'country:SK')], [],
+        [true, ['domestic_b2b']], [null, ['delivery_country_unknown']]],
+    'a foreign company\'s goods shipped nobody knows where' => [fn () => ['buyer' => efakturaForeignBuyer('DE', ['icDph' => 'DE123456789']), 'delivery' => ''], [],
+        [false, ['buyer_foreign']], [null, ['buyer_dic_missing', 'delivery_country_unknown']]],
+    'a foreign consumer\'s goods shipped nobody knows where' => [fn () => ['buyer' => efakturaBuyer(['company' => false, 'country' => 'CZ', 'ico' => null, 'dic' => null, 'icDph' => null]), 'delivery' => ''], [],
+        [false, ['buyer_foreign', 'buyer_person']], [false, ['buyer_person']]],
     'an exempt supply' => [['treatment' => new TaxTreatment(TaxTreatment::EXEMPT, 'exempt', '§ 38')], [], [true, ['domestic_b2b']], [true, ['domestic_b2b_exempt']]],
     'domestic reverse charge' => [['treatment' => new TaxTreatment(TaxTreatment::REVERSE_CHARGE, 'reverse_charge', 'RC')], [], [false, ['reverse_charge']], [null, ['reverse_charge_domestic']]],
     'domestic reverse charge the seller excludes' => [['treatment' => new TaxTreatment(TaxTreatment::REVERSE_CHARGE, 'reverse_charge', 'RC')], ['peppol' => ['excluded_scenarios' => ['reverse_charge']]],
@@ -210,7 +218,8 @@ it('reads where the goods go, and the treatment mapped for a Slovak buyer\'s del
     $abroad = ['shipping' => ['country' => 'CZ']];
 
     expect($decide(['shipping' => ['country' => ' sk ']]))->toBe(['domestic_b2b'])
-        ->and($decide([]))->toBe(['domestic_b2b'])
+        ->and($decide(['shipping' => []]))->toBe(['delivery_country_unknown'])
+        ->and($decide(['shipping' => ['country' => ' ', 'city' => 'Praha']]))->toBe(['delivery_country_unknown'])
         ->and($decide($abroad))->toBe(['delivery_foreign'])
         ->and($decide($abroad + ['deliveryRequired' => false]))->toBe(['delivery_foreign']) // a line is shipped all the same
         ->and($decide(['shipping' => ['country' => 'Slovensko']]))->toBe(['delivery_country_unknown'])
@@ -227,6 +236,21 @@ it('reads where the goods go, and the treatment mapped for a Slovak buyer\'s del
         ->and($decide(['shipping' => ['country' => 'GB']]))->toBe(['domestic_b2b_exempt'])
         ->and($decide(['shipping' => ['country' => 'PL']]))->toBe(['delivery_foreign']);
 });
+
+it('tells an order that ships nothing from one whose destination is not known', function (?bool $required, array $ships, array $shipping, array $reasons) {
+    $order = efakturaOrder(['deliveryRequired' => $required, 'shipping' => $shipping,
+        'lines' => array_map(static fn (int $i) => efakturaLine(['lineKey' => "l{$i}", 'ships' => $ships[$i]]), array_keys($ships))]);
+
+    expect(($this->eligibility)()->forOrder($this->connection, $order, new DateTimeImmutable('2027-01-15T10:00:00Z'))->reasons)->toBe($reasons);
+})->with([
+    'digital' => [false, [false], [], ['domestic_b2b']],
+    'digital, with a foreign address left over' => [false, [false, false], ['country' => 'CZ'], ['domestic_b2b']],
+    'mixed, stored as without a delivery' => [false, [false, true], [], ['delivery_country_unknown']],
+    'mixed, to another country' => [false, [false, true], ['country' => 'CZ'], ['delivery_foreign']],
+    'mixed, in Slovakia' => [true, [false, true], ['country' => 'SK'], ['domestic_b2b']],
+    'the shop cannot tell' => [null, [false], [], ['delivery_country_unknown']],
+    'a delivery without a shipped line' => [true, [false], [], ['delivery_country_unknown']],
+]);
 
 it('lets a person settle what is a judgement, never missing data', function () {
     $at = new DateTimeImmutable('2027-01-15T10:00:00Z');

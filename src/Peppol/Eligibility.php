@@ -33,7 +33,7 @@ use Elcreator\aFinaEfaktura\Tax\TaxTreatment;
  *
  * From DUTY_FROM (§ 85o ods. 2, LB-SK-EINV-DUTY) the decision says whether the law requires the e-invoice, so what only
  * looks like a "no" or a "yes" is unknown (JUDGED): a foreign payer with Slovak signs, a Slovak buyer's goods that go
- * abroad, reverse charge with a Slovak buyer, a seller with its seat abroad.
+ * abroad, goods that go nobody knows where, reverse charge with a Slovak buyer, a seller with its seat abroad.
  */
 final class Eligibility
 {
@@ -117,14 +117,17 @@ final class Eligibility
         return BuyerPayload::deliveryCountry($order, (array) $this->settings->get($connection, 'buyers.country_map', []));
     }
 
-    /** @param string|null $delivery the country the goods go to; null: nothing says they leave the buyer's, '' not readable */
+    /** @param string|null $delivery the country the goods go to; null: nothing is shipped, '' not known */
     public function decide(Connection $connection, SellerFacts $seller, Buyer $buyer, TaxTreatment $treatment, string $documentType, \DateTimeImmutable $at, ?string $delivery = null): PeppolDecision
     {
         $duty = $this->dutyActive($connection, $at);
         $signs = $duty && self::slovakSigns($buyer, $delivery);
-        $reasons = [...$this->seller($connection, $seller, $duty), ...self::buyer($buyer, $duty, $signs),
-            // Mapped by the billing country, which is what the Slovak signs put in doubt.
-            ...($signs ? [] : $this->supply($connection, $treatment, $buyer, $duty, $delivery)), ...self::document($documentType)];
+        // Shipped, but not known where: a foreign buyer may get the goods in Slovakia, a Slovak one abroad.
+        $unplaced = $duty && $delivery === '';
+        $reasons = [...$this->seller($connection, $seller, $duty), ...self::buyer($buyer, $duty, $signs, $unplaced),
+            // Mapped by the countries, which are what is in doubt here.
+            ...($signs || $unplaced ? [] : $this->supply($connection, $treatment, $buyer, $duty, $delivery)),
+            ...($unplaced ? ['delivery_country_unknown'] : []), ...self::document($documentType)];
         $no = array_values(array_intersect($reasons, self::NOT_EXPECTED));
         $missing = array_values(array_intersect($reasons, self::UNKNOWN));
 
@@ -187,12 +190,12 @@ final class Eligibility
     }
 
     /** @return list<string> */
-    private static function buyer(Buyer $buyer, bool $duty, bool $signs): array
+    private static function buyer(Buyer $buyer, bool $duty, bool $signs, bool $unplaced): array
     {
         $dic = $buyer->ids->dic;
         $reasons = [];
 
-        if ($buyer->country !== null && $buyer->country !== 'SK') {
+        if ($buyer->country !== null && $buyer->country !== 'SK' && ($signs || !$unplaced)) {
             $reasons[] = $signs ? 'buyer_foreign_sk_signs' : 'buyer_foreign';
         }
 
@@ -250,7 +253,7 @@ final class Eligibility
             $treatment->kind === TaxTreatment::REVERSE_CHARGE ? ($duty && !$foreign ? 'reverse_charge_domestic' : 'reverse_charge') : null,
             $treatment->kind === TaxTreatment::OSS ? 'oss' : null,
             in_array($treatment->kind, $excluded, true) || ($treatment->token !== null && in_array($treatment->token, $excluded, true)) ? 'excluded_scenario' : null,
-            $abroad ? ($delivery === '' ? 'delivery_country_unknown' : 'delivery_foreign') : null,
+            $abroad ? 'delivery_foreign' : null,
         ]));
     }
 

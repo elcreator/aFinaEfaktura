@@ -73,8 +73,11 @@ because a wrong "no" would break the law. The day is the day of the decision in 
 - A buyer billed abroad with a Slovak DIČ, IČ DPH or IČO, or whose goods go to Slovakia, is unknown
   (`buyer_foreign_sk_signs`) instead of a definite "no": it may have its seat or a branch there. An IČO at a Czech
   address is taken for a Czech one.
-- A Slovak buyer whose goods go to another country, or to one nobody can read, is unknown (`delivery_foreign`,
-  `delivery_country_unknown`) until the place of supply is confirmed: map `delivery:<ISO>` in `efaktura.tax_treatment`.
+- A Slovak buyer whose goods go to another country is unknown (`delivery_foreign`) until the place of supply is
+  confirmed: map `delivery:<ISO>` in `efaktura.tax_treatment`.
+- An order that ships goods without a delivery country, or to one nobody can read, is unknown (`delivery_country_unknown`),
+  also for a company billed abroad, as the goods may go to Slovakia. Have the checkout store the country; names go to
+  `buyers.country_map`. Only an order the shop marks as without a delivery, and that has no shipped line, needs none.
 - Reverse charge between two Slovak companies is unknown (`reverse_charge_domestic`), as is a seller outside
   Slovakia until `peppol.supplier_sk_vat_payer` says how it is registered (`seller_registration_unknown`).
 - A seller registered only under § 5 has no duty: set `peppol.supplier_sk_vat_payer` to `false`.

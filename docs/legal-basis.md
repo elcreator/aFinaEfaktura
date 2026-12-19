@@ -88,7 +88,8 @@ All entries were checked on 2026-12-08 against these sources unless they name an
   - **May hold, a person decides:** a company billed in Slovakia without a valid DIČ; a company without a country; a person
     with a DIČ or IČ DPH; a payer billed abroad with Slovak signs (a Slovak IČ DPH, DIČ or IČO, or goods delivered to
     Slovakia), as it may have its seat or an establishment there; goods of a Slovak company delivered abroad, as the supply
-    is still Slovak under § 13 and only an exemption (§ 43, § 47) ends the duty; reverse charge with a Slovak buyer; a seller with
+    is still Slovak under § 13 and only an exemption (§ 43, § 47) ends the duty; goods that are shipped without a known
+    delivery country, for either buyer; reverse charge with a Slovak buyer; a seller with
     its seat abroad, as with an establishment in Slovakia it is registered under § 4.
   - **Does not hold:** the seller is no VAT payer, or is registered only under § 5 (`peppol.supplier_sk_vat_payer = false`);
     a consumer without a DIČ or IČ DPH (one who turns out to be a business is ods. 8); a company billed abroad without

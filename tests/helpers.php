@@ -512,7 +512,7 @@ function efakturaAddress(array $o = []): \Elcreator\aFina\Commerce\PostalAddress
 
 /**
  * One order line: 1 × 100.00 EUR at 23 %, price without VAT. Keys: lineKey, sku, variantSku, name, quantity, taxRate,
- * taxCode, currency, pricesIncludeTax (null allowed); money in minor units: unit (the price), net, gross, discount.
+ * taxCode, currency, ships, pricesIncludeTax (null allowed); money in minor units: unit (the price), net, gross, discount.
  */
 function efakturaLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
 {
@@ -522,7 +522,7 @@ function efakturaLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
 
     return new \Elcreator\aFina\Commerce\OrderLine(
         $o['lineKey'] ?? 'l1', 1, 0, $o['sku'] ?? 'FLT-100', $o['sku'] ?? 'FLT-100', $o['name'] ?? 'Water filter', $o['quantity'] ?? '1',
-        $unit, $unit, true, true, array_key_exists('taxRate', $o) ? $o['taxRate'] : '23', $o['taxCode'] ?? null, null,
+        $unit, $unit, $o['ships'] ?? true, true, array_key_exists('taxRate', $o) ? $o['taxRate'] : '23', $o['taxCode'] ?? null, null,
         array_key_exists('pricesIncludeTax', $o) ? $o['pricesIncludeTax'] : false, $money($o['discount'] ?? null), $o['variantSku'] ?? null,
         $money($o['net'] ?? null), $money($o['gross'] ?? null),
     );
@@ -531,7 +531,7 @@ function efakturaLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
 /**
  * An order snapshot of the suite's source. Keys: source, localId, revision, status, paymentStatus, deleted, environment, currency, lang, domain, customer
  * (OrderCustomer|null), billing (PostalAddress|null), lines, paymentMethod, total (minor units), totals
- * (OrderTotals|null), deliveryRequired, reference, shipping, createdAt.
+ * (OrderTotals|null), deliveryRequired, reference, shipping (by default to the billing country), createdAt.
  */
 function efakturaOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
 {
@@ -546,7 +546,7 @@ function efakturaOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
         '42',
         null,
         [],
-        $o['shipping'] ?? [],
+        $o['shipping'] ?? ['country' => (array_key_exists('billing', $o) ? $o['billing'] : null)?->country ?? 'SK'],
         $o['status'] ?? 1,
         $o['paymentStatus'] ?? 1,
         $o['createdAt'] ?? '2026-12-08T09:00:00Z',

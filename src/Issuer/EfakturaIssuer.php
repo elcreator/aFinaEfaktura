@@ -53,7 +53,7 @@ final class EfakturaIssuer implements DocumentIssuer
         'buyer_type_unclear' => 'a person with a DIČ or IČ DPH may buy as a business',
         'buyer_foreign_sk_signs' => 'the buyer is billed abroad but has a Slovak id or a delivery in Slovakia',
         'delivery_foreign' => 'the goods of a Slovak company go abroad, map delivery:<country> in efaktura.tax_treatment',
-        'delivery_country_unknown' => 'the delivery country is not readable, add it to buyers.country_map',
+        'delivery_country_unknown' => 'the order has no delivery country for its goods, or one that buyers.country_map does not explain',
         'reverse_charge_domestic' => 'reverse charge with a Slovak buyer',
         'seller_not_vat_payer' => 'the seller is no Slovak VAT payer',
         'seller_not_sk' => 'the seller is not in Slovakia',
