@@ -285,9 +285,13 @@ final class Eligibility
     private function supply(Connection $connection, TaxTreatment $treatment, Buyer $buyer, bool $duty, ?string $delivery): array
     {
         $foreign = $buyer->country !== null && $buyer->country !== 'SK';
-        // Taxed abroad or exported, or just shipped there: only a treatment mapped for that delivery says which.
-        $abroad = $duty && $buyer->country === 'SK' && $delivery !== null && $delivery !== 'SK' && $treatment->kind === TaxTreatment::STANDARD
-            && !str_starts_with((string) $treatment->mappedBy, MappingDomains::DELIVERY);
+
+        // Taxed abroad or exported, or just shipped there: only a treatment mapped for that delivery says which, also when
+        // the one of the billing country is exempt or excluded.
+        if ($duty && $buyer->country === 'SK' && $delivery !== null && $delivery !== 'SK' && !str_starts_with((string) $treatment->mappedBy, MappingDomains::DELIVERY)) {
+            return ['delivery_foreign'];
+        }
+
         $excluded = array_map('strval', (array) $this->settings->get($connection, 'peppol.excluded_scenarios', []));
 
         return array_values(array_filter([
@@ -295,7 +299,6 @@ final class Eligibility
             $treatment->kind === TaxTreatment::REVERSE_CHARGE ? ($duty && !$foreign ? 'reverse_charge_domestic' : 'reverse_charge') : null,
             $treatment->kind === TaxTreatment::OSS ? 'oss' : null,
             in_array($treatment->kind, $excluded, true) || ($treatment->token !== null && in_array($treatment->token, $excluded, true)) ? 'excluded_scenario' : null,
-            $abroad ? 'delivery_foreign' : null,
         ]));
     }
 
