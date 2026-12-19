@@ -25,7 +25,7 @@ follows its status through webhooks. It talks to the shop only through aFina.
 
 ## Requirements
 
-- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.78 or newer (review action fields, K71).
+- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.81 or newer (one invoicing service per order, with legal duties).
   On an older aFina the package registers nothing and says so in the log.
 - An efaktura.sk account.
 

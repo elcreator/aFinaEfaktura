@@ -135,14 +135,20 @@ final class Eligibility
         };
     }
 
+    /** An unknown decision is a person's: always once the duty has started, before it while `peppol.block_on_unknown` is on (the default). */
+    public function held(PeppolDecision $decision, Connection $connection): bool
+    {
+        return $decision->unknown() && ($this->dutyActive($connection, $decision->decidedAt) || (bool) $this->settings->get($connection, 'peppol.block_on_unknown', true));
+    }
+
     /**
-     * Stops the order for a person while the decision is unknown and `peppol.block_on_unknown` is on (the default).
+     * Stops the order for a person while the decision is held().
      *
      * @throws ReviewRequired PEPPOL_ELIGIBILITY_UNKNOWN
      */
     public function guard(PeppolDecision $decision, Connection $connection, string $subjectKey): void
     {
-        if ($decision->unknown() && (bool) $this->settings->get($connection, 'peppol.block_on_unknown', true)) {
+        if ($this->held($decision, $connection)) {
             throw new ReviewRequired(ReviewRequired::PEPPOL_ELIGIBILITY_UNKNOWN, 'Whether the invoice must go through Peppol is not known (' . implode(', ', $decision->reasons) . '); nothing is issued until a person decides.',
                 $subjectKey, ['reasons' => $decision->reasons, 'rules_version' => $decision->rulesVersion]);
         }

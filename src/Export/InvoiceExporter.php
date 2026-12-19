@@ -7,15 +7,21 @@ namespace Elcreator\aFinaEfaktura\Export;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\DocumentRecipient;
+use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
+use Elcreator\aFina\Documents\Issuers\IssuerAssignment;
+use Elcreator\aFina\Documents\Issuers\IssuerDecision;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Documents\RecipientCheck;
 use Elcreator\aFina\Finance\Payments\PaymentRecord;
 use Elcreator\aFina\References\ReferenceException;
+use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\InDoubt;
 use Elcreator\aFinaEfaktura\Exceptions\LookupDeferred;
+use Elcreator\aFinaEfaktura\Exceptions\NotTheIssuer;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
@@ -25,6 +31,7 @@ use Elcreator\aFinaEfaktura\Http\EfakturaClient;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceContext;
 use Elcreator\aFinaEfaktura\Invoice\CreateIntent;
+use Elcreator\aFinaEfaktura\Invoice\CreateIntents;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceDraft;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
@@ -39,6 +46,7 @@ use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
 use Elcreator\aFinaEfaktura\Peppol\RecipientResult;
 use Elcreator\aFinaEfaktura\Peppol\SendWindow;
 use Elcreator\aFinaEfaktura\Refunds\CancellationStart;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Routing\RouteDecision;
 use Elcreator\aFinaEfaktura\Routing\Router;
 use Elcreator\aFinaEfaktura\Support\Clock;
@@ -51,7 +59,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * 1. the order goes to its routed connection only; an invoice found here ensures the route pin;
  * 2. a capture issues the invoice only under `on_payment`, when it is no deposit and the captures (less refunds)
  *    cover the order total; otherwise it parks on the order subject and is woken when the invoice is recorded;
- * 3. Peppol eligibility: unknown is a review (parked on the order) while `peppol.block_on_unknown`; an invoice
+ *    then, before anything is sent, aFina says whether efaktura.sk issues for the order (claim(), NotTheIssuer). What is
+ *    done for an invoice that exists asks nobody;
+ * 3. Peppol eligibility: unknown is a review (parked on the order) while Eligibility::held(); an invoice
  *    without Peppol is issued only under `invoice.scope = all`;
  * 4. Peppol expected: the recipient lookup (its window kept in FirstTries); a buyer not registered is held (the
  *    review PEPPOL_NO_RECIPIENT, parked; nothing issued; the `issue_by` deadline kept) until the operator decides
@@ -67,6 +77,16 @@ final class InvoiceExporter
     public const ON_STATUS = 'on_status';
     public const MANUAL = 'manual';
     public const DOCUMENT_TYPE = 'invoice';
+
+    /** IssuerDecision::$rule of an order a person gave to a service. */
+    private const CHOSEN = 'operator';
+
+    /** The same of the only service of the shop. */
+    private const SOLE = 'only';
+
+    /** Reviews about an invoice not issued yet. */
+    private const BEFORE_ISSUE = [ReviewRequired::BUYER_IDS_MISMATCH, ReviewRequired::BUYER_ICO_INVALID, ReviewRequired::TOTAL_MISMATCH, ReviewRequired::PEPPOL_ELIGIBILITY_UNKNOWN,
+        ReviewRequired::PEPPOL_LOOKUP_UNAVAILABLE, ReviewRequired::PEPPOL_NO_RECIPIENT, ReviewRequired::CHOSEN_NOT_PEPPOL, ReviewRequired::ISSUE_DEADLINE_NEAR, ReviewRequired::ISSUE_DEADLINE_MISSED];
 
     /** @param \Closure(OrderSnapshot): ?list<PaymentRecord> $financePayments the order's Finance payments (OrderPayments), none without Finance, null when not all were read */
     public function __construct(
@@ -87,6 +107,8 @@ final class InvoiceExporter
         private readonly Clock $clock,
         private readonly \Closure $financePayments,
         private readonly CancellationStart $cancellationStart,
+        private readonly DocumentIssuers $issuers,
+        private readonly ReviewQueue $reviews,
     ) {
     }
 
@@ -96,14 +118,15 @@ final class InvoiceExporter
      *
      * @param list<string> $orderState why an order whose create is recovered may no longer be invoiced (`cancelled`,
      *        `deleted`): an invoice recovered for it is recorded and held, never sent
+     * @param string $actor who issues it by hand, such as `manager:5`; empty for a delivery
      * @return array<string, mixed> the delivery receipt: `skipped`, or the invoice, its K44 document, the send and the payment
      * @throws EfakturaException
      */
     public function export(Connection $connection, OrderSnapshot $order, EfakturaClient $client, string $trigger, ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null,
-        array $orderState = []): array
+        array $orderState = [], string $actor = ''): array
     {
         try {
-            return $this->exportOrder($connection, $order, $client, $trigger, $capture, $triggerAt, $orderState);
+            return $this->exportOrder($connection, $order, $client, $trigger, $capture, $triggerAt, $orderState, $actor);
         } catch (ReviewRequired $e) {
             throw $e->parks ? $e : self::parked($e, [self::orderSubject($order)]);
         }
@@ -114,7 +137,7 @@ final class InvoiceExporter
      * @return array<string, mixed>
      */
     private function exportOrder(Connection $connection, OrderSnapshot $order, EfakturaClient $client, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt,
-        array $orderState): array
+        array $orderState, string $actor): array
     {
         $invoice = $this->references->invoice($connection, $order);
         $receipt = [];
@@ -131,6 +154,7 @@ final class InvoiceExporter
         }
 
         $earlier = $invoice === null ? $this->issuer->unsettled($connection, $order) : null;
+        $earlier = $earlier === null ? null : $this->claimAttempt($connection, $order, $client, $earlier, $actor);
         $issuedNow = false;
 
         if ($earlier !== null) {
@@ -138,7 +162,15 @@ final class InvoiceExporter
             [$invoice, $drift] = $this->recover($connection, $order, $client, $trigger, $capture, $triggerAt, $earlier);
             $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
         } else {
-            $route = $this->router->route($order);
+            try {
+                $route = $this->router->route($order);
+            } catch (EfakturaException $e) {
+                if ($invoice === null && ($capture === null || $this->covers($connection, $order, $capture))) {
+                    $this->claim($connection, $order, $actor, ''); // another service's order needs no route of ours
+                }
+
+                throw $e;
+            }
 
             if ($invoice !== null) {
                 $this->ensurePinned($connection, $order, $route);
@@ -152,7 +184,7 @@ final class InvoiceExporter
                 $this->mayIssue($connection, $order, $capture);
             }
 
-            $issued = $this->issue($connection, $order, $client, $route, $trigger, $capture, $triggerAt);
+            $issued = $this->issue($connection, $order, $client, $route, $trigger, $capture, $triggerAt, $this->claim($connection, $order, $actor));
 
             if ($issued === null) {
                 return ['skipped' => 'not_peppol', 'order_local_id' => $order->localId];
@@ -231,16 +263,96 @@ final class InvoiceExporter
     }
 
     /**
+     * Whether efaktura.sk issues for the order, as aFina decides for all its services (aFina's
+     * docs/integration/document-issuer.md): before the first request and again at every attempt.
+     *
+     * @param string|null $connectionId the connection that will issue, '' when none is routed
+     * @throws NotTheIssuer
+     */
+    private function claim(Connection $connection, OrderSnapshot $order, string $actor, ?string $connectionId = null): IssuerDecision
+    {
+        $decision = $this->issuers->claim($order, aFinaEfakturaServiceProvider::PROVIDER, $connectionId ?? $connection->id(), $actor);
+
+        if ($decision->isMine()) {
+            return $decision;
+        }
+
+        if ($decision->status === IssuerDecision::OTHER) {
+            $this->release($connection, $order, $decision->owner);
+        }
+
+        throw new NotTheIssuer($decision);
+    }
+
+    /**
+     * The claim before a create that may have landed is sent again. While the order is not ours (a conflict) the create is
+     * only looked up, so aFina learns what became of it: found, it is our own document; proven absent, the order is
+     * decided again without it.
+     *
+     * @return CreateIntent|null null: there is no such create any more and the order is ours
+     * @throws EfakturaException
+     */
+    private function claimAttempt(Connection $connection, OrderSnapshot $order, EfakturaClient $client, CreateIntent $earlier, string $actor): ?CreateIntent
+    {
+        if ($earlier->status !== CreateIntents::PENDING) {
+            return $earlier;
+        }
+
+        try {
+            $this->claim($connection, $order, $actor);
+
+            return $earlier;
+        } catch (NotTheIssuer $e) {
+            $this->issuer->recoverStored($connection, $earlier, $client);
+            $left = $this->issuer->unsettled($connection, $order);
+
+            if ($left?->status === CreateIntents::PENDING) {
+                throw $e;
+            }
+
+            if ($left === null) {
+                $this->claim($connection, $order, $actor);
+            }
+
+            return $left;
+        }
+    }
+
+    /** Nothing was issued here and another service issues: what waited here for a person has no object any more. */
+    private function release(Connection $connection, OrderSnapshot $order, string $owner): void
+    {
+        $this->holds->close($connection, $order->source, $order->localId, HoldDeadlines::ISSUE_BY, HoldDeadlines::VOID);
+
+        foreach ($this->reviews->openFor($connection->id(), BuyerPayload::subjectKey($order)) as $item) {
+            if (!in_array($item->code, self::BEFORE_ISSUE, true) || isset($item->details['invoice_id'])) {
+                continue;
+            }
+
+            try {
+                $this->reviews->resolve($item->id, aFinaEfakturaServiceProvider::SOURCE, "The documents of the order are not issued by efaktura.sk ({$owner}).", ['action' => 'other_issuer']);
+            } catch (\PDOException $e) {
+                throw $e;
+            } catch (\RuntimeException) {
+                // Closed by a person meanwhile.
+            }
+        }
+    }
+
+    /**
+     * @param IssuerDecision $claimed aFina's decision that the order is ours
      * @return array{0: IssuedInvoice, 1: ?int, 2: ?RecipientCheck}|null the invoice, the drift
      *         of efaktura.sk's total from the draft (created only) and the discovery check; null: no invoice under
      *         `invoice.scope = peppol_only`
      * @throws EfakturaException
      */
-    private function issue(Connection $connection, OrderSnapshot $order, EfakturaClient $client, RouteDecision $route, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt): ?array
+    private function issue(Connection $connection, OrderSnapshot $order, EfakturaClient $client, RouteDecision $route, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt,
+        IssuerDecision $claimed): ?array
     {
         $subjectKey = BuyerPayload::subjectKey($order);
         $wakeOn = [self::orderSubject($order)];
         $decision = $this->eligibility->forOrder($connection, $order, $this->clock->now(), self::DOCUMENT_TYPE);
+        $chosen = $claimed->rule === self::CHOSEN;
+        $decision = $chosen ? Eligibility::byOperator($decision) : $decision;
 
         try {
             $this->eligibility->guard($decision, $connection, $subjectKey);
@@ -249,6 +361,12 @@ final class InvoiceExporter
         }
 
         if (!$decision->expected() && (string) $this->settings->get($connection, 'invoice.scope', 'peppol_only') !== 'all') {
+            // Given to efaktura.sk by a person, or before the order changed: no other service issues, so never in silence.
+            if ($chosen || ($claimed->rule !== self::SOLE && count($this->issuers->issuing($connection->environment())) > 1)) {
+                throw new ReviewRequired(ReviewRequired::CHOSEN_NOT_PEPPOL, "Order {$order->localId} was given to efaktura.sk, which issues only invoices that go through Peppol ("
+                    . implode(', ', $decision->reasons) . '); nothing is issued.', $subjectKey, ['reasons' => $decision->reasons, 'order_id' => $order->localId], true, $wakeOn);
+            }
+
             return null;
         }
 
@@ -350,13 +468,20 @@ final class InvoiceExporter
 
     /**
      * Why this connection would not invoice an order without an invoice or a pending create, as far as is known now
-     * without a request: pinned to another connection (`other_connection`, for good), routed to another by the
+     * without a request: given to another service, or to none, by aFina (`other_issuer`, for good unless an operator
+     * changes it), pinned to another connection (`other_connection`, for good), routed to another by the
      * current rules (`routed_elsewhere`) or outside Peppol under `invoice.scope = peppol_only` (`not_peppol`); null
      * when it may be invoiced, also when routing or the Peppol decision cannot tell yet. Only the pin is durable: the
      * rules, the buyer and the settings may still change.
      */
     public function neverInvoiced(Connection $connection, OrderSnapshot $order): ?string
     {
+        $owner = $this->issuers->assignment(OrderIdentity::of($order));
+
+        if ($owner?->state === IssuerAssignment::ASSIGNED && $owner->provider !== aFinaEfakturaServiceProvider::PROVIDER) {
+            return 'other_issuer';
+        }
+
         try {
             $route = $this->router->route($order);
 
@@ -369,8 +494,8 @@ final class InvoiceExporter
             return null;
         }
 
-        // As issue(): an unknown decision is held for a person while `peppol.block_on_unknown`, else issues nothing.
-        $held = $decision->unknown() && (bool) $this->settings->get($connection, 'peppol.block_on_unknown', true);
+        // As issue(): what a person still has to decide is not "never".
+        $held = $this->eligibility->held($decision, $connection) || $owner?->rule === self::CHOSEN;
 
         return !$decision->expected() && !$held && (string) $this->settings->get($connection, 'invoice.scope', 'peppol_only') !== 'all' ? 'not_peppol' : null;
     }
@@ -384,7 +509,7 @@ final class InvoiceExporter
      * @throws OrderRefused the order's own refusal, when there is no invoice to keep
      */
     public function exportInvoiced(Connection $connection, OrderReader $orders, string $source, string $localId, EfakturaClient $client, string $trigger,
-        ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null): array
+        ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null, string $actor = ''): array
     {
         $earlier = $this->earlierCreate($connection, $source, $localId);
 
@@ -407,7 +532,7 @@ final class InvoiceExporter
             return ['skipped' => 'other_source', 'order_local_id' => $localId];
         }
 
-        return $this->export($connection, $order, $client, $trigger, $capture, $triggerAt, $orders->state($connection, $order));
+        return $this->export($connection, $order, $client, $trigger, $capture, $triggerAt, $orders->state($connection, $order), $actor);
     }
 
     /**
@@ -656,6 +781,18 @@ final class InvoiceExporter
         if (!$route->isFor($connection)) {
             throw new ReviewRequired(ReviewRequired::ROUTE_PIN_CONFLICT, "Order {$order->localId} is pinned to efaktura.sk connection {$route->connectionId}, not this one; nothing was issued here and the pin was not moved.",
                 BuyerPayload::subjectKey($order), ['order_id' => $order->localId, 'connection_id' => $route->connectionId]);
+        }
+    }
+
+    /** Whether the capture issues an invoice, as mayIssue() says why not. */
+    private function covers(Connection $connection, OrderSnapshot $order, Capture $capture): bool
+    {
+        try {
+            $this->mayIssue($connection, $order, $capture);
+
+            return true;
+        } catch (WaitingFor | OrderRefused) {
+            return false;
         }
     }
 

@@ -16,6 +16,8 @@ final class ReviewRequired extends EfakturaException
     public const TOTAL_MISMATCH = 'TOTAL_MISMATCH';
     public const PEPPOL_ELIGIBILITY_UNKNOWN = 'PEPPOL_ELIGIBILITY_UNKNOWN';
     public const PEPPOL_LOOKUP_UNAVAILABLE = 'PEPPOL_LOOKUP_UNAVAILABLE';
+    /** A person gave efaktura.sk an order it does not issue under `invoice.scope = peppol_only` (EF17). */
+    public const CHOSEN_NOT_PEPPOL = 'CHOSEN_NOT_PEPPOL';
 
     // Issuing, sending and payments (EF05).
     public const IN_DOUBT_AMBIGUOUS = 'IN_DOUBT_AMBIGUOUS';

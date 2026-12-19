@@ -676,9 +676,17 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     $holder = new \ArrayObject(['finance' => []]);
     $s['financeHolder'] = $holder;
     $s['cancellationStart'] = new \Elcreator\aFinaEfaktura\Refunds\CancellationStart($s['orderRefs'], $s['reader'], $s['issuer'], $s['clock']);
+    // aFina's real choice of the issuing service; `issuerRules->rules` are the document_issuers.rules of the site.
+    $s['issuerRules'] = new \ArrayObject(['rules' => []]);
+    $s['issuerRegistry'] = new \Elcreator\aFina\Documents\Issuers\IssuerRegistry();
+    $s['documentIssuer'] = new \Elcreator\aFinaEfaktura\Issuer\EfakturaIssuer($s['connections'], $s['router'], $s['eligibility'], $s['orderRefs'], $s['issuer'], $s['queries'], $s['settings'], $s['clock']);
+    $s['issuerRegistry']->register($s['documentIssuer']);
+    $rules = $s['issuerRules'];
+    $s['issuers'] = new \Elcreator\aFina\Documents\Issuers\DocumentIssuers($s['issuerRegistry'], static fn () => $rules['rules'], $s['queries'],
+        new \Elcreator\aFina\Delivery\DeliveryOperations(), new \Elcreator\aFina\Checkpoints\CheckpointRepository());
     $s['exporter'] = new \Elcreator\aFinaEfaktura\Export\InvoiceExporter($s['router'], $s['orderRefs'], $s['buyers'], $s['eligibility'], $s['lookup'], $s['firstTries'],
         $s['window'], $s['builder'], $s['issuer'], $s['recorder'], $s['holds'], $s['sender'], $s['poster'], $s['settings'], $s['clock'],
-        static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'], $s['cancellationStart']);
+        static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'], $s['cancellationStart'], $s['issuers'], $s['reviews']);
     $s['creditNotes'] = new \Elcreator\aFinaEfaktura\Refunds\CreditNotes();
     $s['credits'] = new \Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer($s['runner'], $s['creditNotes'], $s['orderRefs'], $s['issuer'], $s['recorder'], $s['sender'], $s['reader'],
         $s['reviews'], $s['settings'], $s['clock'], $s['window'], $s['exporter']);
