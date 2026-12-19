@@ -52,10 +52,16 @@ composer require elcreator/afinaefaktura
 - [Legal basis](docs/legal-basis.md)
 - [efaktura.sk API notes](docs/efaktura-api-notes.md)
 
+## Agent tools
+
+With eMCP (evolution-cms/emcp) installed, AI agents get `efaktura.status` (read), `efaktura.invoice.issue`,
+`efaktura.poll` and `efaktura.peppol.record` (actions, `afina_manage`); the review queue is handled by aFina's review
+tools. Switch them off with `mcp.enabled`. See [Configuration](docs/configuration.md#agent-tools-mcp).
+
 ## Turning the package off
 
 Set `AFINAEFAKTURA_ENABLED=false` (config key `enabled`). The package then registers nothing in the aFina kernel: no
-efaktura.sk connection kind, event consumers, job handlers, webhook, Reviews source, schedules or `efaktura:*` commands. Migrations, config and
+efaktura.sk connection kind, event consumers, job handlers, webhook, Reviews source, schedules, agent tools or `efaktura:*` commands. Migrations, config and
 translations stay, and the data already stored stays in aFina's tables, where the kernel's erasure and export still
 cover it.
 

@@ -13,6 +13,10 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- MCP tools (EF12), with eMCP installed: `efaktura.status`, `efaktura.invoice.issue` (needs `confirm=true`), `efaktura.poll`
+  and `efaktura.peppol.record`. Reading needs `afina_view`, actions `afina_manage`; the actor `mcp:<id>` is always
+  recorded, the reason of an action is optional and stored as NULL when missing. The actions share the services of
+  `efaktura:invoice`, `efaktura:poll` and `efaktura:peppol:record`. Config `mcp.enabled` and `mcp.server` are back.
 - The connection form asks for a short account name (or the organisation id) and checks the form of the API key.
 - Manager icon constants `MODULE_ICON` (Tabler, for 3.6) and `MODULE_ICON_FALLBACK` (Font Awesome 5, for 3.5).
 - Docs: `docs/configuration.md` lists every option of the package, where it is set and its default, with a test that
@@ -31,7 +35,7 @@ All notable changes to this package are recorded here. The format follows
 - Config (EF11): `invoice.dry_run_first` now works (a `dry_run=true` call before the create; a refusal issues nothing,
   and a retry of a create that may have landed skips it). The keys that never had an effect are removed: `invoice.mark_paid` and `peppol.on_not_registered` (both are fixed
   rules, described in the docs), `items.send_ean` (back with an EAN on the order line) and `mcp.enabled`/`mcp.server`
-  (the package has no MCP tools yet).
+  (the package had no MCP tools yet; they return with EF12).
 - README shortened; the manuals moved to docs pages (connection, routing and mappings, invoicing, webhooks).
 
 ### Fixed

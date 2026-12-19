@@ -7,6 +7,7 @@ namespace Elcreator\aFinaEfaktura\Console;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnections;
 use Elcreator\aFinaEfaktura\Inbound\InboundQueue;
 use Elcreator\aFinaEfaktura\Inbound\Poller;
+use Elcreator\aFinaEfaktura\Inbound\PollRequests;
 use Elcreator\aFinaEfaktura\Support\Lang;
 use Elcreator\aFinaEfaktura\Support\Settings;
 use Illuminate\Console\Command;
@@ -30,31 +31,12 @@ class PollCommand extends Command
 
         $name = $this->argument('connection');
 
-        if (is_string($name) && $name !== '') {
-            $one = $connections->resolve($name);
+        try {
+            $queued = (new PollRequests($connections, $poller, $queue))->queue(is_string($name) ? $name : null, (bool) $this->option('now'));
+        } catch (\InvalidArgumentException $e) {
+            $this->error($e->getMessage());
 
-            if (is_string($one)) {
-                $this->error($one);
-
-                return self::FAILURE;
-            }
-
-            $list = [$one];
-        } else {
-            $list = $connections->all();
-        }
-
-        $queued = 0;
-
-        foreach ($list as $connection) {
-            if (!in_array($connection->status(), ['active', 'degraded'], true) || !$connection->pollsLocally()) {
-                continue;
-            }
-
-            if ($this->option('now') || $poller->due($connection)) {
-                $queue->poll($connection, (bool) $this->option('now'));
-                $queued++;
-            }
+            return self::FAILURE;
         }
 
         $this->line(Lang::get('console_poll_queued', ['count' => $queued]));

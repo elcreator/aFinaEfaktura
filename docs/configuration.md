@@ -181,6 +181,28 @@ See [Webhooks and statuses](webhooks-and-review.md#webhooks-and-statuses) and
 | `operations.absent_margin_seconds` | int, `120` | Added to `http.timeout`: a request older than that with no answer is treated as absent |
 | `operations.idempotency_trust_hours` | int, `24` | Within this time the same key and body are sent again |
 
+### Agent tools (MCP)
+
+| Option | Type, default | Meaning |
+|---|---|---|
+| `mcp.enabled` | bool, `true` | Offer the package's `efaktura.*` tools to AI agents. The tools exist only while `enabled` is true and eMCP (evolution-cms/emcp) is installed; without eMCP nothing happens |
+| `mcp.server` | string or null, `null` | eMCP server the tools are listed on; `null` is the server aFina's own tools are on |
+
+The tools run as the manager eMCP signs in for the agent (the actor `mcp:<id>` is always recorded) and answer with ids,
+counts and statuses only: no keys, secrets, raw bodies, names, e-mails or addresses. The review queue needs no tool of
+its own: aFina's review tools list and resolve it.
+
+| Tool | Permission | What it does |
+|---|---|---|
+| `efaktura.status` | `afina_view` | Per connection: status, plan, quota, Peppol readiness, open reviews and deadlines, sent invoices by Peppol send and report state, and the current submission, delivery and response states of the newest 200 sent documents (`documents_sampled` of `documents_total`) |
+| `efaktura.invoice.issue` | `afina_manage` | The manual trigger of `efaktura:invoice`: issues and sends the invoice of one order. Needs `confirm=true` |
+| `efaktura.poll` | `afina_manage` | Queues the status poll of `efaktura:poll`; `now` defaults to true here |
+| `efaktura.peppol.record` | `afina_manage` | `efaktura:peppol:record`: a delivery state or the buyer's answer recorded by hand |
+
+The actions run through the services of the console commands, so they share their idempotency keys. A `reason` is
+optional for an action: the tool asks the agent for a real one unless the person said to skip it, and a missing reason
+is stored as NULL, never as filler text. Without `afina_manage` an action is refused.
+
 ## Connection form fields
 
 Set in aFina's manager under Connections, or with `afina:connection:create --config=name=value`. Secrets are given
