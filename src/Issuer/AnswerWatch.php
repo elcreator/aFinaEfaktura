@@ -76,13 +76,27 @@ final class AnswerWatch
             $state[$connection->id()] = [
                 $connection->status() === 'disabled', EfakturaConnections::organizationId($connection), $seller->vatPayer, $seller->country, $this->eligibility->dutyActive($connection, $now),
                 array_map(fn (string $key) => $this->settings->get($connection, $key), self::SETTINGS),
-                array_map(static fn (MappingValue $m) => [$m->sourceKey, $m->source, $m->value],
-                    $this->mappings->list($connection->id(), $environment, MappingRepository::MAX_PAGE, [MappingDomains::TAX_TREATMENT])),
+                $this->mapped($connection->id(), $environment),
             ];
         }
 
         ksort($state);
 
         return hash('sha256', json_encode([Eligibility::RULES_VERSION, $state], JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '');
+    }
+
+    /** @return list<array{string, string, mixed}> every mapping the answers depend on */
+    private function mapped(string $connectionId, string $environment): array
+    {
+        $all = [];
+        $cursor = null;
+
+        do {
+            $page = $this->mappings->page($connectionId, $environment, MappingRepository::MAX_PAGE, [MappingDomains::TAX_TREATMENT], $cursor);
+            array_push($all, ...array_map(static fn (MappingValue $m) => [$m->sourceKey, $m->source, $m->value], $page->items));
+            $cursor = $page->nextCursor;
+        } while ($cursor !== null);
+
+        return $all;
     }
 }

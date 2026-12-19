@@ -479,6 +479,34 @@ it('tells aFina once when what it answers from changed, and when the duty starts
     expect([$first, $scope, $mapping, $duty])->each->toBe([['test'], []])->and($unrelated)->toBe([]);
 });
 
+it('sees a change of a mapping beyond the first page', function () {
+    $connection = $this->s['connection'];
+    efakturaMapping($connection, MappingDomains::TAX_TREATMENT, 'country:AA', ['tax_treatment' => 'standard']);
+    $row = (array) DB::table('afina_mappings')->where('source_key', 'country:AA')->first();
+    $keys = [];
+
+    foreach (['country', 'delivery'] as $kind) {
+        foreach (range('A', 'Z') as $a) {
+            foreach (range('A', 'Z') as $b) {
+                $keys[] = "{$kind}:{$a}{$b}";
+            }
+        }
+    }
+
+    foreach (array_chunk(array_slice($keys, 1), 50) as $chunk) {
+        DB::table('afina_mappings')->insert(array_map(static fn (string $key) => ['id' => "id-{$key}", 'source_key' => $key] + $row, $chunk));
+    }
+
+    $watch = new AnswerWatch($this->s['issuers'], $this->s['connections'], $this->s['eligibility'], new \Elcreator\aFina\Mappings\MappingRepository(),
+        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), new \Elcreator\aFinaEfaktura\Support\Settings(efakturaPackage()), $this->s['clock']);
+    $seen = [$watch->refresh(), $watch->refresh()];
+    efakturaMapping($connection, MappingDomains::TAX_TREATMENT, 'delivery:ZZ', ['tax_treatment' => 'oss']);
+
+    expect(count($keys))->toBeGreaterThan(\Elcreator\aFina\Mappings\MappingRepository::MAX_PAGE)
+        ->and($seen)->toBe([['test'], []])
+        ->and([$watch->refresh(), $watch->refresh()])->toBe([['test'], []]);
+});
+
 it('compares the answers on the minute tick', function () {
     $command = new PollCommand();
     $command->setLaravel(\Illuminate\Container\Container::getInstance());
