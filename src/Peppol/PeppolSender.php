@@ -24,6 +24,7 @@ use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\SendDateRefused;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
 use Elcreator\aFinaEfaktura\Export\InvoiceExporter;
+use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Quota\QuotaBudget;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
@@ -42,6 +43,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *   raises PEPPOL_NO_CREDIT and waits while the connection is degraded; a buyer outside Peppol (A.19) marks the K44
  *   document `delivery: failed` and is the review PEPPOL_NO_RECIPIENT; an inactive Peppol account or the other
  *   network are permanent with their remedy. Nothing is cancelled, issued again or sent twice.
+ * - Right before the send the order's reference gets the claim `sending`, refused while the invoice is being cancelled
+ *   with its order (Refunds\InvoiceVoider), so the two never go at once. It is given back when nothing was sent and
+ *   stays while the outcome is not known.
  * - Accepted: the monthly send counter, `submission: pending` and the job that confirms the send.
  */
 final class PeppolSender
@@ -57,6 +61,7 @@ final class PeppolSender
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly OrderReferences $references,
     ) {
     }
 
@@ -95,30 +100,44 @@ final class PeppolSender
 
         $refused = null;
         $counted = false;
+        $claims = $submitted === null; // a credit note is not what the claims are about
         $result = $this->runner->run(
             $request,
-            function () use ($connection, $order, $invoice, $issueDate, $key, $subjectKey, &$refused, &$counted): array {
-                if ($this->window->dayMissed($connection, $issueDate)) {
-                    $refused = new SendDateRefused(SendDateRefused::SEND_DAY_MISSED, "Invoice {$invoice->label()} was issued on {$invoice->issueDate} and can be sent through Peppol only on its issue day (from 2027).");
+            function () use ($connection, $order, $invoice, $issueDate, $key, $subjectKey, $claims, &$refused, &$counted): array {
+                // Nothing was sent: the claim is given back, also one an earlier attempt left that recovery proved absent.
+                $unsent = function (EfakturaException $e) use ($connection, $order, $claims, &$refused): never {
+                    if ($claims && isset($this->references->metadataFor($connection, $order->source, $order->localId)['sending'])) {
+                        $this->references->update($connection, $order->source, $order->localId, ['sending' => null]);
+                    }
 
-                    throw new OperationNotSentException($refused->getMessage());
+                    $refused = $e;
+
+                    throw new OperationNotSentException($e->getMessage());
+                };
+
+                if ($this->window->dayMissed($connection, $issueDate)) {
+                    $unsent(new SendDateRefused(SendDateRefused::SEND_DAY_MISSED, "Invoice {$invoice->label()} was issued on {$invoice->issueDate} and can be sent through Peppol only on its issue day (from 2027)."));
                 }
 
                 if ((bool) $this->settings->get($connection, 'peppol.preflight', true)) {
                     try {
                         $check = $this->transport->preflight($connection, $invoice->id);
                     } catch (EfakturaException $e) {
-                        $refused = $e; // nothing was sent to Peppol
-
-                        throw new OperationNotSentException($e->getMessage());
+                        $unsent($e); // nothing was sent to Peppol
                     }
 
                     if (!$check->ready) {
-                        $refused = new ReviewRequired(ReviewRequired::PEPPOL_PREFLIGHT_FAILED, "efaktura.sk's preflight says invoice {$invoice->label()} cannot be sent through Peppol yet ("
+                        $unsent(new ReviewRequired(ReviewRequired::PEPPOL_PREFLIGHT_FAILED, "efaktura.sk's preflight says invoice {$invoice->label()} cannot be sent through Peppol yet ("
                             . (implode(', ', $check->repair) ?: 'no reason given') . '); nothing was sent.', $subjectKey, ['invoice_id' => $invoice->id, 'codes' => $check->repair], true,
-                            [InvoiceExporter::orderSubject($order)]);
+                            [InvoiceExporter::orderSubject($order)]));
+                    }
+                }
 
-                        throw new OperationNotSentException('PEPPOL_PREFLIGHT_FAILED');
+                if ($claims) {
+                    try {
+                        $this->references->updateUnlessVoided($connection, $order->source, $order->localId, ['sending' => $this->clock->now()->format(DATE_ATOM)]);
+                    } catch (Transient $e) {
+                        $unsent($e);
                     }
                 }
 
@@ -129,9 +148,7 @@ final class PeppolSender
                         return ['status' => 'already_sent'];
                     }
 
-                    $refused = $e;
-
-                    throw new OperationNotSentException($e->getMessage());
+                    $unsent($e);
                 } catch (InDoubt $e) {
                     throw $e;
                 } catch (Transient $e) {
@@ -139,13 +156,9 @@ final class PeppolSender
                         throw $e;
                     }
 
-                    $refused = $e;
-
-                    throw new OperationNotSentException($e->getMessage());
+                    $unsent($e);
                 } catch (EfakturaException $e) {
-                    $refused = $e;
-
-                    throw new OperationNotSentException($e->getMessage());
+                    $unsent($e);
                 }
 
                 $counted = true;

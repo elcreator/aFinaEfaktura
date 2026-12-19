@@ -130,7 +130,7 @@ final class DeadlineWatcher
             $documentId = $meta['document_id'] ?? null;
             $document = is_string($documentId) && $documentId !== '' ? $this->queries->find($documentId) : null;
 
-            if ($document === null) {
+            if ($document === null || $document->status(DocumentStatus::LIFECYCLE) === DocumentStatus::CANCELLED) {
                 continue;
             }
 
@@ -212,7 +212,8 @@ final class DeadlineWatcher
     {
         $document = $this->document($row);
 
-        if ($document === null) {
+        // A cancelled invoice is reported to nobody.
+        if ($document === null || $document->status(DocumentStatus::LIFECYCLE) === DocumentStatus::CANCELLED) {
             return $this->holds->move($row, ['status' => HoldDeadlines::VOID]) ? 'void' : null;
         }
 

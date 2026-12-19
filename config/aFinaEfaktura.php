@@ -49,8 +49,20 @@ return [
     // not usable parks the order, it never falls through.
     'routing' => ['rules' => []],
 
-    // Shop status codes; `commerce_source` pins the order source when several are bound.
-    'orders' => ['cancelled_statuses' => [], 'commerce_source' => null],
+    // Shop status codes: a list for every order source, e.g. [9], or lists by source. The defaults are sCommerce's
+    // (sOrder::ORDER_STATUS_*, PAYMENT_STATUS_*); another shop sets its own. `commerce_source` pins the order source
+    // when several are bound.
+    'orders' => [
+        // A cancelled order: not invoiced, and the invoice it already has goes by `cancel_mode`. An empty list: none is.
+        'cancelled_statuses' => ['scommerce' => [9]],
+        // `auto` cancels the invoice of a cancelled order when it is unpaid and was never sent through Peppol (storno;
+        // owner decision, 2026-12-19) and asks a person about any other; `review` always asks.
+        'cancel_mode' => 'auto',
+        // Payment statuses of money received or on its way: partially paid, paid, refund requested, refunded, partially
+        // refunded, disputed, authorized, pending verification. Such an invoice is never cancelled automatically.
+        'paid_statuses' => ['scommerce' => [2, 3, 5, 6, 7, 8, 11, 12]],
+        'commerce_source' => null,
+    ],
 
     'buyers' => [
         'send_contact' => ['company' => true, 'person' => false],
@@ -96,7 +108,7 @@ return [
         // Validates the invoice with `dry_run=true` before the create (it costs a call of the 30/min limit); a refusal issues nothing.
         'dry_run_first' => false,
         // Owner decision (Q8, 2026-12-08), a fixed rule with no option: the payment is recorded in efaktura.sk only after a
-        // confirmed SENT, never via `already_paid` at create. No automatic cancel or reissue.
+        // confirmed SENT, never via `already_paid` at create. No automatic reissue; a cancelled order's invoice: `orders.cancel_mode`.
     ],
 
     'peppol' => [

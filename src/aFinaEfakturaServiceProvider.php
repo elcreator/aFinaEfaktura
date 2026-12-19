@@ -79,6 +79,7 @@ use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
 use Elcreator\aFinaEfaktura\Refunds\RefundParks;
 use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
+use Elcreator\aFinaEfaktura\Refunds\InvoiceVoider;
 use Elcreator\aFinaEfaktura\Refunds\OrderCancellations;
 use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
 use Elcreator\aFinaEfaktura\Peppol\SendWindow;
@@ -330,6 +331,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            $app->make(OrderReferences::class),
         ));
         $this->app->singleton(PaymentPoster::class, static fn ($app) => new PaymentPoster(
             $app->make(OperationRunner::class),
@@ -337,6 +339,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(ExternalReferenceRepository::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            $app->make(OrderReferences::class),
         ));
         $this->app->singleton(InvoiceExporter::class, static fn ($app) => new InvoiceExporter(
             $app->make(Router::class),
@@ -366,7 +369,27 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
             $app->make(CreditNoteIssuer::class),
-            new OrderCancellations($app->make(OrderReferences::class), $app->make(ReviewQueue::class)),
+            $app->make(OrderCancellations::class),
+        ));
+        $this->app->singleton(InvoiceVoider::class, static fn ($app) => new InvoiceVoider(
+            $app->make(OperationRunner::class),
+            $app->make(OrderReferences::class),
+            $app->make(OrderReader::class),
+            $app->make(InvoiceIssuer::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(Transport::class),
+            $app->make(PaymentIntents::class),
+            $app->make(CreditNotes::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+            OrderPayments::fromQueries(static fn (): PaymentQueries => $app->make(PaymentQueries::class))(...),
+        ));
+        $this->app->singleton(OrderCancellations::class, static fn ($app) => new OrderCancellations(
+            $app->make(OrderReferences::class),
+            $app->make(ReviewQueue::class),
+            $app->make(InvoiceVoider::class),
+            $app->make(Settings::class),
         ));
         $this->app->singleton(CreditNotes::class, static fn () => new CreditNotes());
         $this->app->singleton(CreditNoteIssuer::class, static fn ($app) => new CreditNoteIssuer(

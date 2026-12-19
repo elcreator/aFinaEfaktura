@@ -9,7 +9,7 @@
 /** Keys whose value is a map the site replaces or extends as a whole: one row, not one per entry. */
 const EFAKTURA_MAP_OPTIONS = [
     'buyers.send_contact', 'items.discount_line_name', 'tax.treatments', 'rounding.line_name', 'refunds.line_name',
-    'shipping.line_name', 'invoice.note', 'currency.fixed', 'buyers.country_map',
+    'shipping.line_name', 'invoice.note', 'currency.fixed', 'buyers.country_map', 'orders.cancelled_statuses', 'orders.paid_statuses',
 ];
 
 function efakturaFlatKeys(array $config, string $prefix = ''): array

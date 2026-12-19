@@ -96,7 +96,29 @@ final class OrderReader
 
     private function cancelled(Connection $connection, OrderSnapshot $order): bool
     {
-        return self::listed((array) $this->settings->get($connection, 'orders.cancelled_statuses', []), $order->status);
+        return self::listed($this->codes($connection, 'orders.cancelled_statuses', $order->source), $order->status);
+    }
+
+    /**
+     * Whether the shop itself says that money came for the order, or is on its way (`orders.paid_statuses`): a payment
+     * a manager marked by hand need not be in Finance.
+     */
+    public function paid(Connection $connection, OrderSnapshot $order): bool
+    {
+        return self::listed($this->codes($connection, 'orders.paid_statuses', $order->source), $order->paymentStatus);
+    }
+
+    /**
+     * The codes of a setting that is a list for every order source, or a map of order source => list: the same number
+     * means something else in another shop, so the defaults name their source.
+     *
+     * @return array<array-key, mixed>
+     */
+    private function codes(Connection $connection, string $key, string $source): array
+    {
+        $codes = (array) $this->settings->get($connection, $key, []);
+
+        return array_is_list($codes) ? $codes : (array) ($codes[$source] ?? []);
     }
 
     /** @param array<array-key, mixed> $codes */

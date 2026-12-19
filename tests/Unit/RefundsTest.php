@@ -650,8 +650,8 @@ it('§13.3 paid invoice: nothing, the refund flow decides', function () {
         ->and(($this->invoice)()['status'])->toBe('paid');
 });
 
-it('§13.3 unpaid unsent invoice: CANCEL_UNSENT_INVOICE once, no storno by the package', function () {
-    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
+it('§13.3 unpaid unsent invoice in the review mode: CANCEL_UNSENT_INVOICE once, no storno by the package', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5'], 'cancel_mode' => 'review']]);
     ($this->order)();
     $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
     ($this->deliver)();

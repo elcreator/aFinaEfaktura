@@ -11,6 +11,7 @@ use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
+use Elcreator\aFinaEfaktura\Exceptions\Transient;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Support\Locks;
 use Illuminate\Support\Facades\DB;
@@ -23,6 +24,9 @@ use Illuminate\Support\Facades\DB;
  * - `document_id`: its K44 document, once recorded;
  * - `peppol`: the eligibility decision made when it was issued (expected, reasons, time, rules version);
  * - `sent`: true once efaktura.sk accepted the Peppol send;
+ * - `sending`: when a Peppol send was handed over whose outcome is not stored yet;
+ * - `void`: the storno of a cancelled order's invoice (Refunds\InvoiceVoider): `state` `pending` from before its checks
+ *   until efaktura.sk's answer, then `done`. While it is there nothing is sent, paid or credited;
  * - `original`: `given_up` once the job stopped waiting for the legal original (ORIGINAL_MISSING); kept when the
  *   operator closes the review, so payments never wait for it again.
  */
@@ -31,6 +35,8 @@ final class OrderReferences
     public const ENTITY = 'invoice';
     public const ROLE_INVOICE = 'invoice';
     public const GIVEN_UP = 'given_up';
+    public const VOID_PENDING = 'pending';
+    public const VOID_DONE = 'done';
     private const WRITE_ATTEMPTS = 5;
 
     private ?\Closure $interleave = null;
@@ -111,6 +117,59 @@ final class OrderReferences
     {
         return $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null,
             static fn (array $metadata): array => array_replace($metadata, $changes)) !== null;
+    }
+
+    /** VOID_PENDING or VOID_DONE while the order's invoice is being cancelled or is cancelled, else null. */
+    public function voidState(Connection $connection, string $commerceSource, string $orderLocalId): ?string
+    {
+        return self::voiding($this->metadataFor($connection, $commerceSource, $orderLocalId));
+    }
+
+    /**
+     * update() for what must not happen to an invoice being cancelled: the claim `void` is looked for in the same
+     * locked write, so of a send and a storno only one gets through.
+     *
+     * @param array<string, mixed> $changes
+     * @throws Transient while the claim is there; nothing was sent
+     */
+    public function updateUnlessVoided(Connection $connection, string $commerceSource, string $orderLocalId, array $changes): bool
+    {
+        return $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null, static function (array $metadata) use ($changes): array {
+            if (self::voiding($metadata) !== null) {
+                throw new Transient(Transient::UNKNOWN, 'The invoice is being cancelled with its order, or is cancelled; nothing was sent.', null, false);
+            }
+
+            return array_replace($metadata, $changes);
+        }) !== null;
+    }
+
+    /**
+     * Takes the claim `void`, unless `$check` throws on the metadata read under the same lock.
+     *
+     * @param \Closure(array<string, mixed>): void $check
+     */
+    public function claimVoid(Connection $connection, string $commerceSource, string $orderLocalId, \DateTimeImmutable $at, \Closure $check): void
+    {
+        $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null, static function (array $metadata) use ($at, $check): array {
+            $check($metadata);
+
+            return self::voiding($metadata) !== null ? $metadata : array_replace($metadata, ['void' => ['state' => self::VOID_PENDING, 'at' => $at->format(DATE_ATOM)]]);
+        });
+    }
+
+    /** Gives a pending claim back: nothing was cancelled. One that is done stays. */
+    public function releaseVoid(Connection $connection, string $commerceSource, string $orderLocalId): void
+    {
+        $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null,
+            static fn (array $metadata): array => self::voiding($metadata) === self::VOID_PENDING ? array_diff_key($metadata, ['void' => true]) : $metadata);
+    }
+
+    /** @param array<string, mixed> $metadata */
+    private static function voiding(array $metadata): ?string
+    {
+        $state = is_array($metadata['void'] ?? null) ? ($metadata['void']['state'] ?? null) : null;
+
+        return is_string($state) ? $state : null;
     }
 
     /** @internal a test seam: runs once between the locked read and the write of the next metadata change */

@@ -141,6 +141,17 @@ final class CreditNoteIssuer
             return ['skipped' => 'reviewed', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
         }
 
+        // Cancelled with its order (InvoiceVoider): there is nothing left to credit.
+        $void = $fresh ? $this->references->voidState($connection, $part->commerceSource, $part->orderLocalId) : null;
+
+        if ($void === OrderReferences::VOID_DONE) {
+            return ['skipped' => 'invoice_cancelled', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
+        }
+
+        if ($void !== null) {
+            throw self::voiding($invoice);
+        }
+
         $invoiceDocument = is_string($meta['document_id'] ?? null) && $meta['document_id'] !== '' ? $meta['document_id'] : null;
 
         if ($invoiceDocument === null) {
@@ -409,6 +420,11 @@ final class CreditNoteIssuer
         ] + $buyer;
     }
 
+    private static function voiding(IssuedInvoice $invoice): Transient
+    {
+        return new Transient(Transient::UNKNOWN, "Invoice {$invoice->label()} is being cancelled with its order; the refund is looked at again once that is known.", null, false);
+    }
+
     /** @throws EfakturaException */
     private function create(Connection $connection, RefundPart $part, CreditNote $row, EfakturaClient $client): IssuedInvoice
     {
@@ -430,7 +446,15 @@ final class CreditNoteIssuer
 
         $result = $this->runner->run(
             $request,
-            function () use ($client, $body, $key, $row, $part, &$refused): array {
+            function () use ($connection, $client, $body, $key, $row, $part, &$refused): array {
+                // The row is committed by now, so a storno that starts after this look finds it and stops.
+                if ($this->references->voidState($connection, $part->commerceSource, $part->orderLocalId) !== null) {
+                    $this->notes->failed($row);
+                    $refused = new Transient(Transient::UNKNOWN, 'The invoice is being cancelled with its order; the credit note was not sent.', null, false);
+
+                    throw new OperationNotSentException($refused->getMessage());
+                }
+
                 try {
                     $credit = IssuedInvoice::fromApi($client->post('invoices', $body, [], $key)->data, $part->money->currency);
                 } catch (InDoubt $e) {
