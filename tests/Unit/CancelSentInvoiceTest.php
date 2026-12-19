@@ -499,6 +499,21 @@ it('stops when a refund reserved its part of the invoice first', function () {
         ->and(($this->meta)())->not->toHaveKey('void');
 });
 
+it('keeps a refund credit note that may have landed while the invoice is claimed: one credit note, not two', function () {
+    ($this->sent)();
+    $s = $this->s;
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->refund)(['amount' => 1000]);
+    efakturaTravel($this->fake, 600);
+    $s['orderRefs']->claimCredit($s['connection'], EFAKTURA_TEST_SOURCE, '1001', 'other', $s['clock']->now(), $s['clock']->now());
+    ($this->refund)(['amount' => 1000]);
+    $s['orderRefs']->releaseVoid($s['connection'], EFAKTURA_TEST_SOURCE, '1001', 'other');
+    ($this->refund)(['amount' => 1000]);
+
+    expect(($this->credits)())->toHaveCount(1)
+        ->and(DB::table(CreditNotes::TABLE)->get(['attempt', 'status'])->map(static fn ($r) => (array) $r)->all())->toBe([['attempt' => 1, 'status' => CreditNotes::CREATED]]);
+});
+
 it('sends nothing once another run took its claim over', function () {
     ($this->sent)();
     ($this->order)(5);

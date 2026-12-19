@@ -462,8 +462,9 @@ final class CreditNoteIssuer
         $key = $part->cancellation ? self::cancellationKey($connection, $row->invoiceId, $row->attempt) : self::key($connection, $part->ref, $row->attempt);
         $what = $part->cancellation ? "the cancelled order {$part->orderLocalId}" : "the refund of order {$part->orderLocalId}";
         $body = $row->draft;
-        // The row is committed by now, so a storno that starts after this look finds it and stops.
-        $guard ??= fn (): ?EfakturaException => $this->references->voidState($connection, $part->commerceSource, $part->orderLocalId) === null ? null
+        // The row is committed by now, so a storno that starts after this look finds it and stops. A request sent before
+        // may have landed: it is never given up for the claim, which stops for it.
+        $guard ??= fn (OperationContext $context): ?EfakturaException => $context->attempt > 1 || $this->references->voidState($connection, $part->commerceSource, $part->orderLocalId) === null ? null
             : new Transient(Transient::UNKNOWN, 'The invoice is being cancelled with its order; the credit note was not sent.', null, false);
         $request = new OperationRequest(
             idempotencyKey: $key,
