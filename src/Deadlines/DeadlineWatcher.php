@@ -35,8 +35,8 @@ use Illuminate\Support\Facades\DB;
  * - `issue_by` of an invoice on hold (LB-SK-EINV-ISSUE): issued meanwhile → met; from `deadlines.alert_days_before`
  *   days before its day → ISSUE_DEADLINE_NEAR; once its day has ended in `timezone` → ISSUE_DEADLINE_MISSED.
  * - `report_by`, only when the seller set `deadlines.report_days` (LB-SK-EINV-DEADLINE): K44 `reporting: reported` →
- *   met; `rejected` → no second review (InboundJob raised REPORT_REJECTED); its day ended without either →
- *   REPORT_STATUS_UNKNOWN.
+ *   met; `rejected` → no second review (InboundJob raised REPORT_REJECTED); an invoice without Peppol or on the
+ *   alternative path, which is not reported (LB-SK-EINV-REPORT) → void; its day ended without any → REPORT_STATUS_UNKNOWN.
  * - `status_by`, `peppol.status_alert_hours` after a Peppol send was accepted (package policy): sent, failed, not
  *   deliverable, cancelled or on the alternative path → met (those have their own reviews); past it →
  *   PEPPOL_STATUS_UNKNOWN.
@@ -100,7 +100,7 @@ final class DeadlineWatcher
      * (DocumentRecorder), over every invoice the package created: `status_by` for a Peppol send efaktura.sk took
      * (K44 `submission: pending`) and has not settled, counted from that pending state, so also for a send the
      * poller's discovery has not reached yet; `report_by`, when the seller set `deadlines.report_days`, for a
-     * document not reported yet, from its issue date. Rows already there stay as they are, except an open `report_by`
+     * Peppol document not on the alternative path and not reported yet, from its issue date. Rows already there stay as they are, except an open `report_by`
      * written under another `deadlines.report_days`: its due day moves to the new one. Unset, report_days leaves the
      * open `report_by` rows as they are. How many rows it wrote or moved.
      */
@@ -145,7 +145,7 @@ final class DeadlineWatcher
                     $document->id, $invoiceId);
             }
 
-            if ($reporting && !in_array($document->status(DocumentStatus::REPORTING), [DocumentStatus::REPORTED, DocumentStatus::REJECTED], true)) {
+            if ($reporting && self::reportable($document, $meta) && !in_array($document->status(DocumentStatus::REPORTING), [DocumentStatus::REPORTED, DocumentStatus::REJECTED], true)) {
                 $issued = substr((string) ($invoice->issueDate ?? $row->issue_date), 0, 10);
                 $dueOn = (new \DateTimeImmutable($issued))->modify('+' . (int) $reportDays . ' days')->format('Y-m-d');
                 // A watch written under another report_days moves to the new day while open.
@@ -227,6 +227,10 @@ final class DeadlineWatcher
             return $this->holds->move($row, ['status' => HoldDeadlines::REJECTED]) ? 'rejected' : null;
         }
 
+        if (!self::reportable($document, $this->references->metadataFor($connection, (string) $row->commerce_source, (string) $row->order_local_id))) {
+            return $this->holds->move($row, ['status' => HoldDeadlines::VOID]) ? 'void' : null;
+        }
+
         $due = substr((string) $row->due_on, 0, 10);
 
         if ($today <= $due) {
@@ -236,6 +240,17 @@ final class DeadlineWatcher
         return $this->alert($connection, $row, ['status' => HoldDeadlines::MISSED, 'alerted_at' => $this->utc()], false, ReviewRequired::REPORT_STATUS_UNKNOWN,
             "efaktura.sk has not told that the tax authority accepted the report of invoice {$row->invoice_id} by {$due} (deadlines.report_days).",
             ['order_id' => (string) $row->order_local_id, 'invoice_id' => (string) $row->invoice_id, 'document_id' => (string) $row->document_id, 'due_on' => $due]);
+    }
+
+    /**
+     * Whether a report may come at all: only an e-invoice sent through the delivery service is reported (§ 85o ods. 9,
+     * LB-SK-EINV-REPORT).
+     *
+     * @param array<string, mixed> $meta the order's reference
+     */
+    private static function reportable(LegalDocument $document, array $meta): bool
+    {
+        return $document->format === LegalDocument::PEPPOL_BIS3 && ($meta['delivery_path'] ?? null) !== HoldDeadlines::ALTERNATIVE;
     }
 
     /** Whether a Peppol send's state is settled for the status watch: sent, failed, not deliverable or cancelled. */

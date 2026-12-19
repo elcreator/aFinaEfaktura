@@ -209,7 +209,10 @@ A new review fires `aFinaEfaktura.ReviewRaised` once, after its row is committed
   `ISSUE_DEADLINE_MISSED` once the due day ended in Bratislava. Each is raised once; an invoice issued meanwhile
   closes the row.
 - `report_by`, only when the seller set `deadlines.report_days`: `REPORT_STATUS_UNKNOWN` once the day ended without
-  a reported state. A rejected report is `REPORT_REJECTED`, raised by the inbound job.
+  a reported state. A rejected report is `REPORT_REJECTED`, raised by the inbound job. Only invoices sent through
+  Peppol are watched: the law has no report for one outside Peppol or on the alternative path, so such a row is
+  closed as void. The report itself is efaktura.sk's work, and handing it the invoice fulfils your duty
+  ([LB-SK-EINV-REPORT](legal-basis.md)); leave the setting empty unless your adviser tells you otherwise.
 - `status_by` of every Peppol send: `PEPPOL_STATUS_UNKNOWN` when efaktura.sk neither confirmed nor refused it within
   `peppol.status_alert_hours` (4). The poll's 14-day review stays as it was.
 
@@ -218,7 +221,7 @@ themselves.
 
 On its first run after the upgrade, the watch writes the rows of invoices already in flight, once per connection:
 `status_by` for each accepted send efaktura.sk has not settled yet, also one the poller has not found yet (from
-its send time), and, with `deadlines.report_days`, `report_by` for each issued document not yet reported (from its
+its send time), and, with `deadlines.report_days`, `report_by` for each Peppol invoice not yet reported (from its
 issue date). Rows already there stay; when `deadlines.report_days` changes, an open `report_by` moves to its issue
 date plus the new days (a closed row keeps its day; unsetting the setting leaves open rows as they are). Held orders already have their `issue_by` row from the hold. An interrupted
 pass runs again on the next run.

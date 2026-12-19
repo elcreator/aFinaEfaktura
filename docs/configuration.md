@@ -145,7 +145,7 @@ See [Issuing, sending and payments](invoicing.md#issuing-sending-and-payments) a
 | `peppol.status_alert_hours` | int, `4` | Hours after acceptance before an unconfirmed send raises `PEPPOL_STATUS_UNKNOWN` |
 | `send.cutoff_local` | time, `23:30` | After this local time no new Peppol invoice is created that day |
 | `deadlines.issue_days` | int, `15` | Days to issue a held invoice |
-| `deadlines.report_days` | int or null, `null` | Reporting days; null on purpose. See [Deadlines](invoicing.md#deadlines) |
+| `deadlines.report_days` | int or null, `null` | Days in which efaktura.sk should tell that the report of a Peppol invoice was accepted; null on purpose, as handing the invoice over fulfils the duty. See [Deadlines](invoicing.md#deadlines) |
 | `deadlines.alert_days_before` | int, `3` | Days before the issue deadline of a held invoice that raises `ISSUE_DEADLINE_NEAR` |
 | `original.max_wait_hours` | int, `24` | How long the package waits for the original document |
 | `evidence.fetch` | bool, `true` | Read delivery evidence after SENT and after the delivery ended |

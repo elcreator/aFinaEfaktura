@@ -42,6 +42,7 @@ it('comments the owner decisions where they are set', function () {
         ->and($source)->toContain('Owner decision (Q4')
         ->and($source)->toContain('Owner decision (Q5')
         ->and($source)->toContain('Owner decision (Q8')
-        ->and($source)->toContain('§ 85o ods. 11')
+        ->and($source)->toContain('§ 85o ods. 10')
+        ->and($source)->not->toContain('§ 85o ods. 11')
         ->and($source)->toContain('LB-SK-EINV-DEADLINE');
 });
