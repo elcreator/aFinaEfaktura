@@ -7,6 +7,13 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- EF17: needs aFina 0.1.81 or newer; on an older one the package registers nothing. Update aFina first and run its
+  migrations. With efaktura.sk as the only invoicing service nothing has to be set. Beside another one, set
+  `document_issuers.rules` in aFina, otherwise new orders wait for a person there.
+- EF17: from 2027-01-01 more orders wait for a person, because the Slovak e-invoice duty may apply to them: a foreign
+  buyer with Slovak ids, a Slovak buyer whose goods go abroad, domestic reverse charge, and every unknown decision even
+  with `peppol.block_on_unknown = false`. A seller outside Slovakia states `peppol.supplier_sk_vat_payer` (`false` when registered only under § 5),
+  and map `delivery:<ISO>` in `efaktura.tax_treatment` for countries you deliver to.
 - EF16: `orders.cancel_mode = auto` (the default) also credits sent invoices. An order with a cancelled status whose unpaid
   invoice Peppol delivered gets a credit note of the whole invoice, sent through Peppol (one credit from 2027). As with
   EF15 below, this is only for cancellations after the update: an order cancelled earlier, or not known to be cancelled
@@ -36,12 +43,19 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
+- Peppol eligibility from 2027-01-01 (EF17): what is uncertain is no longer a definite "no" (rules version
+  `sk-2026-12-19`, LB-SK-EINV-DUTY). Before that date nothing changes.
 - Review queue (EF10b): the free-text reason of a recheck that leaves a hold open is no longer in the review's details
   (seen in aFina's Reviews tab and by agents) but in a new audit column `efaktura_reviews.recheck_reason`; the
   migration moves reasons already stored in details there.
 
 ### Added
 
+- One invoicing service per order (EF17): the package asks aFina before it issues, at every attempt and by hand. Another
+  service's order ends with `skipped: other_issuer` and nothing is sent to efaktura.sk; an undecided one waits with aFina's
+  code. From 2027-01-01 efaktura.sk claims the orders the Slovak e-invoice duty covers, whatever the rules say. A refund of
+  another service's order is acknowledged. New review `CHOSEN_NOT_PEPPOL` for an order given to efaktura.sk that it does not
+  issue under `invoice.scope = peppol_only`.
 - Automatic credit note for a cancelled order (EF16, owner decision 2026-12-19): the unpaid invoice that Peppol delivered
   (`SENT`) is taken back by one credit note with all its lines, discounts and VAT rates, recorded in K44 as `corrects` the
   invoice and sent through Peppol. A send on its way is waited for. It stops for a person (`CANCEL_SENT_INVOICE` with a

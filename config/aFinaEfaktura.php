@@ -114,8 +114,10 @@ return [
     ],
 
     'peppol' => [
+        // true: registered for VAT under § 4, 4b or 4c; false: not registered, or only under § 5 (no e-invoice duty).
         'supplier_sk_vat_payer' => null,
         'excluded_scenarios' => [],
+        // No effect from 2027-01-01: while the e-invoice duty may apply, a person always decides.
         'block_on_unknown' => true,
         // Owner decision (Q3, 2026-12-08), a fixed rule with no option: a buyer not on Peppol is put on hold with a
         // notification, a deadline and a required operator action. Never a silent PDF, never a second invoice.

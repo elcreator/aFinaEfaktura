@@ -67,6 +67,19 @@ The decision is `true`, `false` or `unknown`, with its reasons, the time and `ru
 The IČO never decides. A person with a DIČ is left to a person: with `peppol.block_on_unknown` (the default), an
 unknown decision stops the order for review (`PEPPOL_ELIGIBILITY_UNKNOWN`).
 
+From 2027-01-01, when the Slovak e-invoice duty starts ([LB-SK-EINV-DUTY](legal-basis.md)), the decision is stricter,
+because a wrong "no" would break the law. The day is the day of the decision in the connection's `timezone`:
+
+- A buyer billed abroad with a Slovak DIČ, IČ DPH or IČO, or whose goods go to Slovakia, is unknown
+  (`buyer_foreign_sk_signs`) instead of a definite "no": it may have its seat or a branch there. An IČO at a Czech
+  address is taken for a Czech one.
+- A Slovak buyer whose goods go to another country, or to one nobody can read, is unknown (`delivery_foreign`,
+  `delivery_country_unknown`) until the place of supply is confirmed: map `delivery:<ISO>` in `efaktura.tax_treatment`.
+- Reverse charge between two Slovak companies is unknown (`reverse_charge_domestic`), as is a seller outside
+  Slovakia until `peppol.supplier_sk_vat_payer` says how it is registered (`seller_registration_unknown`).
+- A seller registered only under § 5 has no duty: set `peppol.supplier_sk_vat_payer` to `false`.
+- `peppol.block_on_unknown = false` has no effect any more: an unknown decision always waits for a person.
+
 The buyer's participant is the DIČ under scheme `0245` on live and `9915` on test, never the IČO or the IČ DPH.
 `Peppol\RecipientLookup` asks efaktura.sk whether it is registered. The answer is `found`, `not_registered`, or
 `unknown` when the directory is unavailable or efaktura.sk fails. Refused credentials, limits and quota fail as
@@ -75,6 +88,38 @@ DIČ; `unknown` is never kept, and a check asked for again drops the kept answer
 `peppol.lookup_retry_minutes` have passed since that delivery's first failed lookup, a person decides
 (`PEPPOL_LOOKUP_UNAVAILABLE`). The caller keeps that time (`LookupDeferred::$firstTriedAt`); the cache never
 decides it, and each order has its own window. Nothing is issued blind.
+
+## One invoicing service per order
+
+aFina gives every order to one invoicing service, so a shop with several of them never invoices an order twice. This
+package asks aFina before it sends the first request for an invoice, again at every attempt, and when an invoice is issued
+by hand. The rules are aFina's (`document_issuers.rules`); with efaktura.sk as the only service nothing has to be set.
+
+What efaktura.sk answers about an order, from local data only:
+
+| Peppol decision | From 2027 | Before 2027 |
+|---|---|---|
+| expected | must issue here, whatever the rules say | can issue |
+| unknown | a person decides: the duty may apply | a person decides while `peppol.block_on_unknown`, else as "not expected" |
+| not expected, `invoice.scope = all` | can issue | can issue |
+| not expected, `invoice.scope = peppol_only` | does not issue | does not issue |
+
+An exempt supply and one confirmed by a `delivery:<ISO>` mapping can be issued here but are not a duty. When routing cannot
+tell which connection sells, the answers of all of them are combined, and a difference is left to a person.
+
+- **Another service's order** ends with the receipt `skipped: other_issuer`. Nothing is sent to efaktura.sk, and an
+  open hold of the order is closed. `efaktura:invoice` and `efaktura.invoice.issue` refuse it with aFina's message.
+- **An undecided order** waits with aFina's own code, such as `ISSUER_MAY_BE_REQUIRED`, and aFina keeps the review. It goes on
+  by itself when the order is completed, the rules change or a person chooses a service there.
+- **An order a person gave to efaktura.sk** counts as expected when only a judgement was missing, such as Slovak ids on
+  a foreign address. Missing data, such as the DIČ, still stops it. If efaktura.sk would not issue it at all under
+  `peppol_only`, the review `CHOSEN_NOT_PEPPOL` says so, because no other service will.
+- **An invoice that exists here** needs no permission: payments, sending, credit notes, the storno and cancellations go on.
+- **A create without an answer** is sent again only while the order is efaktura.sk's. If another service has a document of
+  it too, the create is only looked up, until it is found or proven absent.
+
+`efaktura:poll` compares every minute what these answers depend on (settings, connections, tax treatment mappings, the start
+of the duty). After a change aFina decides the waiting orders again.
 
 ## Issuing, sending and payments
 
@@ -196,7 +241,7 @@ money of:
   cancelled). Without an invoice the refund waits on the order (`AWAITING_INVOICE`; a refund delivered before its
   capture is credited once the invoice is recorded). Only an order that can never be invoiced here is
   `{skipped: no_invoice, reason}`: of another environment (`other_environment`) or pinned to another connection
-  (`other_connection`). A cancelled, deleted or vanished order (`order_not_found`), a buyer outside Peppol under
+  (`other_connection`), or of an order that another invoicing service issues for (`other_issuer`). A cancelled, deleted or vanished order (`order_not_found`), a buyer outside Peppol under
   `invoice.scope = peppol_only` or routing to another connection by the current rules (`routed_elsewhere`) may
   still change, and an invoice worker that read the order before it changed may still create its invoice, so these
   wait too (the reason is named in the park). A refund parked longer than `refunds.no_invoice_review_days` (30; never

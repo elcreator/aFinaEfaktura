@@ -19,6 +19,7 @@ follows its status through webhooks. It talks to the shop only through aFina.
 - [Plans, calls and Peppol credits](docs/connection.md#plans-calls-and-peppol-credits).
 - [Routing](docs/routing-and-mappings.md#routing), [buyer](docs/routing-and-mappings.md#buyer), [lines](docs/routing-and-mappings.md#lines) and [mappings](docs/routing-and-mappings.md#mappings).
 - [Tax and the invoice](docs/invoicing.md#tax-and-the-invoice) and [Peppol eligibility](docs/invoicing.md#peppol-eligibility-and-the-recipient).
+- [One invoicing service per order](docs/invoicing.md#one-invoicing-service-per-order), beside other invoicing packages.
 - [Issuing, sending and payments](docs/invoicing.md#issuing-sending-and-payments).
 - [Refunds and cancelled orders](docs/invoicing.md#refunds-and-cancelled-orders).
 - [Webhooks and statuses](docs/webhooks-and-review.md#webhooks-and-statuses) and the [review queue](docs/webhooks-and-review.md#review-queue).

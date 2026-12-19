@@ -62,7 +62,7 @@ Mappings are kept per connection in aFina (its manager, or the agent tools `afin
 | Domain | Keys | Value |
 |---|---|---|
 | `efaktura.vat_rate` | `rate:<percent>`, `code:<tax code>`, `shipping`, `*` | `{"vat_rate": "23"}`, one of `tax.allowed_rates` |
-| `efaktura.tax_treatment` | `country:<ISO>`, `*` | `{"tax_treatment": "…", "exemption_reason": "…"}` |
+| `efaktura.tax_treatment` | `country:<ISO>` (billing), `delivery:<ISO>` (a Slovak buyer whose goods go to that country; wins), `*` | `{"tax_treatment": "…", "exemption_reason": "…"}` |
 | `efaktura.payment_method` | the shop's method code, `kind:<kind>`, `*` | `{"payment_method": "…"}` |
 | `efaktura.language` | `<lang>` in lower case with `-` (`sk`, `en-us`), `*` | `{"language": "sk"}` |
 | `efaktura.unit` | `sku:<sku>`, `*` | `{"unit": "ks"}` |
