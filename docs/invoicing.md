@@ -254,7 +254,7 @@ and the order gets no second invoice from the package.
 | `status_unknown` | efaktura.sk shows a status the package does not know as unpaid |
 | `order_restored`, `order_gone` | The order was active again, deleted or gone right before the storno |
 | `not_recorded` | The invoice has no K44 document |
-| `cancelled_before_update` | The order may have been cancelled before the package began to cancel invoices itself, see below. Given only when none of the other reasons applies |
+| `cancelled_before_update` | The order may have been cancelled before the package began to cancel and credit invoices itself, see below. Given only when none of the other reasons applies |
 | `refused` | efaktura.sk refused the storno; `code` is its answer |
 
 - An order that is deleted or gone from the shop is not a cancellation: it always gets the review.
@@ -283,7 +283,7 @@ one credit note:
 
 `auto` issues nothing and raises `CANCEL_SENT_INVOICE` with the `reason`: those of the storno that apply (`payment`,
 `payment_pending`, `payments_unread`, `changed`, `status_unknown`, `order_restored`, `order_gone`, `not_recorded`, `refused`,
-`send_unclear`), and
+`send_unclear`, `cancelled_before_update`), and
 
 | `reason` | Why |
 |---|---|
@@ -300,10 +300,11 @@ one credit note:
   invoice's whole total where refunds reserve theirs, so together they never pass the invoice.
 - **A lost answer.** A credit note that may be issued is always brought to its end, also when the order is active again: the
   same request under the same key, then a look at the credit notes of the invoice. One proven not sent starts over with
-  every check.
+  every check, also the one for `cancelled_before_update`. The rule stops
+  a new credit note only: one that is issued is still recorded and sent.
 
-Each review is raised once per cancellation; a later update of the order does not raise it again and cancels nothing a
-person decided to keep.
+Each review is raised once per cancellation; a later update of the order does not raise it again and cancels or credits
+nothing a person decided to keep.
 
 An order event is what starts it, also an edit long after the cancellation, and aFina does not tell when an order was
 cancelled. So the package keeps since when it does this: its migration stores the time once (`efaktura_starts`, UTC)
@@ -316,8 +317,9 @@ be newer:
   (`seen_open`). A status that `orders.cancelled_statuses` lists by now is no proof.
 
 Anything else is the review with the reason `cancelled_before_update` (`CANCEL_UNSENT_INVOICE`, or `CANCEL_SENT_INVOICE`
-for a sent invoice), also when no time is stored: the package then asks about every cancellation. An order that becomes active again and is cancelled anew is a new cancellation. On a new
-installation nothing is older than the start, as every invoice is issued after it.
+for a sent invoice), also when no time is stored: the package then asks about every cancellation. An order that becomes
+active again and is cancelled anew is a new cancellation. On a new installation nothing is older than the start, as every
+invoice is issued after it.
 
 Two settings changed later act on newer cancellations too: with `cancel_mode` set to `auto`, or a status added to
 `orders.cancelled_statuses`, an order cancelled between the update and that change has its unpaid invoice cancelled or

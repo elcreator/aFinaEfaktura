@@ -13,8 +13,8 @@ use Elcreator\aFinaEfaktura\Support\Clock;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Whether an order was cancelled after the package began to act on cancellations itself (the time its migration
- * stored in `efaktura_starts`). An older cancellation is a person's: aFina does not tell when an order was cancelled,
+ * Whether an order was cancelled after the package began to act on cancellations itself, by storno or credit note (the
+ * time its migration stored in `efaktura_starts`). An older cancellation is a person's: aFina does not tell when an order was cancelled,
  * and an order event proves nothing, as an order cancelled long ago can be edited today. So it is new only when
  *
  * - the order itself was created after the start, or

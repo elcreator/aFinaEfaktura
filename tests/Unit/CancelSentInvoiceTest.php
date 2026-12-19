@@ -67,6 +67,27 @@ beforeEach(function () {
     $this->creditPosts = fn (): array => array_values(array_filter($this->fake->calls('POST', 'invoices'), static fn ($r) => ($r->body['type'] ?? null) === 'credit_note'));
     // Someone works in efaktura.sk: the document carries no order number.
     $this->byHand = fn (array $o): array => json_decode(efakturaFake($this->fake, 'POST', 'invoices', $o + array_diff_key(efakturaInvoiceBody(), ['order_number' => true]))->body, true)['data'];
+    // From now on the order (of 09:00, invoiced and sent at 10:00) may have been cancelled before the update; it is 12:00.
+    $this->old = function (): void {
+        efakturaCancellationStart('2026-12-08 11:00:00');
+        efakturaTravel($this->fake, 7200);
+    };
+    $this->askedOnce = function (DeliveryOutcome $outcome, int $posts = 0): void {
+        $again = ($this->event)();
+        $this->s['reviews']->dismiss((int) $outcome->receipt['review_id'], 'manager:1', 'kept');
+        $later = ($this->event)();
+
+        expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+            ->and($outcome->receipt)->toMatchArray(['review' => 'CANCEL_SENT_INVOICE', 'reason' => 'cancelled_before_update'])
+            ->and(($this->details)()['reason'])->toBe('cancelled_before_update')
+            ->and([$again->receipt['skipped'], $later->receipt['skipped']])->toBe(['decided', 'decided'])
+            ->and(DB::table('efaktura_reviews')->count())->toBe(1)
+            ->and(($this->creditPosts)())->toHaveCount($posts)
+            ->and(($this->credits)())->toBe([])
+            ->and($this->fake->calls('PATCH'))->toBe([])
+            ->and(DB::table(CreditNotes::TABLE)->where('status', '!=', CreditNotes::FAILED)->count())->toBe(0)
+            ->and(($this->meta)())->not->toHaveKey('void');
+    };
     // Cancels with $hook run when the order's payments are read, the last check before the credit note is reserved.
     $this->cancelWith = function (Closure $hook): array {
         $s = $this->s;
@@ -536,4 +557,132 @@ it('credits nothing when the order is taken back right before, and decides the n
     expect($restored)->toMatchArray(['review' => 'CANCEL_SENT_INVOICE', 'reason' => 'order_restored'])
         ->and(($this->credits)())->toBe([])
         ->and(($this->cancel)()->receipt)->toMatchArray(['credited' => true]);
+});
+
+// ---- Cancelled before the update ----------------------------------------------------------------------------
+
+it('asks a person once about the sent invoice of an order that may have been cancelled before the update', function (bool $stored) {
+    ($this->sent)();
+    ($this->old)();
+    $stored || efakturaCancellationStart(null);
+
+    ($this->askedOnce)(($this->cancel)());
+})->with(['cancelled long ago, edited now' => true, 'no start stored' => false]);
+
+it('asks about an old cancelled order once its invoice send is settled', function (string $case) {
+    $case === 'on its way' ? $this->fake->switch('peppol_settle_seconds', 7500) : $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'peppol/send/*');
+    ($this->sent)();
+    $first = $case === 'lost answer' ? ($this->cancel)() : null;
+    ($this->old)();
+    $first ??= ($this->cancel)();
+    $reviews = ($this->open)();
+    efakturaTravel($this->fake, 600);
+
+    expect($first->kind)->toBe($case === 'on its way' ? DeliveryOutcome::PARKED : DeliveryOutcome::RETRY)
+        ->and($reviews)->toBe([]);
+    ($this->askedOnce)(($this->event)());
+    expect($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
+})->with(['on its way', 'lost answer']);
+
+it('asks about an old cancelled order when the send window opens', function () {
+    ($this->sent)();
+    ($this->old)();
+    efakturaFreeze($this->fake, '2026-12-08T22:45:00Z'); // 23:45 in Bratislava
+    $late = ($this->cancel)();
+    efakturaFreeze($this->fake, '2026-12-08T23:10:00Z');
+
+    expect($late->kind)->toBe(DeliveryOutcome::RETRY);
+    ($this->askedOnce)(($this->event)());
+});
+
+it('asks about an old cancelled order when a credit note proven not sent starts over', function () {
+    ($this->sent)();
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'invoices');
+    $limited = ($this->cancel)();
+    ($this->old)();
+
+    expect($limited->kind)->toBe(DeliveryOutcome::RETRY);
+    ($this->askedOnce)(($this->event)(), 1);
+});
+
+it('asks about an old cancelled order when a run crashed before it sent anything', function (bool $reserved) {
+    $invoice = ($this->sent)();
+    $s = $this->s;
+    $s['orderRefs']->claimCredit($s['connection'], EFAKTURA_TEST_SOURCE, '1001', 'crashed', $s['clock']->now(), $s['clock']->now());
+    $reserved && $s['creditNotes']->reserve($s['connection'], new RefundPart(EFAKTURA_TEST_SOURCE, '1001', new Money(12300, 'EUR'), $s['clock']->now(), SentInvoiceCredits::ref($invoice['id']),
+        null, '', cancellation: true), $invoice['id'], 12300, static fn () => ['type' => 'credit_note']);
+    ($this->old)();
+    $outcome = ($this->cancel)();
+
+    if ($reserved) {
+        expect($outcome->kind)->toBe(DeliveryOutcome::RETRY); // gives the reserved request up first
+        $outcome = ($this->event)();
+    }
+
+    ($this->askedOnce)($outcome);
+})->with(['the request was reserved' => true, 'only the claim was taken' => false]);
+
+it('finishes a credit note that began, though the order is not known to be cancelled after the update', function (string $case) {
+    $invoice = ($this->sent)();
+    match ($case) {
+        'issued, answer lost' => $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices'),
+        'issued, its key no longer kept' => $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices'),
+        'issued, not sent' => $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*'),
+    };
+    $first = ($this->cancel)();
+    ($this->old)();
+    $case === 'issued, its key no longer kept' && efakturaTravel($this->fake, 25 * 3600);
+    $outcome = ($this->event)();
+    $credits = ($this->credits)();
+
+    expect($first->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($outcome->receipt)->toMatchArray(['credited' => true, 'sent' => 'queued'])
+        ->and($credits)->toHaveCount(1)
+        ->and($credits[0]['original_invoice_id'])->toBe($invoice['id'])
+        ->and($this->fake->invoice($credits[0]['id'])['peppol_status'])->not->toBe('not_sent')
+        ->and(($this->meta)()['void'])->toMatchArray(['state' => 'done', 'settled' => true, 'credit_note' => $credits[0]['id']])
+        ->and(($this->open)())->toBe([])
+        ->and(($this->event)()->receipt)->toMatchArray(['skipped' => 'invoice_credited']);
+})->with(['issued, answer lost', 'issued, its key no longer kept', 'issued, not sent']);
+
+it('credits by itself for an old order it saw open after the start', function (string $seen) {
+    ($this->sent)();
+    ($this->old)();
+    $first = null;
+
+    if ($seen === 'right before the credit note') {
+        // The event read the order as cancelled; the shop has it active again by now.
+        $s = $this->s;
+        $first = (new OrderCancellations($s['orderRefs'], $s['reviews'], $s['voider'], $s['sentCredits'], $s['settings'], $s['cancellationStart']))
+            ->cancelled($s['connection'], EFAKTURA_TEST_SOURCE, '1001', $s['client'], true);
+    } else {
+        $seen === 'taken back after the review' && $first = ($this->cancel)()->receipt;
+        ($this->order)(4);
+        ($this->event)();
+    }
+
+    $kept = ($this->meta)()['seen_open'] ?? null;
+    efakturaTravel($this->fake, 60);
+
+    expect($first['reason'] ?? null)->toBe(['at an event' => null, 'taken back after the review' => 'cancelled_before_update', 'right before the credit note' => 'order_restored'][$seen])
+        ->and($kept['status'] ?? null)->toBe(4)
+        ->and(($this->cancel)()->receipt)->toMatchArray(['credited' => true, 'sent' => 'queued'])
+        ->and(($this->credits)())->toHaveCount(1);
+})->with(['at an event', 'taken back after the review', 'right before the credit note']);
+
+it('credits by itself for an order created after the start', function () {
+    efakturaCancellationStart('2026-12-08 08:59:59');
+    ($this->sent)(['createdAt' => '2026-12-08T09:00:00.000Z']);
+
+    expect(($this->meta)())->not->toHaveKey('seen_open')
+        ->and(($this->cancel)()->receipt)->toMatchArray(['credited' => true]);
+});
+
+it('tells the more telling reason of an old cancelled order with a sent invoice first', function () {
+    ($this->sent)();
+    ($this->old)();
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(12300, 'p1')];
+
+    expect(($this->cancel)()->receipt)->toMatchArray(['review' => 'CANCEL_SENT_INVOICE', 'reason' => 'payment'])
+        ->and(($this->credits)())->toBe([]);
 });

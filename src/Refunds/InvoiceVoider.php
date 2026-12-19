@@ -304,8 +304,9 @@ final class InvoiceVoider
     }
 
     /**
-     * The order as the shop has it now: null while it is still cancelled and nobody paid or is paying for it, else the
-     * `reason` why its invoice is not the package's to take back. Also asked before a sent invoice is credited.
+     * The order as the shop has it now: null while it is still cancelled, provably since the package acts on it
+     * (CancellationStart), and nobody paid or is paying for it, else the `reason` why its invoice is not the package's
+     * to take back. Also asked before a sent invoice is credited.
      *
      * @throws EfakturaException
      */

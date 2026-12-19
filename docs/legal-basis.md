@@ -263,7 +263,7 @@ All entries were checked on 2026-12-08 against these sources. The research was d
   credited in full instead (owner decision 2026-12-19): a new document that names the original, with the original's supply
   date and its own issue date, issued as soon as the cancellation is processed, so well within the 15 days of § 73 ods. 1
   písm. e); no deadline is stamped. A cancellation held on the review `CANCEL_SENT_INVOICE` is for a person to correct
-  within that period. **Unverified** with an accountant: that the cancellation of the order is the decisive fact of § 25
+  within that period; with the reason `cancelled_before_update` the order may be older and the period over already. **Unverified** with an accountant: that the cancellation of the order is the decisive fact of § 25
   ods. 1 also when nothing was supplied, and the supply date of such a credit note.
 - **Version relied on:** consolidated texts from 2026-01-01 and 2027-01-01.
 - **Checked:** 2026-12-08, by aFinaFakturoid's entries LB-SK-VAT-25-1, LB-SK-VAT-71-2, LB-SK-VAT-73-1E,

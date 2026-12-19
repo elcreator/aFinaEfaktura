@@ -41,6 +41,8 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *   refunds' own ledger, so the two never add up past the invoice.
  * - The claim carries the token of the run that took it. A run that finds its token gone, or a reserved request that
  *   was never sent (a crash), sends nothing: every check runs again.
+ * - An order that may have been cancelled before the package did this itself is a person's (CancellationStart): one of
+ *   those checks, as a credit note sent through Peppol cannot be taken back. It stops a new credit note only.
  * - Once the request may have landed it is brought to its end whatever becomes of the order: the same request under the
  *   same `Idempotency-Key`, then a look at the invoice's credit notes (CreditNoteIssuer).
  * - The claim stays for good: the credited invoice is never paid, sent or credited again.
