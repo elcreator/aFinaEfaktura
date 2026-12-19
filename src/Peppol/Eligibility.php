@@ -33,7 +33,8 @@ use Elcreator\aFinaEfaktura\Tax\TaxTreatment;
  *
  * From DUTY_FROM (§ 85o ods. 2, LB-SK-EINV-DUTY) the decision says whether the law requires the e-invoice, so what only
  * looks like a "no" or a "yes" is unknown (JUDGED): a foreign payer with Slovak signs, a Slovak buyer's goods that go
- * abroad, goods that go nobody knows where, reverse charge with a Slovak buyer, a seller with its seat abroad.
+ * abroad, goods that go nobody knows where, reverse charge with a Slovak buyer, a seller with its seat abroad, and facts
+ * that contradict each other (doubts()).
  */
 final class Eligibility
 {
@@ -46,10 +47,11 @@ final class Eligibility
     public const COVERED_TYPES = ['invoice', 'credit_note', 'debit_note'];
 
     public const NOT_EXPECTED = ['seller_not_vat_payer', 'seller_not_sk', 'buyer_person', 'buyer_foreign', 'reverse_charge', 'oss', 'excluded_scenario', 'proforma'];
-    public const UNKNOWN = ['seller_vat_status_unknown', 'seller_country_unknown', 'buyer_country_unknown', 'buyer_dic_missing', 'buyer_dic_invalid', 'buyer_type_unclear', 'document_type_unknown', ...self::JUDGED];
+    public const UNKNOWN = ['seller_vat_status_unknown', 'seller_country_unknown', 'buyer_country_unknown', 'buyer_dic_missing', 'buyer_dic_invalid', 'buyer_type_unclear', 'document_type_unknown', 'seller_vat_status_unclear', ...self::JUDGED];
 
     /** Unknown from DUTY_FROM on, and no missing data: a person who gives the order to efaktura.sk settles them. */
-    public const JUDGED = ['buyer_foreign_sk_signs', 'delivery_foreign', 'delivery_country_unknown', 'reverse_charge_domestic', 'seller_registration_unknown'];
+    public const JUDGED = ['buyer_foreign_sk_signs', 'delivery_foreign', 'delivery_country_unknown', 'reverse_charge_domestic', 'seller_registration_unknown',
+        'buyer_country_unclear', 'buyer_vat_id_unclear', 'supply_vat_unknown'];
 
     public const DOMESTIC_B2B = 'domestic_b2b';
     /** From DUTY_FROM: sent through Peppol as before, but the law does not require it (§ 85o ods. 2: §§ 28 to 43 and 47). */
@@ -73,14 +75,35 @@ final class Eligibility
         $seller = SellerFacts::of($connection);
         $buyer = $this->buyers->build($connection, $order);
         $delivery = $this->deliveryCountry($connection, $order);
-        $plain = $this->decide($connection, $seller, $buyer, new TaxTreatment(), $documentType, $at, $delivery);
+        $plain = $this->decide($connection, $seller, $buyer, new TaxTreatment(), $documentType, $at, $delivery, $this->doubts($connection, $order, $buyer, new TaxTreatment(), $at));
 
         // A definite "no" (a person, a foreign buyer) stands even where the treatment mapping would refuse the order.
         if ($plain->expected === false) {
             return $plain;
         }
 
-        return $this->decide($connection, $seller, $buyer, $this->tax->treatment($connection, $order, $buyer, $seller), $documentType, $at, $delivery);
+        $treatment = $this->tax->treatment($connection, $order, $buyer, $seller);
+
+        return $this->decide($connection, $seller, $buyer, $treatment, $documentType, $at, $delivery, $this->doubts($connection, $order, $buyer, $treatment, $at));
+    }
+
+    /**
+     * What from DUTY_FROM on keeps an order undecided and shows only in the order itself: no customer at all, a billing
+     * country whose code and name differ, a supply to Slovakia taxed as usual of which no line has VAT.
+     *
+     * @return list<string>
+     */
+    public function doubts(Connection $connection, OrderSnapshot $order, Buyer $buyer, TaxTreatment $treatment, \DateTimeImmutable $at): array
+    {
+        if (!$this->dutyActive($connection, $at)) {
+            return [];
+        }
+
+        return array_values(array_filter([
+            $order->customer === null && !$buyer->isCompany ? 'buyer_type_unclear' : null,
+            BuyerPayload::countryDisputed($order, (array) $this->settings->get($connection, 'buyers.country_map', [])) ? 'buyer_country_unclear' : null,
+            $buyer->country === 'SK' && $treatment->kind === TaxTreatment::STANDARD && $this->tax?->chargesVat($connection, $order) === false ? 'supply_vat_unknown' : null,
+        ]));
     }
 
     /** Whether the order's day counts under the mandatory regime. The order says no day of supply: the day asked counts. */
@@ -96,9 +119,10 @@ final class Eligibility
     public function certainNo(Connection $connection, OrderSnapshot $order, \DateTimeImmutable $at): ?PeppolDecision
     {
         $ids = BuyerIds::of($order->customer);
-        $consumer = ($order->customer !== null || $order->billingAddress !== null) && !BuyerPayload::isCompany($order)
+        $duty = $this->dutyActive($connection, $at);
+        $consumer = ($order->customer !== null || (!$duty && $order->billingAddress !== null)) && !BuyerPayload::isCompany($order)
             && $ids->dic === null && $ids->icDph === null;
-        $reasons = array_values(array_intersect([...$this->seller($connection, SellerFacts::of($connection), $this->dutyActive($connection, $at)), ...($consumer ? ['buyer_person'] : [])],
+        $reasons = array_values(array_intersect([...$this->seller($connection, SellerFacts::of($connection), $duty), ...($consumer ? ['buyer_person'] : [])],
             self::NOT_EXPECTED));
 
         return $reasons === [] ? null : new PeppolDecision(false, $reasons, $at);
@@ -117,17 +141,23 @@ final class Eligibility
         return BuyerPayload::deliveryCountry($order, (array) $this->settings->get($connection, 'buyers.country_map', []));
     }
 
-    /** @param string|null $delivery the country the goods go to; null: nothing is shipped, '' not known */
-    public function decide(Connection $connection, SellerFacts $seller, Buyer $buyer, TaxTreatment $treatment, string $documentType, \DateTimeImmutable $at, ?string $delivery = null): PeppolDecision
+    /**
+     * @param string|null $delivery the country the goods go to; null: nothing is shipped, '' not known
+     * @param list<string> $doubts doubts() of the order
+     */
+    public function decide(Connection $connection, SellerFacts $seller, Buyer $buyer, TaxTreatment $treatment, string $documentType, \DateTimeImmutable $at, ?string $delivery = null, array $doubts = []): PeppolDecision
     {
         $duty = $this->dutyActive($connection, $at);
         $signs = $duty && self::slovakSigns($buyer, $delivery);
         // Shipped, but not known where: a foreign buyer may get the goods in Slovakia, a Slovak one abroad.
         $unplaced = $duty && $delivery === '';
-        $reasons = [...$this->seller($connection, $seller, $duty), ...self::buyer($buyer, $duty, $signs, $unplaced),
+        $unsure = $unplaced || in_array('buyer_country_unclear', $doubts, true);
+        $buyerReasons = self::buyer($buyer, $duty, $signs, $unsure);
+        $reasons = [...$this->seller($connection, $seller, $duty),
+            ...(in_array('buyer_type_unclear', $doubts, true) ? array_diff($buyerReasons, ['buyer_person']) : $buyerReasons),
             // Mapped by the countries, which are what is in doubt here.
-            ...($signs || $unplaced ? [] : $this->supply($connection, $treatment, $buyer, $duty, $delivery)),
-            ...($unplaced ? ['delivery_country_unknown'] : []), ...self::document($documentType)];
+            ...($signs || $unsure || ($duty && $buyer->country === null) ? [] : $this->supply($connection, $treatment, $buyer, $duty, $delivery)),
+            ...($unplaced ? ['delivery_country_unknown'] : []), ...$doubts, ...self::document($documentType)];
         $no = array_values(array_intersect($reasons, self::NOT_EXPECTED));
         $missing = array_values(array_intersect($reasons, self::UNKNOWN));
 
@@ -174,7 +204,11 @@ final class Eligibility
         $override = $this->settings->get($connection, 'peppol.supplier_sk_vat_payer');
 
         if (is_bool($override)) {
-            return $override ? [] : ['seller_not_vat_payer'];
+            return match (true) {
+                !$override => ['seller_not_vat_payer'],
+                $duty && $seller->vatPayer === false => ['seller_vat_status_unclear'],
+                default => [],
+            };
         }
 
         // With an establishment in Slovakia a foreign company is registered under § 4, like a Slovak one.
@@ -190,12 +224,12 @@ final class Eligibility
     }
 
     /** @return list<string> */
-    private static function buyer(Buyer $buyer, bool $duty, bool $signs, bool $unplaced): array
+    private static function buyer(Buyer $buyer, bool $duty, bool $signs, bool $unsure): array
     {
         $dic = $buyer->ids->dic;
         $reasons = [];
 
-        if ($buyer->country !== null && $buyer->country !== 'SK' && ($signs || !$unplaced)) {
+        if ($buyer->country !== null && $buyer->country !== 'SK' && ($signs || !$unsure)) {
             $reasons[] = $signs ? 'buyer_foreign_sk_signs' : 'buyer_foreign';
         }
 
@@ -213,13 +247,21 @@ final class Eligibility
             $reasons[] = 'buyer_dic_missing';
         } elseif (preg_match(ParticipantId::DIC, $dic) !== 1) {
             $reasons[] = 'buyer_dic_invalid';
+        } elseif ($duty && $buyer->country === 'SK' && array_diff(self::vatIds($buyer), ['SK' . $dic, $dic]) !== []) {
+            $reasons[] = 'buyer_vat_id_unclear'; // such as a foreign one: the buyer may be the foreign company
         }
 
         return $reasons;
     }
 
+    /** @return list<string> */
+    private static function vatIds(Buyer $buyer): array
+    {
+        return array_values(array_filter([BuyerIds::normalized($buyer->ids->icDph), BuyerIds::normalized($buyer->ids->taxIdAsVatId)]));
+    }
+
     /**
-     * Whether a buyer billed abroad may be established in Slovakia (§ 85o ods. 3): a Slovak IČ DPH, a DIČ of 10 digits, an
+     * Whether a buyer billed abroad may be established in Slovakia (§ 85o ods. 3): a Slovak IČ DPH (also without `SK`), a DIČ of 10 digits, an
      * IČO of 8 digits, or goods that go to Slovakia. An id that the buyer's foreign VAT id explains is none, nor is the IČO
      * of a Czech address: Czech and Slovak numbers look the same.
      */
@@ -230,11 +272,11 @@ final class Eligibility
         }
 
         $ids = $buyer->ids;
-        $vatIds = array_filter([BuyerIds::normalized($ids->icDph), BuyerIds::normalized($ids->taxIdAsVatId)]);
+        $vatIds = self::vatIds($buyer);
         $foreign = array_filter($vatIds, static fn (string $id) => preg_match('~^(?!SK)[A-Z]{2}~', $id) === 1);
 
         return $delivery === 'SK'
-            || array_filter($vatIds, static fn (string $id) => str_starts_with($id, 'SK')) !== []
+            || array_filter($vatIds, static fn (string $id) => preg_match('~^(?:SK|\d{10}$)~', $id) === 1) !== []
             || ($ids->dic !== null && preg_match(ParticipantId::DIC, $ids->dic) === 1 && array_filter($foreign, static fn (string $id) => substr($id, 2) === $ids->dic) === [])
             || ($ids->ico !== null && $foreign === [] && $buyer->country !== 'CZ');
     }

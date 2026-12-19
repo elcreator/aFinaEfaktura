@@ -20,14 +20,14 @@ use Elcreator\aFinaEfaktura\Tax\SellerFacts;
 
 /**
  * Tells aFina when what EfakturaIssuer::accepts() answers from has changed, so undecided orders are decided again: the
- * settings and connections, the tax treatment mappings, and the start of the legal duty. Settings live in config files that
+ * settings and connections, the tax mappings, and the start of the legal duty. Settings live in config files that
  * tell nobody, so efaktura:poll compares them every minute with what it saw last.
  */
 final class AnswerWatch
 {
     /** The settings accepts() reads, with a connection's overrides. */
     private const SETTINGS = ['invoice.scope', 'peppol.supplier_sk_vat_payer', 'peppol.excluded_scenarios', 'peppol.block_on_unknown', 'buyers.country_map',
-        'buyers.derive_dic_from_vat', 'orders.commerce_source', 'tax.treatments', 'timezone'];
+        'buyers.derive_dic_from_vat', 'orders.commerce_source', 'tax.treatments', 'tax.allowed_rates', 'timezone'];
 
     public function __construct(
         private readonly DocumentIssuers $issuers,
@@ -85,15 +85,15 @@ final class AnswerWatch
         return hash('sha256', json_encode([Eligibility::RULES_VERSION, $state], JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR) ?: '');
     }
 
-    /** @return list<array{string, string, mixed}> every mapping the answers depend on */
+    /** @return list<array{string, string, string, mixed}> every mapping the answers depend on */
     private function mapped(string $connectionId, string $environment): array
     {
         $all = [];
         $cursor = null;
 
         do {
-            $page = $this->mappings->page($connectionId, $environment, MappingRepository::MAX_PAGE, [MappingDomains::TAX_TREATMENT], $cursor);
-            array_push($all, ...array_map(static fn (MappingValue $m) => [$m->sourceKey, $m->source, $m->value], $page->items));
+            $page = $this->mappings->page($connectionId, $environment, MappingRepository::MAX_PAGE, [MappingDomains::TAX_TREATMENT, MappingDomains::VAT_RATE], $cursor);
+            array_push($all, ...array_map(static fn (MappingValue $m) => [$m->domain, $m->sourceKey, $m->source, $m->value], $page->items));
             $cursor = $page->nextCursor;
         } while ($cursor !== null);
 

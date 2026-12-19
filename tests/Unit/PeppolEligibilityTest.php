@@ -206,6 +206,10 @@ it('decides as before until the end of 2026 and takes nothing uncertain for a de
     'domestic reverse charge' => [['treatment' => new TaxTreatment(TaxTreatment::REVERSE_CHARGE, 'reverse_charge', 'RC')], [], [false, ['reverse_charge']], [null, ['reverse_charge_domestic']]],
     'domestic reverse charge the seller excludes' => [['treatment' => new TaxTreatment(TaxTreatment::REVERSE_CHARGE, 'reverse_charge', 'RC')], ['peppol' => ['excluded_scenarios' => ['reverse_charge']]],
         [false, ['reverse_charge', 'excluded_scenario']], [false, ['excluded_scenario']]],
+    'a seller whose VAT status is not known' => [['seller' => new SellerFacts(null, 'SK')], [], [null, ['seller_vat_status_unknown']], [null, ['seller_vat_status_unknown']]],
+    'a seller abroad whose VAT status is not known' => [['seller' => new SellerFacts(null, 'CZ')], [], [false, ['seller_not_sk']], [null, ['seller_registration_unknown', 'seller_vat_status_unknown']]],
+    'a seller whose country is not known' => [['seller' => new SellerFacts(true, null)], [], [null, ['seller_country_unknown']], [null, ['seller_country_unknown']]],
+    'a VAT payer by the settings that the connection says is none' => [['seller' => new SellerFacts(false, 'SK')], ['peppol' => ['supplier_sk_vat_payer' => true]], [true, ['domestic_b2b']], [null, ['seller_vat_status_unclear']]],
     'a VAT payer with its seat abroad' => [['seller' => new SellerFacts(true, 'CZ')], [], [false, ['seller_not_sk']], [null, ['seller_registration_unknown']]],
     'a seller abroad registered only under § 5' => [['seller' => new SellerFacts(true, 'CZ')], ['peppol' => ['supplier_sk_vat_payer' => false]], [false, ['seller_not_vat_payer']], [false, ['seller_not_vat_payer']]],
     'a seller abroad registered under § 4' => [['seller' => new SellerFacts(true, 'CZ')], ['peppol' => ['supplier_sk_vat_payer' => true]], [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
@@ -250,6 +254,57 @@ it('tells an order that ships nothing from one whose destination is not known', 
     'mixed, in Slovakia' => [true, [false, true], ['country' => 'SK'], ['domestic_b2b']],
     'the shop cannot tell' => [null, [false], [], ['delivery_country_unknown']],
     'a delivery without a shipped line' => [true, [false], [], ['delivery_country_unknown']],
+]);
+
+it('takes no missing or contradictory fact of an order for a definite answer once the duty started', function (array $order, array $package, array $before, array $after, array $mapped = []) {
+    foreach ($mapped as [$domain, $key, $value]) {
+        efakturaMapping($this->connection, $domain, $key, $value);
+    }
+
+    $decide = function (string $at) use ($order, $package): array {
+        $decision = ($this->eligibility)($package)->forOrder($this->connection, efakturaOrder($order), new DateTimeImmutable($at));
+
+        return [$decision->expected, $decision->reasons];
+    };
+
+    expect($decide('2026-12-15T10:00:00Z'))->toBe($before)->and($decide('2027-01-15T10:00:00Z'))->toBe($after);
+})->with([
+    'billing code and name agree' => [fn () => ['billing' => efakturaAddress(['countryText' => 'Slovensko'])], ['buyers' => ['country_map' => ['slovensko' => 'SK']]], [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
+    'billing code SK, another name' => [fn () => ['billing' => efakturaAddress(['countryText' => 'Nemecko'])], ['buyers' => ['country_map' => ['nemecko' => 'DE']]], [true, ['domestic_b2b']], [null, ['buyer_country_unclear']]],
+    'billing code abroad, the name is Slovakia' => [fn () => ['billing' => efakturaAddress(['country' => 'DE', 'countryText' => 'sk']), 'customer' => efakturaCustomer(['companyId' => null, 'taxId' => null, 'vatId' => 'DE123456789'])], [],
+        [false, ['buyer_foreign']], [null, ['buyer_dic_missing', 'buyer_country_unclear']]],
+    'no billing country, an excluded treatment for all' => [fn () => ['billing' => efakturaAddress(['country' => null])], ['peppol' => ['excluded_scenarios' => ['exempt']]],
+        [false, ['excluded_scenario']], [null, ['buyer_country_unknown']], [[MappingDomains::TAX_TREATMENT, '*', ['tax_treatment' => 'exempt', 'exemption_reason' => '§ 38']]]],
+    'no customer, only a name in the address' => [fn () => ['customer' => null, 'billing' => efakturaAddress(['name' => 'Jana Example'])], [], [false, ['buyer_person']], [null, ['buyer_type_unclear']]],
+    'a consumer' => [fn () => ['customer' => efakturaPerson()], [], [false, ['buyer_person']], [false, ['buyer_person']]],
+    'a person abroad with a DIČ' => [fn () => ['customer' => efakturaPerson(['taxId' => EFAKTURA_BUYER_DIC]), 'billing' => efakturaAddress(['country' => 'AT'])], [], [false, ['buyer_foreign']], [null, ['buyer_foreign_sk_signs', 'buyer_type_unclear']]],
+    'no IČO' => [fn () => ['customer' => efakturaCustomer(['companyId' => null])], [], [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
+    'only an IČO' => [fn () => ['customer' => efakturaCustomer(['company' => null, 'taxId' => null, 'vatId' => null])], [], [null, ['buyer_dic_missing']], [null, ['buyer_dic_missing']]],
+    'no IČ DPH' => [fn () => ['customer' => efakturaCustomer(['vatId' => null])], [], [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
+    'a Slovak address with a foreign VAT id' => [fn () => ['customer' => efakturaCustomer(['vatId' => 'CZ12345678'])], [], [true, ['domestic_b2b']], [null, ['buyer_vat_id_unclear']]],
+    'a Slovak address with a Polish NIP' => [fn () => ['customer' => efakturaCustomer(['companyId' => null, 'taxId' => '5260001246', 'vatId' => 'PL5260001246'])], [], [true, ['domestic_b2b']], [null, ['buyer_vat_id_unclear']]],
+    'the IČ DPH without SK' => [fn () => ['customer' => efakturaCustomer(['vatId' => EFAKTURA_BUYER_DIC])], [], [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
+    'the IČ DPH without SK, another DIČ' => [fn () => ['customer' => efakturaCustomer(['vatId' => '2099000002'])], [], [true, ['domestic_b2b']], [null, ['buyer_vat_id_unclear']]],
+    'billed abroad with an IČ DPH without SK' => [fn () => ['billing' => efakturaAddress(['country' => 'AT']), 'customer' => efakturaCustomer(['companyId' => null, 'taxId' => null, 'vatId' => EFAKTURA_BUYER_DIC])], [],
+        [false, ['buyer_foreign']], [null, ['buyer_foreign_sk_signs', 'buyer_dic_missing']]],
+    'every line at 0 %' => [fn () => ['lines' => [efakturaLine(['taxRate' => '0.00']), efakturaLine(['lineKey' => 'l2', 'taxRate' => '0'])]], [], [true, ['domestic_b2b']], [null, ['supply_vat_unknown']]],
+    'no line with a rate' => [fn () => ['lines' => [efakturaLine(['taxRate' => null])]], [], [true, ['domestic_b2b']], [null, ['supply_vat_unknown']]],
+    'a rate that is none' => [fn () => ['lines' => [efakturaLine(['taxRate' => 'VAT'])]], [], [true, ['domestic_b2b']], [null, ['supply_vat_unknown']]],
+    'a line without a rate, mapped' => [fn () => ['lines' => [efakturaLine(['taxRate' => null])]], [], [true, ['domestic_b2b']], [true, ['domestic_b2b']], [[MappingDomains::VAT_RATE, '*', ['vat_rate' => '23']]]],
+    'one line taxed, one at 0 %, one without a rate' => [fn () => ['lines' => [efakturaLine(['taxRate' => '0']), efakturaLine(['lineKey' => 'l2', 'taxRate' => null]), efakturaLine(['lineKey' => 'l3'])]], [],
+        [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
+    'no lines' => [['lines' => []], [], [true, ['domestic_b2b']], [null, ['supply_vat_unknown']]],
+    'every line at 0 %, mapped as exempt' => [fn () => ['lines' => [efakturaLine(['taxRate' => '0'])]], [], [true, ['domestic_b2b']], [true, ['domestic_b2b_exempt']],
+        [[MappingDomains::TAX_TREATMENT, 'country:SK', ['tax_treatment' => 'exempt', 'exemption_reason' => '§ 38']]]],
+]);
+
+it('starts the duty at midnight in the time zone of the settings, Bratislava when that is none', function (string $zone, string $last, string $first) {
+    $active = fn (string $at) => ($this->eligibility)(['timezone' => $zone])->dutyActive($this->connection, new DateTimeImmutable($at));
+
+    expect([$active($last), $active($first)])->toBe([false, true]);
+})->with([
+    ['UTC', '2026-12-31T23:59:59Z', '2027-01-01T00:00:00Z'],
+    ['no/zone', '2026-12-31T22:59:59Z', '2026-12-31T23:00:00Z'],
 ]);
 
 it('lets a person settle what is a judgement, never missing data', function () {

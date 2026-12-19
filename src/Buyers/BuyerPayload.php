@@ -163,6 +163,20 @@ final class BuyerPayload
             ?? ($billing?->country !== null && mb_strtolower(trim((string) $billing->countryText)) === mb_strtolower($text) ? $billing->country : '');
     }
 
+    /**
+     * Whether the billing address has a code of one country and the name of another, one of them Slovakia.
+     *
+     * @param array<array-key, mixed> $countryMap
+     */
+    public static function countryDisputed(OrderSnapshot $order, array $countryMap): bool
+    {
+        $code = $order->billingAddress?->country;
+        $text = trim((string) $order->billingAddress?->countryText);
+        $named = self::mapped($text, $countryMap) ?? (preg_match('~^[A-Za-z]{2}$~', $text) === 1 ? strtoupper($text) : null);
+
+        return $code !== null && $named !== null && $code !== $named && in_array('SK', [$code, $named], true);
+    }
+
     /** @param array<array-key, mixed> $countryMap */
     private static function mapped(string $text, array $countryMap): ?string
     {

@@ -107,6 +107,9 @@ it('answers for the duty from 2027 and for its own settings before', function (a
     'a company without a DIČ, unknown ones not held' => [fn () => ['customer' => efakturaCustomer(['taxId' => null])], ['peppol' => ['block_on_unknown' => false]], 'no', 'may_be_required'],
     'a company without a DIČ, not held and all here' => [fn () => ['customer' => efakturaCustomer(['taxId' => null])], ['peppol' => ['block_on_unknown' => false], 'invoice' => ['scope' => 'all']], 'yes', 'may_be_required'],
     'ids that disagree' => [fn () => ['customer' => efakturaCustomer(['taxId' => '2099000002'])], [], 'unclear', 'may_be_required'],
+    'nobody named, only an address' => [['customer' => null], [], 'no', 'may_be_required'],
+    'a foreign VAT id at a Slovak address' => [fn () => ['customer' => efakturaCustomer(['vatId' => 'CZ12345678'])], [], 'yes', 'may_be_required'],
+    'no VAT on any line' => [fn () => ['lines' => [efakturaLine(['taxRate' => '0'])]], [], 'yes', 'may_be_required'],
     'nobody named' => [['customer' => null, 'billing' => null], [], 'unclear', 'may_be_required'],
     'billed abroad with Slovak ids' => [fn () => ['billing' => efakturaAddress(['country' => 'CZ'])], [], 'no', 'may_be_required'],
     'billed abroad without' => [fn () => ['billing' => efakturaAddress(['country' => 'DE']), 'customer' => efakturaCustomer(['companyId' => null, 'taxId' => null, 'vatId' => 'DE123456789'])], [], 'no', 'no'],
@@ -471,12 +474,14 @@ it('tells aFina once when what it answers from changed, and when the duty starts
     $scope = $twice();
     efakturaMapping($this->s['connection'], MappingDomains::TAX_TREATMENT, 'delivery:CZ', ['tax_treatment' => 'standard']);
     $mapping = $twice();
+    efakturaMapping($this->s['connection'], MappingDomains::VAT_RATE, '*', ['vat_rate' => '23']);
+    $rate = $twice();
     $settings['package'] = efakturaPackage(['invoice' => ['scope' => 'all', 'due_days' => 30]]);
     $unrelated = $watch();
     efakturaTravel($this->fake, 3600); // past midnight in Bratislava
     $duty = $twice();
 
-    expect([$first, $scope, $mapping, $duty])->each->toBe([['test'], []])->and($unrelated)->toBe([]);
+    expect([$first, $scope, $mapping, $rate, $duty])->each->toBe([['test'], []])->and($unrelated)->toBe([]);
 });
 
 it('sees a change of a mapping beyond the first page', function () {

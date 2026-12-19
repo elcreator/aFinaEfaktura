@@ -81,6 +81,12 @@ because a wrong "no" would break the law. The day is the day of the decision in 
 - Reverse charge between two Slovak companies is unknown (`reverse_charge_domestic`), as is a seller outside
   Slovakia until `peppol.supplier_sk_vat_payer` says how it is registered (`seller_registration_unknown`).
 - A seller registered only under § 5 has no duty: set `peppol.supplier_sk_vat_payer` to `false`.
+- Facts that are missing or contradict each other are unknown: the code and the name of the billing country differ
+  (`buyer_country_unclear`); a Slovak company has a VAT id that is not the IČ DPH of its DIČ, such as a foreign one
+  (`buyer_vat_id_unclear`); the order has no customer, only an address (`buyer_type_unclear`); no line of a supply taxed as usual has a
+  VAT rate above 0 % (`supply_vat_unknown`: map the exemption for `country:SK`); `peppol.supplier_sk_vat_payer = true`
+  on a connection that says "not a VAT payer" (`seller_vat_status_unclear`). One taxed line is enough for the duty.
+- A treatment mapped by country gives no definite "no" while the billing or delivery country is not known.
 - `peppol.block_on_unknown = false` has no effect any more: an unknown decision always waits for a person.
 
 The buyer's participant is the DIČ under scheme `0245` on live and `9915` on test, never the IČO or the IČ DPH.

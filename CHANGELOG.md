@@ -12,7 +12,8 @@ All notable changes to this package are recorded here. The format follows
   `document_issuers.rules` in aFina, otherwise new orders wait for a person there.
 - EF17: from 2027-01-01 more orders wait for a person, because the Slovak e-invoice duty may apply to them: a foreign
   buyer with Slovak ids, a Slovak buyer whose goods go abroad, a company's goods shipped without a delivery country on the
-  order (make the checkout store it), domestic reverse charge, and every unknown decision even
+  order (make the checkout store it), a Slovak company with a foreign VAT id, an order without VAT on any line (map the exemption in
+  `efaktura.tax_treatment`), domestic reverse charge, and every unknown decision even
   with `peppol.block_on_unknown = false`. A seller outside Slovakia states `peppol.supplier_sk_vat_payer` (`false` when registered only under § 5),
   and map `delivery:<ISO>` in `efaktura.tax_treatment` for countries you deliver to.
 - EF16: `orders.cancel_mode = auto` (the default) also credits sent invoices. An order with a cancelled status whose unpaid
