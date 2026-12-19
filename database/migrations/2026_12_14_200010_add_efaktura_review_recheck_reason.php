@@ -53,6 +53,24 @@ return new class () extends Migration {
     public function down(): void
     {
         if (Schema::hasColumn('efaktura_reviews', 'recheck_reason')) {
+            // The earlier version reads the reason from details: put it back before the column goes. A rerun after an
+            // interruption is safe, as a reason already in details is kept.
+            DB::table('efaktura_reviews')->whereNotNull('recheck_reason')->orderBy('id')
+                ->chunkById(500, function ($rows): void {
+                    foreach ($rows as $row) {
+                        $details = $row->details === null ? [] : json_decode((string) $row->details, true);
+
+                        if (!is_array($details) || array_key_exists('recheck_reason', $details)) {
+                            continue;
+                        }
+
+                        $details['recheck_reason'] = $row->recheck_reason;
+                        DB::table('efaktura_reviews')->where('id', $row->id)->update([
+                            'details' => json_encode($details, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                        ]);
+                    }
+                });
+
             Schema::table('efaktura_reviews', function (Blueprint $table) {
                 $table->dropColumn('recheck_reason');
             });
