@@ -29,6 +29,12 @@ final class EfakturaTestCore
 
     public static array $config = [];
 
+    /** The manager eMCP runs a tool call as, and that manager's permissions (tests set them). */
+    public static int $manager = 0;
+
+    /** @var list<string> */
+    public static array $permissions = [];
+
     public function getInstance(): self
     {
         return self::$instance ??= new self();
@@ -47,6 +53,16 @@ final class EfakturaTestCore
     public function getConfig(string $key, $default = null)
     {
         return self::$config[$key] ?? $default;
+    }
+
+    public function getLoginUserID(string $context = ''): int
+    {
+        return $context === 'mgr' ? self::$manager : 0;
+    }
+
+    public function hasPermission($pm, $context = ''): int
+    {
+        return (int) in_array($pm, self::$permissions, true);
     }
 }
 
