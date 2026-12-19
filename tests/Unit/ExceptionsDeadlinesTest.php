@@ -169,7 +169,7 @@ it('keeps the decision for an order with no parked delivery: efaktura:invoice is
 it('refuses the alternative path without a valid consent, writing nothing', function (array $consent) {
     $id = ($this->hold)();
 
-    expect(fn () => $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $consent))->toThrow(InvalidArgumentException::class, '--channel')
+    expect(fn () => $this->actions->act($id, 'alternative', 'manager:7', 'Agreed.', $consent))->toThrow(InvalidArgumentException::class, 'needs the channel (email, post')
         ->and($this->s['reviews']->find($id)->isOpen())->toBeTrue()
         ->and(DB::table('efaktura_deadlines')->value('decision'))->toBeNull();
 })->with([

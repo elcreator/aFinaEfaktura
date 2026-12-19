@@ -24,7 +24,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * The operator's actions on an open PEPPOL_NO_RECIPIENT review (spec §14.4, owner decision 3). Each needs an actor
- * and a reason (only an agent's recheck or send_anyway may come without one, kept as NULL); nothing here e-mails
+ * and a reason (only an agent's may be missing, kept as NULL); nothing here e-mails
  * anything or issues a second invoice.
  *
  * Before the invoice is issued (the hold):
@@ -138,7 +138,7 @@ final class NoRecipientActions
     }
 
     /** @return array<string, string|int> */
-    public function alternative(int $reviewId, string $actor, string $reason, string $channel, string $basis, string $consentOn): array
+    public function alternative(int $reviewId, string $actor, ?string $reason, string $channel, string $basis, string $consentOn): array
     {
         [$item, $connection, $actor, $reason] = $this->open($reviewId, $actor, $reason);
         $consent = $this->consent($connection, $channel, $basis, $consentOn);
@@ -279,8 +279,7 @@ final class NoRecipientActions
     }
 
     /**
-     * The actions offered as buttons in aFina's Reviews tab and to agents: they take no parameters, so `alternative`
-     * (channel, consent, day) stays with efaktura:hold. Empty for a closed item or another code.
+     * The actions offered as buttons in aFina's Reviews tab and to agents. Empty for a closed item or another code.
      *
      * @return list<string>
      */
@@ -290,7 +289,7 @@ final class NoRecipientActions
             return [];
         }
 
-        return self::issued($item) ? [self::RECHECK] : [self::RECHECK, self::SEND_ANYWAY];
+        return self::issued($item) ? self::AFTER_ISSUE : self::BEFORE_ISSUE;
     }
 
     private static function issued(ReviewItem $item): bool

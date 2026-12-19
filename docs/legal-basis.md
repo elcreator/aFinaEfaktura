@@ -186,8 +186,8 @@ All entries were checked on 2026-12-08 against these sources. The research was d
 - **Version relied on:** SK-222-2004 consolidated from 2027-01-01; checked on 2026-12-08.
 - **Used in:**
   - `peppol.alternative_until` (config, `2030-06-30`);
-  - `Peppol\NoRecipientActions::alternative()` and `efaktura:hold … alternative`: the consent fields
-    (`--channel`, `--basis`, `--consent-on`) and the refusal after the regime ended;
+  - `Peppol\NoRecipientActions::alternative()` (`efaktura:hold … alternative`, the Reviews tab and
+    `afina.review.act`): the consent fields (channel, basis, day) and the refusal after the regime ended;
   - `Documents\DocumentRecorder::alternativeDelivery()`: the K44 `delivery: sent` by the operator and the reference
     metadata `alternative`;
   - `remedy_peppol_no_recipient` and `hold_alternative_ended` (`lang/en/global.php`).

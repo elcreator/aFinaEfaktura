@@ -129,8 +129,8 @@ each order:
 ### A buyer outside Peppol
 
 A held invoice waits for the operator, who answers its review with
-`php artisan efaktura:hold {review} {action} --reason="…" [--actor=manager:7]` (`recheck` and `send_anyway` are
-also buttons in aFina's Reviews tab, see [webhooks and review](webhooks-and-review.md)). Every action needs a reason
+`php artisan efaktura:hold {review} {action} --reason="…" [--actor=manager:7]` (the same actions are
+buttons in aFina's Reviews tab and open to agents, see [webhooks and review](webhooks-and-review.md)). Every action needs a reason
 (only an agent acting through aFina's MCP tools may omit it; no reason is then stored) and is recorded with who took it (`manager:<id>`, `mcp:<id>` or `console:<id>`):
 
 - `recheck` asks efaktura.sk afresh, past the cached answer. A buyer found now resolves the review, and the parked
@@ -140,7 +140,7 @@ also buttons in aFina's Reviews tab, see [webhooks and review](webhooks-and-revi
   delivery state K44 holds). The tax authority counts such a refused send as the
   sending duty met (guidance, LB-SK-EINV-SENDFAIL), but it is no delivery to the buyer.
 - `alternative --channel=email|post|portal|in_person|other --basis=written|email|contract|terms|implied|other
-  --consent-on=YYYY-MM-DD` records that the buyer agreed to receive the e-invoice another way
+  --consent-on=YYYY-MM-DD` (in the Reviews tab the fields `channel`, `basis` and `consent_on`) records that the buyer agreed to receive the e-invoice another way
   ([legal basis](legal-basis.md), LB-SK-EINV-CONSENT). The invoice is issued in the same structured format with
   no Peppol send (a plain PDF is no substitute), K44 records `delivery: sent` by the operator, and the UBL
   efaktura.sk serves (a preview before `SENT`) is kept as the original. `sent` records the operator's decision to

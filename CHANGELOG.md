@@ -5,6 +5,11 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The warning of the `send_anyway` review action showed as asterisks: aFina masks a translation key with a word of 32 characters
+  or more as a secret. The key is now `review_send_anyway_confirm`.
+
 ### Changed
 
 - Review queue (EF10b): the free-text reason of a recheck that leaves a hold open is no longer in the review's details
@@ -13,6 +18,9 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- Review action `alternative` (EF14) on a `PEPPOL_NO_RECIPIENT` hold, before and after the invoice is issued: a button with
+  the fields `channel`, `basis` and `consent_on` in aFina's Reviews tab, and `afina.review.act` with `inputs` for agents.
+  Same checks and record as `efaktura:hold … alternative`, which stays. An agent may omit the reason (stored as NULL).
 - MCP tools (EF12), with eMCP installed: `efaktura.status`, `efaktura.invoice.issue` (needs `confirm=true`), `efaktura.poll`
   and `efaktura.peppol.record`. Reading needs `afina_view`, actions `afina_manage`; the actor `mcp:<id>` is always
   recorded, the reason of an action is optional and stored as NULL when missing. The actions share the services of
@@ -23,13 +31,13 @@ All notable changes to this package are recorded here. The format follows
   keeps it complete.
 - Review source (EF09): with aFina that has `ReviewSource`, the open items of the review queue appear in aFina's Reviews
   tab, the daily digest and health, and can be resolved or dismissed there. A `PEPPOL_NO_RECIPIENT` hold closes
-  only through an action (EF10, needs aFina 0.1.32): `recheck` and, before the invoice is issued, `send_anyway` are
-  buttons there; the alternative path stays with `efaktura:hold`. A refund without an invoice
+  only through an action (EF10): `recheck` and, before the invoice is issued, `send_anyway` are buttons there. A refund without an invoice
   (`REFUND_NO_INVOICE`) shows its amount and refund in the item. If the invoice is recorded after that review, a new
   review `REFUND_INVOICE_APPEARED` is raised once per refund; the refund still gets no automatic credit note.
 
 ### Changed
 
+- Needs aFina 0.1.78 or newer (EF14, review action fields); on an older one nothing of the package is registered.
 - Config (EN1): `enabled` (env `AFINAEFAKTURA_ENABLED`) now turns the whole package off: with `false` nothing is registered
   in the kernel (connection kind, event consumers, job handlers, webhook, Reviews source, schedules, console commands).
 - Config (EF11): `invoice.dry_run_first` now works (a `dry_run=true` call before the create; a refusal issues nothing,
