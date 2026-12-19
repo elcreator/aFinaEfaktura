@@ -229,7 +229,8 @@ other shop; a published `[]` stays "none". With `orders.cancel_mode = auto` (the
 |---|---|
 | none | nothing |
 | cancelled in efaktura.sk already | nothing |
-| paid or partially paid | nothing: the refund decides |
+| paid | nothing: the refund decides |
+| partially paid | `auto`: review `CANCEL_UNSENT_INVOICE` (`payment`); `review`: nothing, the refund decides |
 | not paid, never sent through Peppol | `auto`: cancelled (storno). Anything listed below, or `review`: review `CANCEL_UNSENT_INVOICE` |
 | not paid, sent through Peppol | review `CANCEL_SENT_INVOICE`: a credit note is needed |
 
@@ -259,7 +260,7 @@ and the order gets no second invoice from the package.
 - **A lost answer.** The invoice is read again before anything else. `cancelled` is the storno. Otherwise nothing
   happens for `http.timeout` plus `operations.absent_margin_seconds`; then every check runs again before a second try.
 - **An order active again.** Before the storno nothing is written, and the next cancellation is decided anew. After it,
-  `INVOICE_CANCELLED` (`order_restored`) is raised once: issue the new invoice by hand. Money that comes after the
+  `CANCELLED_INVOICE_NEEDED` (`order_restored`) is raised once: issue the new invoice by hand. Money that comes after the
   storno raises the same review with the reason `payment`; nothing is posted.
 
 Each review is raised once per cancellation; a later update of the order does not raise it again and cancels nothing a

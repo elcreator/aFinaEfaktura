@@ -405,7 +405,7 @@ return [
     'review_input_consent_on_help' => 'The day the buyer consented (YYYY-MM-DD), not in the future. It comes from the owner, never today by default.',
     'review_action_unavailable' => 'Review :id does not offer the action ":action" now.',
     'remedy_cancel_unsent_invoice' => 'See the reason in the details and look at the order, its payments and the invoice. Decide with your accountant: cancel the invoice in efaktura.sk (storno is allowed while it is unpaid and unsent), refund the payment, or keep the invoice. Then resolve the review; nothing more happens by itself for this cancellation.',
-    'error_invoice_cancelled' => 'The invoice was cancelled with its order, and now the order is active again or a payment came for it.',
-    'remedy_invoice_cancelled' => 'The cancelled invoice is never sent or paid, and no second invoice is issued automatically. Issue a new invoice in efaktura.sk by hand if the order goes on, or refund the payment, then resolve the review.',
+    'error_cancelled_invoice_needed' => 'The invoice was cancelled with its order, and now the order is active again or a payment came for it.',
+    'remedy_cancelled_invoice_needed' => 'The cancelled invoice is never sent or paid, and no second invoice is issued automatically. Issue a new invoice in efaktura.sk by hand if the order goes on, or refund the payment, then resolve the review.',
     'remedy_cancel_sent_invoice' => 'A sent invoice is never cancelled: issue a credit note (refund the payment, or create it in efaktura.sk), then resolve the review.',
 ];

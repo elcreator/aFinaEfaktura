@@ -197,6 +197,11 @@ final class OriginalFetchJob implements JobHandlerInterface
      */
     private function later(Connection $connection, LegalDocument $document, IssuedInvoice $invoice, array $p, JobRequest $request, JobRuntime $runtime, string $reason, string $message): JobOutcome
     {
+        // Cancelled with its order meanwhile: nobody needs the original, and no payment waits for it.
+        if ($document->status(DocumentStatus::LIFECYCLE) === DocumentStatus::CANCELLED) {
+            return JobOutcome::succeeded(['original' => 'invoice_cancelled']);
+        }
+
         $queued = Timestamp::parse((string) ($p['queued_at'] ?? ''));
         $wait = max(0, (int) $this->settings->get($connection, 'original.max_wait_hours', 24)) * 3600;
         $elapsed = $queued === null ? $wait : $this->clock->now()->getTimestamp() - $queued->getTimestamp();

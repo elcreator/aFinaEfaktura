@@ -61,7 +61,7 @@ final class ReviewRequired extends EfakturaException
     public const CANCEL_UNSENT_INVOICE = 'CANCEL_UNSENT_INVOICE';
     public const CANCEL_SENT_INVOICE = 'CANCEL_SENT_INVOICE';
     /** The invoice was cancelled with its order, and the order is active again or money came for it. */
-    public const INVOICE_CANCELLED = 'INVOICE_CANCELLED';
+    public const CANCELLED_INVOICE_NEEDED = 'CANCELLED_INVOICE_NEEDED';
 
     /**
      * @param array<string, mixed> $details

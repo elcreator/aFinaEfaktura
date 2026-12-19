@@ -94,7 +94,8 @@ it('wires the package\'s consumers, the original job and the invoice command thr
 
     foreach ([\Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery::class, \Elcreator\aFinaEfaktura\Export\InvoiceExporter::class,
         \Elcreator\aFinaEfaktura\Documents\OriginalFetchJob::class, \Elcreator\aFinaEfaktura\Peppol\PeppolSender::class,
-        \Elcreator\aFinaEfaktura\Payments\PaymentPoster::class, \Elcreator\aFinaEfaktura\Peppol\Transport::class] as $class) {
+        \Elcreator\aFinaEfaktura\Payments\PaymentPoster::class, \Elcreator\aFinaEfaktura\Peppol\Transport::class,
+        \Elcreator\aFinaEfaktura\Refunds\InvoiceVoider::class, \Elcreator\aFinaEfaktura\Refunds\OrderCancellations::class] as $class) {
         expect($app->make($class))->toBeInstanceOf($class)->toBe($app->make($class));
     }
 

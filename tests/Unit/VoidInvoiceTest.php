@@ -96,12 +96,19 @@ it('cancels the unpaid, unsent invoice of a cancelled order once, in efaktura.sk
 
 it('cancels an invoice that never was for Peppol', function () {
     ($this->setUp)([], ['invoice' => ['scope' => 'all', 'trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date']]);
+    $this->fake->inject(Fault::error(404, 'NOT_FOUND'), 'GET', 'invoices/*/pdf', 2);
     ($this->order)(['status' => 4, 'customer' => efakturaPerson()]);
     ($this->event)();
 
     expect(($this->cancel)(['customer' => efakturaPerson()])->receipt)->toMatchArray(['cancelled' => true])
         ->and(($this->lifecycle)())->toBe(DocumentStatus::CANCELLED)
         ->and($this->fake->calls('GET', 'peppol/status/*'))->toBe([]);
+
+    // The PDF was not there at the issue: its job ends quietly, however late it runs.
+    efakturaTravel($this->fake, 3 * 86400);
+
+    expect(efakturaRunOriginalJob($this->s)->result ?? null)->toBe(['original' => 'invoice_cancelled'])
+        ->and(($this->open)())->toBe([]);
 });
 
 it('takes the cancelled status from the order source: 9 of sCommerce by default, none of another shop', function (string $source, mixed $configured, int $status, bool $cancelled) {
@@ -445,8 +452,8 @@ it('asks a person about money that comes after the storno, and posts nothing', f
     $refund = $this->s['delivery']->refund($this->s['connection']->id(), efakturaRefunded());
 
     expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
-        ->and($outcome->receipt)->toMatchArray(['skipped' => 'invoice_cancelled', 'review' => 'INVOICE_CANCELLED', 'invoice_id' => $invoice['id']])
-        ->and(($this->details)('INVOICE_CANCELLED'))->toMatchArray(['reason' => 'payment', 'amount_minor' => 12300])
+        ->and($outcome->receipt)->toMatchArray(['skipped' => 'invoice_cancelled', 'review' => 'CANCELLED_INVOICE_NEEDED', 'invoice_id' => $invoice['id']])
+        ->and(($this->details)('CANCELLED_INVOICE_NEEDED'))->toMatchArray(['reason' => 'payment', 'amount_minor' => 12300])
         ->and($refund->receipt)->toMatchArray(['skipped' => 'invoice_cancelled'])
         ->and($this->fake->calls('POST', 'invoices/*/payments'))->toBe([])
         ->and($this->fake->invoices())->toHaveCount(1);
@@ -481,10 +488,10 @@ it('tells a person once about an order active again after its invoice was cancel
     ($this->order)(['status' => 4]);
     $secondTime = ($this->event)();
 
-    expect($first->receipt)->toMatchArray(['skipped' => 'invoice_cancelled', 'review' => 'INVOICE_CANCELLED'])
+    expect($first->receipt)->toMatchArray(['skipped' => 'invoice_cancelled', 'review' => 'CANCELLED_INVOICE_NEEDED'])
         ->and($again->receipt)->not->toHaveKey('review')
         ->and($secondTime->receipt)->toHaveKey('review')
-        ->and(($this->details)('INVOICE_CANCELLED')['reason'])->toBe('order_restored')
+        ->and(($this->details)('CANCELLED_INVOICE_NEEDED')['reason'])->toBe('order_restored')
         ->and($this->fake->invoices())->toHaveCount(1)
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
 });
@@ -498,7 +505,7 @@ it('settles a storno in doubt first when the order is active again', function (b
 
     $outcome = ($this->event)();
 
-    expect($outcome->receipt)->toMatchArray(['review' => $applied ? 'INVOICE_CANCELLED' : 'CANCEL_UNSENT_INVOICE'])
+    expect($outcome->receipt)->toMatchArray(['review' => $applied ? 'CANCELLED_INVOICE_NEEDED' : 'CANCEL_UNSENT_INVOICE'])
         ->and(($this->patches)())->toBe(1)
         ->and(($this->invoice)()['status'])->toBe($applied ? 'cancelled' : 'issued')
         ->and(($this->meta)()['void']['state'] ?? null)->toBe($applied ? 'done' : null);

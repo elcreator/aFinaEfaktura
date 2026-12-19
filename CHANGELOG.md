@@ -33,7 +33,7 @@ All notable changes to this package are recorded here. The format follows
 - Automatic storno (EF15, owner decision 2026-12-19): the unpaid invoice of a cancelled order that was never sent through Peppol
   is cancelled in efaktura.sk and in K44 (`orders.cancel_mode = auto`, the default; `review` asks as before). It stops for a
   person with a `reason` when money came or is on its way, a send is unclear, the invoice was changed, the order is
-  active again or efaktura.sk refuses. A send and a storno of one invoice never both go. New review code `INVOICE_CANCELLED`
+  active again or efaktura.sk refuses. A send and a storno of one invoice never both go. New review code `CANCELLED_INVOICE_NEEDED`
   for money or an order that comes back after the storno; new settings `orders.cancel_mode` and `orders.paid_statuses`;
   `orders.cancelled_statuses` may be a map of order source to codes and defaults to sCommerce's 9.
 - Review action `alternative` (EF14) on a `PEPPOL_NO_RECIPIENT` hold, before and after the invoice is issued: a button with

@@ -146,11 +146,11 @@ final class OrderCancellations
             return $receipt;
         }
 
-        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::INVOICE_CANCELLED, BuyerPayload::subjectKeyFor($source, $localId),
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::CANCELLED_INVOICE_NEEDED, BuyerPayload::subjectKeyFor($source, $localId),
             ['order_id' => $localId, 'invoice_id' => $invoice->id, 'reason' => 'order_restored']);
         $this->references->update($connection, $source, $localId, ['void' => $meta['void'] + ['restored' => true]]);
 
-        return $receipt + ['review' => ReviewRequired::INVOICE_CANCELLED, 'review_id' => $item->id];
+        return $receipt + ['review' => ReviewRequired::CANCELLED_INVOICE_NEEDED, 'review_id' => $item->id];
     }
 
     /**
@@ -161,10 +161,10 @@ final class OrderCancellations
      */
     public function paidAfter(Connection $connection, string $source, string $localId, array $receipt, int $amountMinor): array
     {
-        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::INVOICE_CANCELLED, BuyerPayload::subjectKeyFor($source, $localId),
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::CANCELLED_INVOICE_NEEDED, BuyerPayload::subjectKeyFor($source, $localId),
             ['order_id' => $localId, 'invoice_id' => $receipt['invoice_id'] ?? null, 'reason' => 'payment', 'amount_minor' => $amountMinor]);
 
-        return $receipt + ['review' => ReviewRequired::INVOICE_CANCELLED, 'review_id' => $item->id];
+        return $receipt + ['review' => ReviewRequired::CANCELLED_INVOICE_NEEDED, 'review_id' => $item->id];
     }
 
     /**
