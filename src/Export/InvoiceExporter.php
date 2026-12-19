@@ -307,7 +307,9 @@ final class InvoiceExporter
             $left = $this->issuer->unsettled($connection, $order);
 
             if ($left?->status === CreateIntents::PENDING) {
-                throw $e;
+                // Ended for good now, nobody would ever learn whether the invoice exists: looked up again instead.
+                throw $e->other() && $left->orderNumber !== null
+                    ? new InDoubt("Whether efaktura.sk issued the invoice of order {$order->localId} before {$e->decision->owner} got the order is not known yet; nothing is sent again.") : $e;
             }
 
             if ($left === null) {

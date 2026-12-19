@@ -99,13 +99,14 @@ What efaktura.sk answers about an order, from local data only:
 
 | Peppol decision | From 2027 | Before 2027 |
 |---|---|---|
-| expected | must issue here, whatever the rules say | can issue |
+| expected, not exempt | must issue here, whatever the rules say | can issue |
+| expected, an exempt supply | can issue | can issue |
 | unknown | a person decides: the duty may apply | a person decides while `peppol.block_on_unknown`, else as "not expected" |
 | not expected, `invoice.scope = all` | can issue | can issue |
 | not expected, `invoice.scope = peppol_only` | does not issue | does not issue |
 
-An exempt supply and one confirmed by a `delivery:<ISO>` mapping can be issued here but are not a duty. When routing cannot
-tell which connection sells, the answers of all of them are combined, and a difference is left to a person.
+A delivery abroad that a `delivery:<ISO>` mapping says is taxed in Slovakia is expected like any other. When routing
+cannot tell which connection sells, the answers of all of them are combined, and a difference is left to a person.
 
 - **Another service's order** ends with the receipt `skipped: other_issuer`. Nothing is sent to efaktura.sk, and an
   open hold of the order is closed. `efaktura:invoice` and `efaktura.invoice.issue` refuse it with aFina's message.
@@ -116,7 +117,7 @@ tell which connection sells, the answers of all of them are combined, and a diff
   `peppol_only`, the review `CHOSEN_NOT_PEPPOL` says so, because no other service will.
 - **An invoice that exists here** needs no permission: payments, sending, credit notes, the storno and cancellations go on.
 - **A create without an answer** is sent again only while the order is efaktura.sk's. If another service has a document of
-  it too, the create is only looked up, until it is found or proven absent.
+  it too, the create is only looked up, until it is found or proven absent, also when a person chose that service.
 
 `efaktura:poll` compares every minute what these answers depend on (settings, connections, tax treatment mappings, the start
 of the duty). After a change aFina decides the waiting orders again.

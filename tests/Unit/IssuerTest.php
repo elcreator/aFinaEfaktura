@@ -90,6 +90,7 @@ beforeEach(function () {
 it('answers for the duty from 2027 and for its own settings before', function (array $order, array $package, string $before, string $after) {
     $answer = function (string $at) use ($order, $package): IssuerAnswer {
         ($this->setUpAt)($at, $package);
+        efakturaMapping($this->s['connection'], MappingDomains::TAX_TREATMENT, 'delivery:HU', ['tax_treatment' => 'standard']);
 
         return ($this->silent)(fn () => $this->s['documentIssuer']->accepts(efakturaOrder($order)));
     };
@@ -109,6 +110,7 @@ it('answers for the duty from 2027 and for its own settings before', function (a
     'billed abroad with Slovak ids' => [fn () => ['billing' => efakturaAddress(['country' => 'CZ'])], [], 'no', 'may_be_required'],
     'billed abroad without' => [fn () => ['billing' => efakturaAddress(['country' => 'DE']), 'customer' => efakturaCustomer(['companyId' => null, 'taxId' => null, 'vatId' => 'DE123456789'])], [], 'no', 'no'],
     'delivered abroad' => [['shipping' => ['country' => 'CZ']], [], 'yes', 'may_be_required'],
+    'delivered abroad, mapped as taxed here' => [['shipping' => ['country' => 'HU']], [], 'yes', 'required'],
     'a seller registered only under § 5' => [[], ['peppol' => ['supplier_sk_vat_payer' => false]], 'no', 'no'],
     'a shop left out by the settings' => [[], ['orders' => ['commerce_source' => 'another-shop']], 'no', 'may_be_required'],
     'a consumer of a shop left out' => [fn () => ['customer' => efakturaPerson()], ['orders' => ['commerce_source' => 'another-shop']], 'no', 'no'],
@@ -283,6 +285,26 @@ it('only looks up a lost create while another service has a document of the orde
         ->and(($this->creates)())->toBe($sent)
         ->and($landed ? $late->code : $late->receipt)->toBe($landed ? 'AWAITING_SENT' : ['skipped' => 'other_issuer', 'issuer' => 'fakturoid']);
 })->with(['issued' => [true], 'never arrived' => [false]]);
+
+it('finishes the lookup of a lost create after a person chose the other service', function () {
+    ($this->order)();
+    $this->fake->inject(Fault::serverError(), 'POST', 'invoices');
+    ($this->deliver)();
+    $sent = ($this->creates)();
+    DB::table('afina_document_issuers')->delete();
+    ($this->beside)(['provider' => 'fakturoid']);
+    $this->other->documents = ['1001'];
+    ($this->deliver)();
+    ($this->assign)('fakturoid');
+
+    $early = ($this->deliver)();
+    efakturaTravel($this->fake, 600);
+
+    expect([$early->kind, str_starts_with($early->error, 'IN_DOUBT')])->toBe([DeliveryOutcome::RETRY, true])
+        ->and(($this->deliver)()->receipt)->toBe(['skipped' => 'other_issuer', 'issuer' => 'fakturoid'])
+        ->and(($this->creates)())->toBe($sent)
+        ->and($this->s['documentIssuer']->holds(new OrderIdentity('test', EFAKTURA_TEST_SOURCE, '1001')))->toBeNull();
+});
 
 it('goes on with its own invoice while the order is a conflict', function () {
     ($this->order)();
