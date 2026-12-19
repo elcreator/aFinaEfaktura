@@ -123,7 +123,8 @@ or higher, it uses the numbers before that act.
 - **Unverified:** § 65 ods. 1 (travel services) and the texts of §§ 28 to 42 and 47 were not read; the package relies on the
   operator's mapping to say that a supply is exempt. Exemptions outside §§ 28 to 43 and 47 (such as § 48) do not end
   the duty: do not map them as `exempt` without your accountant.
-- **Version relied on:** SK-222-2004 consolidated from 2027-01-01; checked on 2026-12-19 on the official text.
+- **Version relied on:** SK-222-2004 consolidated from 2027-01-01.
+- **Checked:** 2026-12-19, read at https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html.
 - **Used in:** `Peppol\Eligibility::DUTY_FROM` and its reasons, `Issuer\EfakturaIssuer::accepts()`, the mapping key
   `delivery:<ISO>` (`Mappings\MappingDomains`, `Tax\TaxResolver`).
 
@@ -385,8 +386,8 @@ The entry keeps its id from the time it was bill NRSR-1454.
     ktoré túto elektronickú faktúru mení, musí spĺňať rovnaké podmienky a byť zaslané doručovacou službou.“
   - § 85o ods. 22: the correction in 2027–2030 of an invoice for a supply until 2026-12-31 may follow the rules of the
     original: „na jeho vyhotovenie sa môžu uplatniť rovnaké podmienky podľa § 71 až 76 v znení účinnom do 30. júna 2030
-    ako na vyhotovenie pôvodnej faktúry, ktorú mení“. So the credit note of an invoice issued outside Peppol in 2026
-    stays outside it.
+    ako na vyhotovenie pôvodnej faktúry, ktorú mení“. The law allows this and does not
+    require it; the package uses it: the credit note of an invoice not sent through Peppol is not sent through it either.
   - § 74 ods. 3 písm. c) (LB-SK-VAT-74-3C in aFinaFakturoid): a corrective invoice names the original and „údaje,
     ktoré sa menia“. The package keeps the original's supply date as the credit note's `delivery_date` and dates it
     by its actual issue. **Unverified:** whether efaktura.sk or the tax authority expect the correction's own date
