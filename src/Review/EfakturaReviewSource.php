@@ -4,8 +4,9 @@
 
 namespace Elcreator\aFinaEfaktura\Review;
 
-use Elcreator\aFina\Review\ResolvesWithAction;
+use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ReviewAction;
+use Elcreator\aFina\Review\ReviewActionInput;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem as AfinaReviewItem;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
@@ -17,10 +18,10 @@ use Elcreator\aFinaEfaktura\Support\Lang;
  * units and counts are passed on (the queue stores nothing else); the subject is the order, and for a refund the
  * refund too (`order:<source>:<id>:refund:<ref>`).
  *
- * A PEPPOL_NO_RECIPIENT hold closes only through an action (NoRecipientActions::reviewActions()); the other codes
- * through resolve or dismiss.
+ * A PEPPOL_NO_RECIPIENT hold closes only through an action (NoRecipientActions::reviewActions()), of which
+ * `alternative` takes fields (the buyer's consent); the other codes through resolve or dismiss.
  */
-final class EfakturaReviewSource implements ResolvesWithAction
+final class EfakturaReviewSource implements ResolvesWithActionInputs
 {
     public const KEY = 'efaktura';
 
@@ -60,6 +61,17 @@ final class EfakturaReviewSource implements ResolvesWithAction
 
     public function resolveWith(string $id, string $action, string $actor, string $reason): void
     {
+        $this->act($id, $action, $actor, $reason, []);
+    }
+
+    public function resolveWithInputs(string $id, string $action, string $actor, string $reason, array $inputs): void
+    {
+        $this->act($id, $action, $actor, $reason, $inputs);
+    }
+
+    /** @param array<string, mixed> $inputs checked by the action itself, never trusted as they come */
+    private function act(string $id, string $action, string $actor, string $reason, array $inputs): void
+    {
         $item = self::validId($id) ? $this->queue->find((int) $id) : null;
 
         if ($item?->isOpen() !== true) {
@@ -73,12 +85,15 @@ final class EfakturaReviewSource implements ResolvesWithAction
         $actions = ($this->actions)();
         // Only an agent (aFina's MCP channel) may omit the reason: kept as NULL, never as filler.
         $reason = trim($reason) === '' && str_starts_with($actor, 'mcp:') ? null : $reason;
+        $text = static fn (string $key): string => is_string($inputs[$key] ?? null) ? $inputs[$key] : '';
 
         try {
             // A recheck that still finds no recipient leaves the review open on purpose.
-            $action === NoRecipientActions::SEND_ANYWAY
-                ? $actions->sendAnyway($item->id, $actor, $reason)
-                : $actions->recheck($item->id, $actor, $reason);
+            match ($action) {
+                NoRecipientActions::RECHECK => $actions->recheck($item->id, $actor, $reason),
+                NoRecipientActions::SEND_ANYWAY => $actions->sendAnyway($item->id, $actor, $reason),
+                NoRecipientActions::ALTERNATIVE => $actions->alternative($item->id, $actor, $reason, $text('channel'), $text('basis'), $text('consent_on')),
+            };
         } catch (\InvalidArgumentException|\LogicException|\RuntimeException $e) {
             throw new ReviewException($e->getMessage(), 0, $e);
         }
@@ -100,7 +115,7 @@ final class EfakturaReviewSource implements ResolvesWithAction
             throw new ReviewException(Lang::get('review_not_open', ['id' => substr($id, 0, 20)]));
         }
 
-        // The hold of a buyer outside Peppol needs a decision (and consent) kept on the order: only efaktura:hold closes it.
+        // The hold of a buyer outside Peppol needs a decision (and consent) kept on the order: only an action closes it.
         $item = $this->queue->find((int) $id);
 
         if ($item?->isOpen() === true && $item->code === ReviewRequired::PEPPOL_NO_RECIPIENT) {
@@ -129,7 +144,7 @@ final class EfakturaReviewSource implements ResolvesWithAction
         $offered = NoRecipientActions::reviewActions($row);
 
         foreach ($row->details as $key => $value) {
-            // Only the actions offered as buttons; `alternative` stays a console command (it needs input fields).
+            // Only the actions this item offers now.
             $value = $key === 'actions' ? array_values(array_intersect((array) $value, $offered)) : $value;
 
             if ($value !== []) {
@@ -155,7 +170,19 @@ final class EfakturaReviewSource implements ResolvesWithAction
         return new ReviewAction(
             $key,
             Lang::key('review_action_' . $key),
-            $key === NoRecipientActions::SEND_ANYWAY ? Lang::key('review_action_send_anyway_confirm') : '',
+            // aFina masks a word of 32 characters or more as a secret, also in a translation key: keep the names short.
+            $key === NoRecipientActions::RECHECK ? '' : Lang::key("review_{$key}_confirm"),
+            inputs: $key === NoRecipientActions::ALTERNATIVE ? [
+                self::input('channel', 'enum', NoRecipientActions::CHANNELS),
+                self::input('basis', 'enum', NoRecipientActions::BASES),
+                self::input('consent_on', 'date'),
+            ] : [],
         );
+    }
+
+    /** @param list<string> $options */
+    private static function input(string $key, string $type, array $options = []): ReviewActionInput
+    {
+        return new ReviewActionInput($key, $type, Lang::key('review_input_' . $key), true, $options, Lang::key("review_input_{$key}_help"));
     }
 }

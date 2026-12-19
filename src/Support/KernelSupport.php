@@ -8,14 +8,14 @@ use Illuminate\Contracts\Container\Container;
 
 /**
  * Whether the installed aFina has the kernel APIs aFinaEfaktura calls: validating connection sources (K43), legal
- * documents (K44), OAuth connect (K47) and review actions (K62, aFina 0.1.32). An older aFina is found here and said
- * so in the log, instead of failing on the first missing call; the package then registers nothing (not even its
+ * documents (K44), OAuth connect (K47) and review actions with fields (K71, aFina 0.1.78). An older aFina is found here
+ * and said so in the log, instead of failing on the first missing call; the package then registers nothing (not even its
  * connection kind, which implements a K47 interface) and the site keeps working.
  */
 final class KernelSupport
 {
     /** The oldest aFina the package works with. */
-    public const MINIMUM = 'aFina 0.1.32 (K43 validating connection sources, K44 legal documents, K47 OAuth connect, K62 review actions)';
+    public const MINIMUM = 'aFina 0.1.78 (K43 validating connection sources, K44 legal documents, K47 OAuth connect, K71 review action fields)';
 
     /** Class or interface, and a method it must have (null: the type alone). Strings, so nothing loads early. */
     public const REQUIRED = [
@@ -35,7 +35,7 @@ final class KernelSupport
         ['Elcreator\\aFina\\Webhooks\\WebhookRegistry', 'register'],
         ['Elcreator\\aFina\\Checkpoints\\CheckpointRepository', 'locked'],
         // Without it the reviews would vanish from the Reviews tab, digest and health while invoicing went on.
-        ['Elcreator\\aFina\\Review\\ResolvesWithAction', 'resolveWith'],
+        ['Elcreator\\aFina\\Review\\ResolvesWithActionInputs', 'resolveWithInputs'],
     ];
 
     /** @param list<array{0: string, 1: ?string}> $required */

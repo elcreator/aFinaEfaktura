@@ -123,9 +123,10 @@ it('finds every kernel API it needs in the aFina under test', function () {
         ->and((new KernelSupport())->supported())->toBeTrue();
 });
 
-it('needs the review actions of aFina 0.1.32, so an older aFina registers nothing rather than hiding the reviews', function () {
-    expect(KernelSupport::REQUIRED)->toContain(['Elcreator\\aFina\\Review\\ResolvesWithAction', 'resolveWith'])
-        ->and(KernelSupport::MINIMUM)->toStartWith('aFina 0.1.32 ');
+it('needs the review action fields of aFina 0.1.78, so an older aFina registers nothing rather than hiding the reviews', function () {
+    expect(KernelSupport::REQUIRED)->toContain(['Elcreator\\aFina\\Review\\ResolvesWithActionInputs', 'resolveWithInputs'])
+        ->and(KernelSupport::MINIMUM)->toStartWith('aFina 0.1.78 ')
+        ->and(json_decode((string) file_get_contents(efakturaPath('composer.json')), true)['require']['elcreator/afina'])->toBe('^0.1.78');
 });
 
 it('logs a kernel failure during registration instead of taking the site down', function () {

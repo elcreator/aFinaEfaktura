@@ -73,12 +73,12 @@ hand and resolve the item. If the order is invoiced later, no credit note is iss
 `REFUND_INVOICE_APPEARED` is raised once for that refund when the invoice is recorded in aFina, so that it is not
 missed, also when the first review is closed.
 `PEPPOL_NO_RECIPIENT` holds are never resolved or dismissed: they close only through an action, which records the
-decision on the order. The Reviews tab (and an agent through aFina's MCP tools) offers the actions that take no
-parameters, as `efaktura:hold` runs them, with the operator and the reason:
+decision on the order. The Reviews tab (and an agent through aFina's MCP tools) offers the same
+actions as `efaktura:hold`, with the operator and the reason:
 
-- before the invoice is issued: `recheck` (resolves the hold when the buyer is found; otherwise it stays open) and
-  `send_anyway` (asks for a confirmation: efaktura.sk will likely refuse the send);
-- after it is issued: `recheck` only, which just tells whether the buyer is registered now, except for an invoice whose
+- before the invoice is issued: `recheck` (resolves the hold when the buyer is found; otherwise it stays open),
+  `send_anyway` (asks for a confirmation: efaktura.sk will likely refuse the send) and `alternative`;
+- after it is issued: `alternative`, and `recheck`, which just tells whether the buyer is registered now, except for an invoice whose
   alternative decision ended unsent (see `NoRecipientActions`).
 
 A recheck that leaves the review open records its outcome in the item's details: `recheck` (`found`,
@@ -87,6 +87,20 @@ agent and kept when the parked delivery meets the hold again. The operator's fre
 is never put in the details: it is kept only in the review's audit column `recheck_reason` (secrets and e-mail
 addresses masked; NULL when an agent gave none), like the reason given when an item is closed.
 
-The alternative path needs the channel, how the buyer consented and the day, which an action in the Reviews tab cannot
-carry: run `efaktura:hold <review> alternative --channel= --basis= --consent-on=YYYY-MM-DD --reason=`. The item's
-remedy names this command.
+`alternative` records that the buyer consented to another channel ([legal basis](legal-basis.md), LB-SK-EINV-CONSENT).
+It asks for a confirmation and three required fields:
+
+| Field | Value |
+|---|---|
+| `channel` | `email`, `post`, `portal`, `in_person` or `other`: how you hand the invoice over |
+| `basis` | `written`, `email`, `contract`, `terms`, `implied` or `other`: how the buyer consented |
+| `consent_on` | the day of the consent, `YYYY-MM-DD`, not in the future |
+
+The buyer must have consented before you press the button; the correspondence is not stored. The invoice is issued if it
+is not yet, and is not sent through Peppol: handing it over is yours. A wrong value, or a decision after
+`peppol.alternative_until`, is refused and nothing is recorded.
+
+An agent passes the fields as `inputs` of `afina.review.act`, with `confirm=true`. It takes each value from the owner
+and never makes one up or fills in today's date. The reason is optional for an agent (none is kept as NULL) and
+required in the Reviews tab. `efaktura:hold <review> alternative --channel= --basis= --consent-on= --reason=` on the
+console records the same decision.

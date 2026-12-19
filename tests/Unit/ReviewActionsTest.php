@@ -47,28 +47,27 @@ it('offers recheck and a confirmed send_anyway on a held invoice, closable only 
     $listed = $this->source->open(1, ['code' => 'PEPPOL_NO_RECIPIENT'])[0];
 
     expect($this->source)->toBeInstanceOf(ResolvesWithAction::class)
-        ->and(($this->keys)($found))->toBe(['recheck', 'send_anyway'])
-        ->and(($this->keys)($listed))->toBe(['recheck', 'send_anyway'])
+        ->and(($this->keys)($found))->toBe(['recheck', 'send_anyway', 'alternative'])
+        ->and(($this->keys)($listed))->toBe(['recheck', 'send_anyway', 'alternative'])
         ->and($found->closableBy)->toBe(ReviewItem::CLOSABLE_ACTIONS_ONLY)
         ->and($found->action('recheck')->needsConfirm)->toBeFalse()
         ->and($found->action('send_anyway')->needsConfirm)->toBeTrue()
-        ->and($found->action('send_anyway')->confirm)->toBe('aFinaEfaktura::global.review_action_send_anyway_confirm')
-        ->and($found->action('alternative'))->toBeNull()
-        ->and($found->details['actions'])->toBe('recheck,send_anyway')
-        ->and($listed->details['actions'])->toBe('recheck,send_anyway')
-        ->and($found->remedy)->toContain('efaktura:hold')->toContain('--consent-on')
+        ->and($found->action('send_anyway')->confirm)->toBe('aFinaEfaktura::global.review_send_anyway_confirm')
+        ->and($found->details['actions'])->toBe('recheck,send_anyway,alternative')
+        ->and($listed->details['actions'])->toBe('recheck,send_anyway,alternative')
+        ->and($found->remedy)->toContain('alternative path')->toContain('efaktura:hold')
         ->and($this->built)->toBe(0);
 });
 
-it('offers only recheck once the invoice is issued', function () {
+it('offers no second send once the invoice is issued', function () {
     $id = ($this->hold)();
     $this->source->resolveWith($id, 'send_anyway', 'manager:7', 'Keep the attempt on record.');
     ($this->deliver)();
     $issued = (string) DB::table('efaktura_reviews')->where('code', 'PEPPOL_NO_RECIPIENT')->orderByDesc('id')->value('id');
 
     expect($issued)->not->toBe($id)
-        ->and(($this->keys)($this->source->find($issued)))->toBe(['recheck'])
-        ->and($this->source->find($issued)->details['actions'])->toBe('recheck')
+        ->and(($this->keys)($this->source->find($issued)))->toBe(['recheck', 'alternative'])
+        ->and($this->source->find($issued)->details['actions'])->toBe('recheck,alternative')
         ->and($this->source->find($issued)->closableBy)->toBe(ReviewItem::CLOSABLE_ACTIONS_ONLY)
         ->and(fn () => $this->source->resolveWith($issued, 'send_anyway', 'manager:7', 'Again'))->toThrow(ReviewException::class, 'does not offer')
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
@@ -95,7 +94,7 @@ it('leaves the hold open when a recheck still finds no recipient, without an err
     $this->source->resolveWith($id, 'recheck', 'manager:7', 'Called Jana Novakova on +421 900 123 456.');
 
     expect($this->s['reviews']->find((int) $id)->isOpen())->toBeTrue()
-        ->and(($this->keys)($this->source->find($id)))->toBe(['recheck', 'send_anyway'])
+        ->and(($this->keys)($this->source->find($id)))->toBe(['recheck', 'send_anyway', 'alternative'])
         ->and(array_values($this->fake->invoices()))->toBe([])
         ->and($this->source->find($id)->details)->toMatchArray(['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z',
             'recheck_by' => 'manager:7']);
@@ -135,10 +134,10 @@ it('decides send_anyway on the order\'s hold and resolves the review', function 
         ->and(DB::table('efaktura_deadlines')->where('kind', 'issue_by')->value('decision'))->toBe('send_anyway');
 });
 
-it('refuses alternative, unknown actions, closed or unknown reviews and passes on the package\'s own checks', function () {
+it('refuses alternative without its fields, unknown actions, closed or unknown reviews and passes on the package\'s own checks', function () {
     $id = ($this->hold)();
 
-    expect(fn () => $this->source->resolveWith($id, 'alternative', 'manager:7', 'By e-mail'))->toThrow(ReviewException::class, 'does not offer')
+    expect(fn () => $this->source->resolveWith($id, 'alternative', 'manager:7', 'By e-mail'))->toThrow(ReviewException::class, 'needs the channel')
         ->and(fn () => $this->source->resolveWith($id, 'cancel', 'manager:7', 'x'))->toThrow(ReviewException::class, 'does not offer')
         ->and(fn () => $this->source->resolveWith($id, 'recheck', 'Jana Novak', 'x'))->toThrow(ReviewException::class, 'manager:<id>')
         ->and(fn () => $this->source->resolveWith('999', 'recheck', 'manager:7', 'x'))->toThrow(ReviewException::class, 'closed already')
