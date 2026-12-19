@@ -5,6 +5,7 @@
 namespace Elcreator\aFinaEfaktura\Buyers;
 
 use Elcreator\aFina\Commerce\OrderCustomer;
+use Elcreator\aFina\Commerce\OrderLine;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
@@ -123,19 +124,50 @@ final class BuyerPayload
             return $address?->country;
         }
 
-        $text = mb_strtolower(trim((string) $address->countryText));
-
-        if ($text === '') {
+        if (trim((string) $address->countryText) === '') {
             return null;
         }
 
+        return self::mapped((string) $address->countryText, $countryMap)
+            ?? throw new OrderRefused(OrderRefused::COUNTRY_UNKNOWN, 'The billing country of the order is not an ISO code and buyers.country_map does not map it.');
+    }
+
+    /**
+     * The country the order's goods go to as ISO-2: as stored, the billing country when both name it alike, or mapped by
+     * `buyers.country_map`. Null when the order names none or ships nothing, '' for text nothing explains.
+     *
+     * @param array<array-key, mixed> $countryMap
+     */
+    public static function deliveryCountry(OrderSnapshot $order, array $countryMap): ?string
+    {
+        $text = $order->shipping['country'] ?? null;
+        $text = is_string($text) ? trim($text) : '';
+
+        // An order without a delivery may still carry an address.
+        if ($text === '' || ($order->deliveryRequired === false && array_filter($order->lines, static fn (OrderLine $line) => $line->requiresShipping) === [])) {
+            return null;
+        }
+
+        if (preg_match('~^[A-Za-z]{2}$~', $text) === 1) {
+            return strtoupper($text);
+        }
+
+        $billing = $order->billingAddress;
+
+        return self::mapped($text, $countryMap)
+            ?? ($billing?->country !== null && mb_strtolower(trim((string) $billing->countryText)) === mb_strtolower($text) ? $billing->country : '');
+    }
+
+    /** @param array<array-key, mixed> $countryMap */
+    private static function mapped(string $text, array $countryMap): ?string
+    {
         foreach ($countryMap as $from => $iso) {
-            if (mb_strtolower(trim((string) $from)) === $text && is_string($iso) && preg_match('~^[A-Za-z]{2}$~', $iso) === 1) {
+            if (mb_strtolower(trim((string) $from)) === mb_strtolower(trim($text)) && is_string($iso) && preg_match('~^[A-Za-z]{2}$~', $iso) === 1) {
                 return strtoupper($iso);
             }
         }
 
-        throw new OrderRefused(OrderRefused::COUNTRY_UNKNOWN, 'The billing country of the order is not an ISO code and buyers.country_map does not map it.');
+        return null;
     }
 
     /** The phone in E.164 (`+` and 7 to 15 digits) after removing separators, `00` read as `+`; else null. */

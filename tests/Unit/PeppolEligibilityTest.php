@@ -47,7 +47,8 @@ beforeEach(function () {
         $o['buyer'] ?? efakturaBuyer(),
         $o['treatment'] ?? new TaxTreatment(),
         $o['type'] ?? 'invoice',
-        $this->at,
+        $o['at'] ?? $this->at,
+        $o['delivery'] ?? null,
     );
 });
 
@@ -152,4 +153,86 @@ it('gives the K44 recipient each id apart, with the participant only when given'
     expect([$with->name, $with->country, $with->companyId, $with->taxId, $with->vatId, $with->peppolScheme, $with->peppolId])
         ->toBe(['Example Buyer s.r.o.', 'SK', EFAKTURA_BUYER_ICO, EFAKTURA_BUYER_DIC, EFAKTURA_BUYER_VAT, '0245', EFAKTURA_BUYER_DIC])
         ->and([$without->peppolScheme, $without->peppolId])->toBe([null, null]);
+});
+
+// ---- The legal duty from 2027-01-01 (LB-SK-EINV-DUTY) -------------------------------------------------------------
+
+/** A company billed in `$country` with these ids only. */
+function efakturaForeignBuyer(string $country, array $ids = []): Buyer
+{
+    $ids += ['ico' => null, 'dic' => null, 'icDph' => null, 'taxIdAsVatId' => null];
+
+    return new Buyer(['name' => 'Example Buyer'], true, $country, new BuyerIds($ids['ico'], $ids['dic'], $ids['icDph'], taxIdAsVatId: $ids['taxIdAsVatId']));
+}
+
+it('decides as before until the end of 2026 and takes nothing uncertain for a definite answer from 2027', function (array $o, array $package, array $before, array $after) {
+    $was = ($this->decide)(['at' => new DateTimeImmutable('2026-12-31T22:59:59Z')] + $o, $package);
+    $is = ($this->decide)(['at' => new DateTimeImmutable('2026-12-31T23:00:00Z')] + $o, $package); // midnight in Bratislava
+
+    expect([$was->expected, $was->reasons])->toBe($before)->and([$is->expected, $is->reasons])->toBe($after);
+})->with([
+    'domestic B2B' => [[], [], [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
+    'a foreign company without Slovak signs' => [fn () => ['buyer' => efakturaForeignBuyer('DE', ['icDph' => 'DE123456789'])], [], [false, ['buyer_foreign']], [false, ['buyer_foreign']]],
+    'billed abroad with an IČ DPH' => [fn () => ['buyer' => efakturaForeignBuyer('CZ', ['dic' => EFAKTURA_BUYER_DIC, 'icDph' => EFAKTURA_BUYER_VAT])], [], [false, ['buyer_foreign']], [null, ['buyer_foreign_sk_signs']]],
+    'billed abroad with an IČ DPH in the DIČ field' => [fn () => ['buyer' => efakturaForeignBuyer('CZ', ['icDph' => 'CZ12345678', 'taxIdAsVatId' => EFAKTURA_BUYER_VAT])], [],
+        [false, ['buyer_foreign']], [null, ['buyer_foreign_sk_signs', 'buyer_dic_missing']]],
+    'billed abroad with a DIČ' => [fn () => ['buyer' => efakturaForeignBuyer('AT', ['dic' => EFAKTURA_BUYER_DIC])], [], [false, ['buyer_foreign']], [null, ['buyer_foreign_sk_signs']]],
+    'a Polish NIP beside the same VAT id is no DIČ' => [fn () => ['buyer' => efakturaForeignBuyer('PL', ['dic' => '5260001246', 'icDph' => 'PL5260001246'])], [], [false, ['buyer_foreign']], [false, ['buyer_foreign']]],
+    'billed abroad with an IČO only' => [fn () => ['buyer' => efakturaForeignBuyer('AT', ['ico' => EFAKTURA_BUYER_ICO])], [], [false, ['buyer_foreign']], [null, ['buyer_foreign_sk_signs', 'buyer_dic_missing']]],
+    'an IČO beside a foreign VAT id' => [fn () => ['buyer' => efakturaForeignBuyer('AT', ['ico' => EFAKTURA_BUYER_ICO, 'icDph' => 'ATU12345678'])], [], [false, ['buyer_foreign']], [false, ['buyer_foreign']]],
+    'a Czech company with its IČO' => [fn () => ['buyer' => efakturaForeignBuyer('CZ', ['ico' => EFAKTURA_BUYER_ICO])], [], [false, ['buyer_foreign']], [false, ['buyer_foreign']]],
+    'a foreign company that receives goods in Slovakia' => [fn () => ['buyer' => efakturaForeignBuyer('CZ', ['icDph' => 'CZ12345678']), 'delivery' => 'SK'], [],
+        [false, ['buyer_foreign']], [null, ['buyer_foreign_sk_signs', 'buyer_dic_missing']]],
+    'a treatment mapped by country settles nothing about Slovak signs' => [fn () => ['buyer' => efakturaForeignBuyer('CZ', ['dic' => EFAKTURA_BUYER_DIC]), 'treatment' => new TaxTreatment(TaxTreatment::REVERSE_CHARGE, 'reverse_charge', 'RC')], [],
+        [false, ['buyer_foreign', 'reverse_charge']], [null, ['buyer_foreign_sk_signs']]],
+    'a foreign consumer who receives goods in Slovakia' => [fn () => ['buyer' => efakturaBuyer(['company' => false, 'country' => 'CZ', 'ico' => null, 'dic' => null, 'icDph' => null]), 'delivery' => 'SK'], [],
+        [false, ['buyer_foreign', 'buyer_person']], [false, ['buyer_person']] ],
+    'a person with an IČ DPH' => [fn () => ['buyer' => efakturaBuyer(['company' => false, 'ico' => null, 'dic' => null])], [], [false, ['buyer_person']], [null, ['buyer_type_unclear']]],
+    'goods delivered in Slovakia' => [['delivery' => 'SK'], [], [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
+    'goods delivered abroad' => [['delivery' => 'CZ'], [], [true, ['domestic_b2b']], [null, ['delivery_foreign']]],
+    'goods delivered abroad, only the billing country mapped' => [['delivery' => 'CZ', 'treatment' => new TaxTreatment(TaxTreatment::STANDARD, 'standard', null, 'country:SK')], [], [true, ['domestic_b2b']], [null, ['delivery_foreign']]],
+    'goods delivered abroad, taxed in Slovakia by the mapping' => [['delivery' => 'CZ', 'treatment' => new TaxTreatment(TaxTreatment::STANDARD, 'standard', null, 'delivery:CZ')], [], [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
+    'an export by the mapping' => [['delivery' => 'GB', 'treatment' => new TaxTreatment(TaxTreatment::EXEMPT, 'exempt', '§ 47', 'delivery:GB')], [], [true, ['domestic_b2b']], [true, ['domestic_b2b_exempt']]],
+    'a delivery country nobody can read' => [['delivery' => ''], [], [true, ['domestic_b2b']], [null, ['delivery_country_unknown']]],
+    'an exempt supply' => [['treatment' => new TaxTreatment(TaxTreatment::EXEMPT, 'exempt', '§ 38')], [], [true, ['domestic_b2b']], [true, ['domestic_b2b_exempt']]],
+    'domestic reverse charge' => [['treatment' => new TaxTreatment(TaxTreatment::REVERSE_CHARGE, 'reverse_charge', 'RC')], [], [false, ['reverse_charge']], [null, ['reverse_charge_domestic']]],
+    'domestic reverse charge the seller excludes' => [['treatment' => new TaxTreatment(TaxTreatment::REVERSE_CHARGE, 'reverse_charge', 'RC')], ['peppol' => ['excluded_scenarios' => ['reverse_charge']]],
+        [false, ['reverse_charge', 'excluded_scenario']], [false, ['excluded_scenario']]],
+    'a VAT payer with its seat abroad' => [['seller' => new SellerFacts(true, 'CZ')], [], [false, ['seller_not_sk']], [null, ['seller_registration_unknown']]],
+    'a seller abroad registered only under § 5' => [['seller' => new SellerFacts(true, 'CZ')], ['peppol' => ['supplier_sk_vat_payer' => false]], [false, ['seller_not_vat_payer']], [false, ['seller_not_vat_payer']]],
+    'a seller abroad registered under § 4' => [['seller' => new SellerFacts(true, 'CZ')], ['peppol' => ['supplier_sk_vat_payer' => true]], [true, ['domestic_b2b']], [true, ['domestic_b2b']]],
+    'a seller abroad that is no VAT payer' => [['seller' => new SellerFacts(false, 'CZ')], [], [false, ['seller_not_vat_payer', 'seller_not_sk']], [false, ['seller_not_vat_payer', 'seller_not_sk']]],
+]);
+
+it('reads where the goods go, and the treatment mapped for a Slovak buyer\'s delivery abroad', function () {
+    $at = new DateTimeImmutable('2027-01-15T10:00:00Z');
+    $decide = fn (array $order, array $package = []) => ($this->eligibility)($package)->forOrder($this->connection, efakturaOrder($order), $at)->reasons;
+    $abroad = ['shipping' => ['country' => 'CZ']];
+
+    expect($decide(['shipping' => ['country' => ' sk ']]))->toBe(['domestic_b2b'])
+        ->and($decide([]))->toBe(['domestic_b2b'])
+        ->and($decide($abroad))->toBe(['delivery_foreign'])
+        ->and($decide($abroad + ['deliveryRequired' => false]))->toBe(['delivery_foreign']) // a line is shipped all the same
+        ->and($decide(['shipping' => ['country' => 'Slovensko']]))->toBe(['delivery_country_unknown'])
+        ->and($decide(['shipping' => ['country' => 'Slovensko'], 'billing' => efakturaAddress(['countryText' => 'slovensko'])]))->toBe(['domestic_b2b'])
+        ->and($decide(['shipping' => ['country' => 'Česko']], ['buyers' => ['country_map' => ['česko' => 'CZ']]]))->toBe(['delivery_foreign']);
+
+    efakturaMapping($this->connection, MappingDomains::TAX_TREATMENT, 'country:SK', ['tax_treatment' => 'standard']);
+    $byCountry = $decide($abroad);
+    efakturaMapping($this->connection, MappingDomains::TAX_TREATMENT, 'delivery:CZ', ['tax_treatment' => 'standard']);
+    efakturaMapping($this->connection, MappingDomains::TAX_TREATMENT, 'delivery:GB', ['tax_treatment' => 'exempt', 'exemption_reason' => '§ 47']);
+
+    expect($byCountry)->toBe(['delivery_foreign'])
+        ->and($decide($abroad))->toBe(['domestic_b2b'])
+        ->and($decide(['shipping' => ['country' => 'GB']]))->toBe(['domestic_b2b_exempt'])
+        ->and($decide(['shipping' => ['country' => 'PL']]))->toBe(['delivery_foreign']);
+});
+
+it('lets a person settle what is a judgement, never missing data', function () {
+    $at = new DateTimeImmutable('2027-01-15T10:00:00Z');
+    $abroad = Eligibility::byOperator(($this->decide)(['at' => $at, 'delivery' => 'CZ']));
+    $incomplete = Eligibility::byOperator(($this->decide)(['at' => $at, 'delivery' => 'CZ', 'buyer' => efakturaBuyer(['dic' => null])]));
+
+    expect([$abroad->expected, $abroad->reasons])->toBe([true, ['operator', 'delivery_foreign']])
+        ->and([$incomplete->expected, $incomplete->reasons])->toBe([null, ['buyer_dic_missing', 'delivery_foreign']]);
 });

@@ -110,7 +110,8 @@ final class InvoiceBuilder
             static fn ($v) => $v !== null && $v !== '');
         $payload = $this->hook($connection, $order, $payload, $gross, $rates, $treatment->token);
 
-        $peppol = $this->eligibility->decide($connection, $seller, $buyer, $treatment, (string) $header['type'], $context->now);
+        $peppol = $this->eligibility->decide($connection, $seller, $buyer, $treatment, (string) $header['type'], $context->now,
+            $this->eligibility->deliveryCountry($connection, $order));
         $participant = ParticipantId::forBuyer($buyer->ids->dic, $connection->environment());
 
         return new InvoiceDraft($payload, $order->total, $rounding, $exchange, $treatment, $peppol, $participant,

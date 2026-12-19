@@ -10,6 +10,7 @@ use Elcreator\aFina\Commerce\OrderTotals;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Mappings\MappingQuery;
 use Elcreator\aFinaEfaktura\Buyers\Buyer;
+use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Mappings\EfakturaMappings;
 use Elcreator\aFinaEfaktura\Mappings\MappingDomains;
@@ -37,7 +38,8 @@ final class TaxResolver
     }
 
     /**
-     * The mapped treatment for the buyer's billing country (`country:<ISO>`, then `*`); standard without a mapping.
+     * The mapped treatment for the buyer's billing country (`country:<ISO>`, then `*`); standard without a mapping. For a
+     * Slovak buyer whose goods go abroad `delivery:<ISO>` comes first.
      *
      * @throws OrderRefused TAX_TREATMENT_UNKNOWN, TAX_SCENARIO_UNSUPPORTED, REVERSE_CHARGE_NO_VAT_ID, EXEMPTION_REASON_MISSING, MAPPING_INVALID
      */
@@ -45,7 +47,18 @@ final class TaxResolver
     {
         $country = $buyer->country;
         $key = $country === null ? null : "country:{$country}";
-        $value = $key === null ? null : $this->mappings->value($connection, MappingDomains::TAX_TREATMENT, [$key], $order->source, false);
+        $delivery = $country === 'SK' ? BuyerPayload::deliveryCountry($order, (array) $this->settings->get($connection, 'buyers.country_map', [])) : null;
+        $value = null;
+
+        if ($delivery !== null && $delivery !== '' && $delivery !== 'SK') {
+            $value = $this->mappings->value($connection, MappingDomains::TAX_TREATMENT, [MappingDomains::DELIVERY . $delivery], $order->source, false);
+        }
+
+        if ($value !== null) {
+            $key = MappingDomains::DELIVERY . $delivery;
+        } elseif ($key !== null) {
+            $value = $this->mappings->value($connection, MappingDomains::TAX_TREATMENT, [$key], $order->source, false);
+        }
 
         if ($value === null) {
             $value = $this->mappings->value($connection, MappingDomains::TAX_TREATMENT, [MappingQuery::WILDCARD], $order->source, false);
