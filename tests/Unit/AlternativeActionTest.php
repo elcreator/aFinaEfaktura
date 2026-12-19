@@ -111,9 +111,10 @@ it('offers alternative with three required fields at both stages', function () {
 
 it('records the same decision as efaktura:hold', function () {
     $state = function (string $id): array {
-        // The connection id is random in each setup.
-        $review = array_diff_key((array) DB::table('efaktura_reviews')->where('id', $id)->first(), ['connection_id' => 1]);
-        $hold = array_diff_key((array) DB::table('efaktura_deadlines')->where('kind', 'issue_by')->first(), ['connection_id' => 1]);
+        // The connection id is random in each setup, and the row times are the real clock's.
+        $varies = ['connection_id' => 1, 'created_at' => 1, 'updated_at' => 1];
+        $review = array_diff_key((array) DB::table('efaktura_reviews')->where('id', $id)->first(), $varies);
+        $hold = array_diff_key((array) DB::table('efaktura_deadlines')->where('kind', 'issue_by')->first(), $varies);
         $after = ($this->deliver)();
         $document = $this->s['queries']->find((string) $this->s['orderRefs']->documentId($this->s['connection'], efakturaOrder()));
         $meta = $this->s['orderRefs']->metadataFor($this->s['connection'], EFAKTURA_TEST_SOURCE, '1001');
