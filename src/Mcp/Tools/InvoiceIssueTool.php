@@ -13,7 +13,7 @@ use Laravel\Mcp\Server\Attributes\Description;
 use Laravel\Mcp\Server\Attributes\Name;
 
 #[Name('efaktura.invoice.issue')]
-#[Description('Issue the efaktura.sk invoice of one order now (the manual trigger), keep it in aFina and send it through Peppol when Peppol is expected. The invoice is a legal document and cannot be taken back: only on the owner\'s explicit decision, tell them the order and what follows, then call with confirm=true. Safe to call again: an issued invoice is found by its reference and a create in doubt is recovered before anything is sent again. An order held for a buyer outside Peppol answers with a review; decide it in afina.reviews. Needs afina_manage; the manager is recorded as mcp:<id>. Give the owner\'s reason unless they said to skip it.')]
+#[Description('Issue the efaktura.sk invoice of one order now (the manual trigger), keep it in aFina and send it through Peppol when Peppol is expected. The invoice is a legal document and cannot be taken back: only on the owner\'s explicit decision, tell them the order and what follows, then call with confirm=true. Safe to call again: an issued invoice is found by its reference and a create in doubt is recovered before anything is sent again. An order held for a buyer outside Peppol answers with a review; decide it in afina.review.list. Needs afina_manage; the manager is recorded as mcp:<id>. Give the owner\'s reason unless they said to skip it.')]
 class InvoiceIssueTool extends EfakturaTool implements WritesSite
 {
     protected const PERMISSION = Permissions::MANAGE;
