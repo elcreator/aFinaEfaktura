@@ -74,7 +74,7 @@ beforeEach(function () {
     $this->deliver = fn (array $o = []) => $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured($o));
     $this->creates = fn () => count($this->fake->calls('POST', 'invoices'));
     $this->assignment = fn (string $id = '1001') => $this->s['issuers']->assignment(new OrderIdentity('test', EFAKTURA_TEST_SOURCE, $id));
-    $this->assign = fn (string $provider) => $this->s['issuers']->assign(new OrderIdentity('test', EFAKTURA_TEST_SOURCE, '1001'), $provider, 'manager:5', '');
+    $this->assign = fn (string $provider, bool $againstDuty = false) => $this->s['issuers']->assign(new OrderIdentity('test', EFAKTURA_TEST_SOURCE, '1001'), $provider, 'manager:5', '', againstDuty: $againstDuty);
     $this->foreign = ['billing' => efakturaAddress(['country' => 'CZ'])]; // with the Slovak ids of efakturaCustomer()
     $this->consumer = ['customer' => efakturaPerson()];
     $this->silent = function (\Closure $do): mixed {
@@ -395,7 +395,7 @@ it('closes what waited here for a person once another service issues, and opens 
     $held = ($this->deliver)();
     $row = fn () => $this->s['holds']->find($this->s['connection'], efakturaOrder())->status;
     efakturaTravel($this->fake, 3600);
-    ($this->assign)('fakturoid');
+    ($this->assign)('fakturoid', againstDuty: true);
     $other = ($this->deliver)();
     $closed = [$row(), DB::table('efaktura_reviews')->where('status', 'open')->count()];
     ($this->assign)('efaktura');
