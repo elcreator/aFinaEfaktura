@@ -411,7 +411,8 @@ final class FakeApi
     /**
      * A credit note (A.11) needs `original_invoice_id` of an issued, not cancelled invoice of the organisation. The
      * sign of its prices is not published: `credit_note_sign` `positive` refuses negative prices, `negative` positive
-     * ones (docs/efaktura-api-notes.md).
+     * ones (docs/efaktura-api-notes.md), unless the document as a whole has the right sign: a discount line of a
+     * reversed invoice has the opposite one.
      *
      * @return list<array{field: string, message: string}>
      */
@@ -428,10 +429,14 @@ final class FakeApi
 
         $negative = $this->fake->switchValue('credit_note_sign') === 'negative';
 
-        foreach (is_array($input['items'] ?? null) ? array_values($input['items']) : [] as $i => $item) {
+        $items = is_array($input['items'] ?? null) ? array_values($input['items']) : [];
+        [$base, $vat] = $this->totals($items, ($input['prices_include_vat'] ?? false) === true, self::exponent((string) ($input['currency'] ?? 'EUR')));
+        $signed = $base + $vat !== 0 && ($base + $vat < 0) === $negative;
+
+        foreach ($items as $i => $item) {
             $price = is_array($item) ? ($item['unit_price_gross'] ?? $item['unit_price'] ?? null) : null;
 
-            if (is_numeric($price) && (float) $price !== 0.0 && ((float) $price < 0) !== $negative) {
+            if (!$signed && is_numeric($price) && (float) $price !== 0.0 && ((float) $price < 0) !== $negative) {
                 $details[] = ['field' => "items[{$i}]." . (isset($item['unit_price_gross']) ? 'unit_price_gross' : 'unit_price'),
                     'message' => $negative ? 'Suma dobropisu musí byť záporná.' : 'Suma dobropisu musí byť kladná.'];
             }

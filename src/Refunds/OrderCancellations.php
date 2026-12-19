@@ -21,12 +21,12 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * | invoice                              | action                                                  |
  * |--------------------------------------|---------------------------------------------------------|
  * | none                                 | nothing (null: the order goes the usual way)            |
- * | cancelled in efaktura.sk             | nothing                                                 |
+ * | cancelled or credited in full        | nothing                                                 |
  * | paid                                 | nothing; the refund flow decides                        |
  * | unpaid, not sent through Peppol      | cancelled (InvoiceVoider), or CANCEL_UNSENT_INVOICE     |
- * | unpaid, sent through Peppol          | review CANCEL_SENT_INVOICE (a credit note is needed)    |
+ * | unpaid, sent through Peppol          | credited (SentInvoiceCredits), or CANCEL_SENT_INVOICE   |
  *
- * The package cancels only with `orders.cancel_mode = auto` (owner decision, 2026-12-19, in place of decision 8), only
+ * The package does so only with `orders.cancel_mode = auto` (owner decision, 2026-12-19, in place of decision 8), only
  * for an order the shop shows as cancelled (one deleted or gone is a review) since the package does this
  * (CancellationStart: an older cancellation is a review), and only when nothing speaks against it;
  * with `review` a person decides always. A review is raised once per cancellation: the reference keeps which one
@@ -41,6 +41,7 @@ final class OrderCancellations
         private readonly OrderReferences $references,
         private readonly ReviewQueue $reviews,
         private readonly InvoiceVoider $voider,
+        private readonly SentInvoiceCredits $credits,
         private readonly Settings $settings,
         private readonly CancellationStart $start,
     ) {
@@ -76,12 +77,16 @@ final class OrderCancellations
         $receipt = ['order_local_id' => $localId, 'invoice_id' => $invoice->id];
         $void = $this->references->voidState($connection, $source, $localId);
 
+        if (self::crediting($meta)) {
+            return $this->credit($connection, $source, $localId, $invoice, $client);
+        }
+
         if ($void === OrderReferences::VOID_DONE) {
             if (isset($meta['void']['restored'])) {
                 $this->references->update($connection, $source, $localId, ['void' => array_diff_key($meta['void'], ['restored' => true])]);
             }
 
-            return $receipt + ['skipped' => 'invoice_cancelled'];
+            return $receipt + ['skipped' => OrderReferences::voidedAs($meta)];
         }
 
         // A storno that began is always brought to its end first.
@@ -116,7 +121,7 @@ final class OrderCancellations
 
     /**
      * An order that is not cancelled (any more). Null when nothing was cancelled, so it goes the usual way; else the
-     * receipt: its cancelled invoice is never sent, and a person is told once that the order needs another one.
+     * receipt: its cancelled or credited invoice is never sent, and a person is told once that the order needs another one.
      *
      * @return array<string, mixed>|null
      * @throws EfakturaException
@@ -131,8 +136,8 @@ final class OrderCancellations
         $invoice = IssuedInvoice::fromArray((array) ($meta['invoice'] ?? []));
         $void = $this->references->voidState($connection, $source, $localId);
 
-        if ($void === OrderReferences::VOID_PENDING) {
-            $settled = $this->void($connection, $source, $localId, $invoice, $client);
+        if ($void === OrderReferences::VOID_PENDING || self::crediting($meta)) {
+            $settled = self::crediting($meta) ? $this->credit($connection, $source, $localId, $invoice, $client) : $this->void($connection, $source, $localId, $invoice, $client);
             $meta = $this->references->metadataFor($connection, $source, $localId);
 
             if ($this->references->voidState($connection, $source, $localId) !== OrderReferences::VOID_DONE) {
@@ -147,7 +152,7 @@ final class OrderCancellations
             return null;
         }
 
-        $receipt = ['order_local_id' => $localId, 'invoice_id' => $invoice->id, 'skipped' => 'invoice_cancelled'];
+        $receipt = ['order_local_id' => $localId, 'invoice_id' => $invoice->id, 'skipped' => OrderReferences::voidedAs($meta)];
 
         if (isset($meta['void']['restored'])) {
             return $receipt;
@@ -161,7 +166,7 @@ final class OrderCancellations
     }
 
     /**
-     * Money came for an order whose invoice is cancelled: nothing is posted, and a person decides.
+     * Money came for an order whose invoice is cancelled or credited in full: nothing is posted, and a person decides.
      *
      * @param array<string, mixed> $receipt the exporter's
      * @return array<string, mixed>
@@ -185,7 +190,37 @@ final class OrderCancellations
         try {
             return $receipt + $this->voider->void($connection, $source, $localId, $invoice, $client);
         } catch (ReviewRequired $e) {
+            if ($e->errorCode === ReviewRequired::CANCEL_SENT_INVOICE && $this->auto($connection)) {
+                return $this->credit($connection, $source, $localId, $invoice, $client);
+            }
+
             return $receipt + $this->review($connection, $source, $localId, $invoice, $e->errorCode, $e->details);
+        }
+    }
+
+    /**
+     * A credit note that began (or may have) is always brought to its end: issued, recorded and sent.
+     *
+     * @param array<string, mixed> $meta
+     */
+    private static function crediting(array $meta): bool
+    {
+        return OrderReferences::byCreditNote($meta) && ($meta['void']['settled'] ?? false) !== true;
+    }
+
+    /**
+     * @return array<string, mixed>
+     * @throws EfakturaException also the reviews of an issued credit note's record and send
+     */
+    private function credit(Connection $connection, string $source, string $localId, IssuedInvoice $invoice, EfakturaClient $client): array
+    {
+        $receipt = ['order_local_id' => $localId, 'invoice_id' => $invoice->id];
+
+        try {
+            return $receipt + $this->credits->credit($connection, $source, $localId, $invoice, $client);
+        } catch (ReviewRequired $e) {
+            return $e->errorCode === ReviewRequired::CANCEL_SENT_INVOICE
+                ? $receipt + $this->review($connection, $source, $localId, $invoice, $e->errorCode, $e->details) : throw $e;
         }
     }
 

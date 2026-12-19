@@ -44,6 +44,7 @@ final class ReviewQueue
         'order_hash' => 'id',
         'invoice_id' => 'id',
         'document_id' => 'id',
+        'credit_note_id' => 'id',
         'delivery_id' => 'id',
         'review_id' => 'id',
         'peppol_id' => 'id',

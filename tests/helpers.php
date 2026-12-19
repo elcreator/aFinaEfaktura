@@ -684,9 +684,11 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
         $s['reviews'], $s['settings'], $s['clock'], $s['window'], $s['exporter']);
     $s['voider'] = new \Elcreator\aFinaEfaktura\Refunds\InvoiceVoider($s['runner'], $s['orderRefs'], $s['reader'], $s['issuer'], $s['recorder'], $s['transport'], $s['intents'], $s['creditNotes'],
         $s['reviews'], $s['settings'], $s['clock'], static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'], $s['cancellationStart']);
+    $s['sentCredits'] = new \Elcreator\aFinaEfaktura\Refunds\SentInvoiceCredits($s['credits'], $s['creditNotes'], $s['orderRefs'], $s['voider'], $s['recorder'], $s['sender'], $s['transport'],
+        $s['window'], $s['reader'], $s['settings'], $s['clock']);
     $s['delivery'] = new \Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaEfaktura\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['credits'],
-        new \Elcreator\aFinaEfaktura\Refunds\OrderCancellations($s['orderRefs'], $s['reviews'], $s['voider'], $s['settings'], $s['cancellationStart']));
+        new \Elcreator\aFinaEfaktura\Refunds\OrderCancellations($s['orderRefs'], $s['reviews'], $s['voider'], $s['sentCredits'], $s['settings'], $s['cancellationStart']));
     $s['originalJob'] = new \Elcreator\aFinaEfaktura\Documents\OriginalFetchJob($s['repo'], $s['queries'], $s['registry'], $s['recorder'], $s['orderRefs'],
         $s['transport'], $s['reviews'], $s['settings'], $s['clock']);
     $s['jobs']->register(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB, $s['originalJob']);

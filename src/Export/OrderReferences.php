@@ -26,7 +26,9 @@ use Illuminate\Support\Facades\DB;
  * - `sent`: true once efaktura.sk accepted the Peppol send;
  * - `sending`: when a Peppol send was handed over whose outcome is not stored yet;
  * - `void`: the storno of a cancelled order's invoice (Refunds\InvoiceVoider): `state` `pending` from before its checks
- *   until efaktura.sk's answer, then `done`. While it is there nothing is sent, paid or credited;
+ *   until efaktura.sk's answer, then `done`. While it is there nothing is sent, paid or credited. With `by` =
+ *   `credit_note` it is the full credit note of a sent invoice instead (Refunds\SentInvoiceCredits): `token` names the
+ *   run that took the claim, `credit_note` its id, and `settled` says that nothing is left to do for it;
  * - `seen_open`: when, and in which shop status, the order was seen not cancelled (Refunds\CancellationStart);
  * - `original`: `given_up` once the job stopped waiting for the legal original (ORIGINAL_MISSING); kept when the
  *   operator closes the review, so payments never wait for it again.
@@ -38,6 +40,8 @@ final class OrderReferences
     public const GIVEN_UP = 'given_up';
     public const VOID_PENDING = 'pending';
     public const VOID_DONE = 'done';
+    /** `void.by` of an invoice credited in full instead of cancelled. */
+    public const BY_CREDIT_NOTE = 'credit_note';
     private const WRITE_ATTEMPTS = 5;
 
     private ?\Closure $interleave = null;
@@ -145,24 +149,79 @@ final class OrderReferences
     }
 
     /**
-     * Takes the claim `void`, unless `$check` throws on the metadata read under the same lock.
+     * Takes the claim `void`, unless `$check` throws on the metadata read under the same lock. `$absentSend` is the
+     * claim `sending` of a send proven never to have arrived: that one, and no newer one, is dropped first.
      *
      * @param \Closure(array<string, mixed>): void $check
      */
-    public function claimVoid(Connection $connection, string $commerceSource, string $orderLocalId, \DateTimeImmutable $at, \Closure $check): void
+    public function claimVoid(Connection $connection, string $commerceSource, string $orderLocalId, \DateTimeImmutable $at, \Closure $check, ?string $absentSend = null): void
     {
-        $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null, static function (array $metadata) use ($at, $check): array {
+        $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null, static function (array $metadata) use ($at, $check, $absentSend): array {
+            if ($absentSend !== null && ($metadata['sending'] ?? null) === $absentSend) {
+                unset($metadata['sending']);
+            }
+
             $check($metadata);
 
             return self::voiding($metadata) !== null ? $metadata : array_replace($metadata, ['void' => ['state' => self::VOID_PENDING, 'at' => $at->format(DATE_ATOM)]]);
         });
     }
 
-    /** Gives a pending claim back: nothing was cancelled. One that is done stays. */
-    public function releaseVoid(Connection $connection, string $commerceSource, string $orderLocalId): void
+    /** Gives a pending claim back: nothing was cancelled. One that is done stays, and so does one of another `$token`. */
+    public function releaseVoid(Connection $connection, string $commerceSource, string $orderLocalId, ?string $token = null): void
     {
         $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null,
-            static fn (array $metadata): array => self::voiding($metadata) === self::VOID_PENDING ? array_diff_key($metadata, ['void' => true]) : $metadata);
+            static fn (array $metadata): array => self::voiding($metadata) === self::VOID_PENDING && ($metadata['void']['token'] ?? null) === $token
+                ? array_diff_key($metadata, ['void' => true]) : $metadata);
+    }
+
+    /**
+     * Takes the claim `void` for the full credit note of a sent invoice. A claim another run left before `$staleBefore`
+     * is taken over: that run finds its token gone and sends nothing.
+     *
+     * @throws Transient while another run holds it
+     */
+    public function claimCredit(Connection $connection, string $commerceSource, string $orderLocalId, string $token, \DateTimeImmutable $at, \DateTimeImmutable $staleBefore): void
+    {
+        $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null, static function (array $metadata) use ($token, $at, $staleBefore): array {
+            $state = self::voiding($metadata);
+            $since = is_string($metadata['void']['at'] ?? null) ? strtotime($metadata['void']['at']) : false;
+
+            if (($metadata['sent'] ?? false) !== true || ($state !== null
+                && ($state !== self::VOID_PENDING || !self::byCreditNote($metadata) || $since === false || $since >= $staleBefore->getTimestamp()))) {
+                throw new Transient(Transient::UNKNOWN, 'The invoice is being cancelled or credited with its order by another worker.', null, false);
+            }
+
+            return array_replace($metadata, ['void' => ['state' => self::VOID_PENDING, 'by' => self::BY_CREDIT_NOTE, 'token' => $token, 'at' => $at->format(DATE_ATOM)]]);
+        });
+    }
+
+    /**
+     * The credit note is there, or may be: the claim is done for good. `$changes` (`credit_note`, `settled`) are merged
+     * into it.
+     *
+     * @param array<string, mixed> $changes
+     */
+    public function credited(Connection $connection, string $commerceSource, string $orderLocalId, \DateTimeImmutable $at, array $changes): void
+    {
+        $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null, static function (array $metadata) use ($at, $changes): array {
+            $void = is_array($metadata['void'] ?? null) ? $metadata['void'] : [];
+            $done = ($void['state'] ?? null) === self::VOID_DONE ? [] : ['at' => $at->format(DATE_ATOM)];
+
+            return array_replace($metadata, ['void' => array_diff_key(array_replace($void, $done, ['state' => self::VOID_DONE, 'by' => self::BY_CREDIT_NOTE], $changes), ['token' => true])]);
+        });
+    }
+
+    /** @param array<string, mixed> $metadata whether the claim `void` is a credit note's, not a storno's */
+    public static function byCreditNote(array $metadata): bool
+    {
+        return is_array($metadata['void'] ?? null) && ($metadata['void']['by'] ?? null) === self::BY_CREDIT_NOTE;
+    }
+
+    /** @param array<string, mixed> $metadata what a receipt says of an invoice whose claim is done */
+    public static function voidedAs(array $metadata): string
+    {
+        return self::byCreditNote($metadata) ? 'invoice_credited' : 'invoice_cancelled';
     }
 
     /** @param array<string, mixed> $metadata */

@@ -78,6 +78,7 @@ use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
 use Elcreator\aFinaEfaktura\Refunds\RefundParks;
+use Elcreator\aFinaEfaktura\Refunds\SentInvoiceCredits;
 use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
 use Elcreator\aFinaEfaktura\Refunds\CancellationStart;
 use Elcreator\aFinaEfaktura\Refunds\InvoiceVoider;
@@ -398,8 +399,22 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(OrderReferences::class),
             $app->make(ReviewQueue::class),
             $app->make(InvoiceVoider::class),
+            $app->make(SentInvoiceCredits::class),
             $app->make(Settings::class),
             $app->make(CancellationStart::class),
+        ));
+        $this->app->singleton(SentInvoiceCredits::class, static fn ($app) => new SentInvoiceCredits(
+            $app->make(CreditNoteIssuer::class),
+            $app->make(CreditNotes::class),
+            $app->make(OrderReferences::class),
+            $app->make(InvoiceVoider::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(PeppolSender::class),
+            $app->make(Transport::class),
+            $app->make(SendWindow::class),
+            $app->make(OrderReader::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
         ));
         $this->app->singleton(CreditNotes::class, static fn () => new CreditNotes());
         $this->app->singleton(CreditNoteIssuer::class, static fn ($app) => new CreditNoteIssuer(
