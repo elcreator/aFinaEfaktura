@@ -256,7 +256,10 @@ All entries were checked on 2026-12-08 against these sources. The research was d
     of the month of the corrective event).
 - **Effect in the package:** the credit note is issued when the refund arrives, so no deadline is stamped on it in
   K44; a refund held on a review (`REFUND_MIXED_RATES`, `REFUND_EXCEEDS_INVOICE`, `REFUND_CURRENCY_MISMATCH`) is
-  for a person to credit within that period.
+  for a person to credit within that period. The automatic storno of a cancelled order's invoice (`orders.cancel_mode =
+  auto`) is an owner decision (2026-12-19) within what efaktura.sk allows (A.10: unpaid and not sent through Peppol), not a
+  rule derived from the provisions above; **unverified** with an accountant. An invoice whose buyer may have it (sent, refused
+  for the buyer, the alternative way) is never cancelled automatically.
 - **Version relied on:** consolidated texts from 2026-01-01 and 2027-01-01.
 - **Checked:** 2026-12-08, by aFinaFakturoid's entries LB-SK-VAT-25-1, LB-SK-VAT-71-2, LB-SK-VAT-73-1E,
   LB-SK-VAT-74-3C and LB-SK-VAT-85O-6C; the quotes are from the version in force from 2026-01-01 and were not read

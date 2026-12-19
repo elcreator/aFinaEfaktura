@@ -220,26 +220,78 @@ money of:
 - When the invoice went through Peppol, the credit note goes too (a send of its own, one credit from 2027), after
   the same send window as invoices; otherwise it is only issued, like the invoice.
 
-A cancelled or deleted order (`orders.cancelled_statuses`) that has an invoice follows spec §13.3; the package
-never cancels or credits on its own here (owner decision 8):
+A cancelled or deleted order that has an invoice is decided on the invoice as efaktura.sk shows it now.
+`orders.cancelled_statuses` says which shop statuses mean cancelled: status 9 of sCommerce by default, none of any
+other shop; a published `[]` stays "none". With `orders.cancel_mode = auto` (the default, owner decision of
+2026-12-19) the package cancels what nobody paid and nobody received:
 
 | The order's invoice | What happens |
 |---|---|
 | none | nothing |
 | cancelled in efaktura.sk already | nothing |
-| paid or partially paid | nothing: the refund decides |
-| not paid, not sent | review `CANCEL_UNSENT_INVOICE`: a person may cancel it in efaktura.sk (storno) |
+| paid | nothing: the refund decides |
+| partially paid | `auto`: review `CANCEL_UNSENT_INVOICE` (`payment`); `review`: nothing, the refund decides |
+| not paid, never sent through Peppol | `auto`: cancelled (storno). Anything listed below, or `review`: review `CANCEL_UNSENT_INVOICE` |
 | not paid, sent through Peppol | review `CANCEL_SENT_INVOICE`: a credit note is needed |
 
-Each review is raised once per invoice; a later update of the order does not raise it again.
+The storno (`PATCH …/status`, A.10) is one operation per invoice. The order, its payments and the invoice are read
+again right before it. Afterwards the K44 document is `lifecycle: cancelled`, its watched deadlines are void and the open
+reviews about sending this invoice are closed by `afinaefaktura`. The invoice is never sent, paid or credited later,
+and the order gets no second invoice from the package.
+
+`auto` stops, writes nothing and raises `CANCEL_UNSENT_INVOICE` with the `reason`:
+
+| `reason` | Why |
+|---|---|
+| `payment` | Money came or is being recorded: a payment in aFina, in efaktura.sk or by the shop's payment status (`orders.paid_statuses`), also when it was refunded; an invoice issued by a payment; a credit note |
+| `payment_pending` | A payment of the order is pending in aFina |
+| `payments_unread` | aFina's payments of the order could not all be read |
+| `send_unclear` | A Peppol send whose outcome is not known |
+| `send_refused`, `handed_over` | The Peppol send was refused for the buyer (the attempt may count as the delivery, LB-SK-EINV-SENDFAIL), or the invoice went the alternative way |
+| `changed` | The invoice differs from the one issued; `fields` names what. Only the totals, dates, number and symbols are compared: a change of lines or of the buyer at the same totals is not seen |
+| `status_unknown` | efaktura.sk shows a status the package does not know as unpaid |
+| `order_restored`, `order_gone` | The order was active again, deleted or gone right before the storno |
+| `not_recorded` | The invoice has no K44 document |
+| `cancelled_before_update` | The order may have been cancelled before the package began to cancel invoices itself, see below. Given only when none of the other reasons applies |
+| `refused` | efaktura.sk refused the storno; `code` is its answer |
+
+- An order that is deleted or gone from the shop is not a cancellation: it always gets the review.
+- **Against a send.** A Peppol send and a storno each take a claim on the order's reference in one locked write, so only
+  one of them goes. A send on its way makes the storno wait, a storno on its way makes sends and payments wait.
+- **A lost answer.** The invoice is read again before anything else. `cancelled` is the storno. Otherwise nothing
+  happens for `http.timeout` plus `operations.absent_margin_seconds`; then every check runs again before a second try.
+- **An order active again.** Before the storno nothing is written, and the next cancellation is decided anew. After it,
+  `CANCELLED_INVOICE_NEEDED` (`order_restored`) is raised once: issue the new invoice by hand. Money that comes after the
+  storno raises the same review with the reason `payment`; nothing is posted.
+
+Each review is raised once per cancellation; a later update of the order does not raise it again and cancels nothing a
+person decided to keep.
+
+An order event is what starts it, also an edit long after the cancellation, and aFina does not tell when an order was
+cancelled. So the package keeps since when it does this: its migration stores the time once (`efaktura_starts`, UTC)
+and nothing changes it later. An invoice is cancelled automatically only when the cancellation is proven to be newer:
+
+- the order was created after that time, or
+- the package saw the order not cancelled after that time: at an order event of an order that has an invoice, or when
+  it issued the invoice. It keeps the first such moment and the shop status of then on the order's reference
+  (`seen_open`). A status that `orders.cancelled_statuses` lists by now is no proof.
+
+Anything else is the review with the reason `cancelled_before_update`, also when no time is stored: the package then
+asks about every cancellation. An order that becomes active again and is cancelled anew is a new cancellation. On a new
+installation nothing is older than the start, as every invoice is issued after it.
+
+Two settings changed later act on newer cancellations too: with `cancel_mode` set to `auto`, or a status added to
+`orders.cancelled_statuses`, an order cancelled between the update and that change loses its unpaid invoice at its next
+order event, unless a review was raised for it already.
 
 ### Known limits
 
 - The refund's order lines are not used yet: aFina sends none (KR-50), and efaktura.sk's invoice items do not carry
   the order line they came from. An invoice of several VAT rates or treatments therefore opens `REFUND_MIXED_RATES`,
   with or without lines in the refund.
-- The operator's storno (`invoice.cancel`, `PATCH …/status`) is not offered by a command yet; cancel in efaktura.sk
-  and resolve the review.
+- An operator has no command for a storno: cancel in efaktura.sk and resolve the review. The K44 document of an invoice
+  cancelled there is marked cancelled only under `orders.cancel_mode = auto`, at an order event without an earlier review.
+- The invoice of an order paid in the shop by hand is left to a person: without a `PaymentCaptured` nothing is posted.
 - A credit note's Peppol send is recorded as `submission: pending` but not watched (webhooks and polling leave it
   and the invoice alone); the original PDF of a non-Peppol credit note is not fetched yet.
 - A credit note whose answer was lost and that efaktura.sk no longer finds by its `Idempotency-Key` is looked for

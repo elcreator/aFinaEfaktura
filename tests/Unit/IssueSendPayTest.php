@@ -1104,7 +1104,7 @@ it('keeps both markers when the job gives up on the original while a delivery ma
 })->with(['job', 'delivery']);
 
 it('recovers a lost on_status create of an order since cancelled before the status filters', function () {
-    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5'], 'cancel_mode' => 'review']]);
     $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
         '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'test']);
     ($this->order)(['status' => 4]);
@@ -1314,7 +1314,7 @@ it('holds the payment of an invoiced order cancelled since, instead of refusing 
 });
 
 it('raises CANCEL_UNSENT_INVOICE and sends nothing for an order event of an invoiced, unsent order cancelled since (§13.3)', function () {
-    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5'], 'cancel_mode' => 'review']]);
     $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
         '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'test']);
     ($this->order)(['status' => 4]);

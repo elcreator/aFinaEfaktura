@@ -27,6 +27,7 @@ use Elcreator\aFinaEfaktura\Exceptions\PolicyRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\Transient;
 use Elcreator\aFinaEfaktura\Export\Capture;
+use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\EfakturaClient;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Support\Clock;
@@ -67,6 +68,7 @@ final class PaymentPoster
         private readonly ExternalReferenceRepository $references,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly OrderReferences $orders,
     ) {
     }
 
@@ -135,6 +137,13 @@ final class PaymentPoster
 
                         throw new OperationNotSentException('The capture was refunded in part or in full before its payment was sent.');
                     }
+                }
+
+                // The intent is committed by now, so a storno that starts after this look finds it and stops.
+                if ($this->orders->voidState($connection, $order->source, $order->localId) !== null) {
+                    $refused = new Transient(Transient::UNKNOWN, "Invoice {$invoice->label()} is being cancelled with its order; the payment was not sent.", null, false);
+
+                    throw new OperationNotSentException($refused->getMessage());
                 }
 
                 try {

@@ -71,15 +71,25 @@ function efakturaBoot(bool $migrate = true): Container
         foreach ([...efakturaMigrations('aFina'), ...efakturaMigrations()] as $file) {
             ($migrations[$file] ??= require $file)->up();
         }
+
+        // The migration stored the real time; the suites run on frozen ones of December 2026.
+        efakturaCancellationStart('2026-12-01 00:00:00');
     }
 
     return $container;
 }
 
+/** Since when (UTC) the package cancels invoices itself; null: nothing stored. */
+function efakturaCancellationStart(?string $at): void
+{
+    $table = \Illuminate\Support\Facades\DB::table(\Elcreator\aFinaEfaktura\Refunds\CancellationStart::TABLE);
+    $at === null ? $table->delete() : $table->update(['started_at' => $at]);
+}
+
 /** The package defaults, as merged under `cms.settings.aFinaEfaktura`. */
 function efakturaPackage(array $override = []): array
 {
-    return array_replace_recursive(require efakturaPath('config/aFinaEfaktura.php'), $override);
+    return \Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider::mergeConfig(require efakturaPath('config/aFinaEfaktura.php'), $override);
 }
 
 /** @return list<string> package files with one of the extensions, relative, outside vendor/tmp/.git */
@@ -519,7 +529,7 @@ function efakturaLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
 }
 
 /**
- * An order snapshot of the suite's source. Keys: source, localId, revision, status, deleted, environment, currency, lang, domain, customer
+ * An order snapshot of the suite's source. Keys: source, localId, revision, status, paymentStatus, deleted, environment, currency, lang, domain, customer
  * (OrderCustomer|null), billing (PostalAddress|null), lines, paymentMethod, total (minor units), totals
  * (OrderTotals|null), deliveryRequired, reference, shipping, createdAt.
  */
@@ -538,7 +548,7 @@ function efakturaOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
         [],
         $o['shipping'] ?? [],
         $o['status'] ?? 1,
-        1,
+        $o['paymentStatus'] ?? 1,
         $o['createdAt'] ?? '2026-12-08T09:00:00Z',
         '2026-12-08T09:00:00Z',
         $currency,
@@ -660,20 +670,23 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
         }
     });
     $s['issuer'] = new \Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer($s['runner'], $s['createIntents'], $s['settings'], $s['clock'], $s['reviews']);
-    $s['sender'] = new \Elcreator\aFinaEfaktura\Peppol\PeppolSender($s['runner'], $s['transport'], $s['window'], $s['recorder'], $s['quota'], $s['reviews'], $s['settings'], $s['clock']);
-    $s['poster'] = new \Elcreator\aFinaEfaktura\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock']);
+    $s['sender'] = new \Elcreator\aFinaEfaktura\Peppol\PeppolSender($s['runner'], $s['transport'], $s['window'], $s['recorder'], $s['quota'], $s['reviews'], $s['settings'], $s['clock'], $s['orderRefs']);
+    $s['poster'] = new \Elcreator\aFinaEfaktura\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock'], $s['orderRefs']);
     $s['reader'] = new \Elcreator\aFinaEfaktura\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);
     $holder = new \ArrayObject(['finance' => []]);
     $s['financeHolder'] = $holder;
+    $s['cancellationStart'] = new \Elcreator\aFinaEfaktura\Refunds\CancellationStart($s['orderRefs'], $s['reader'], $s['issuer'], $s['clock']);
     $s['exporter'] = new \Elcreator\aFinaEfaktura\Export\InvoiceExporter($s['router'], $s['orderRefs'], $s['buyers'], $s['eligibility'], $s['lookup'], $s['firstTries'],
         $s['window'], $s['builder'], $s['issuer'], $s['recorder'], $s['holds'], $s['sender'], $s['poster'], $s['settings'], $s['clock'],
-        static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance']);
+        static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'], $s['cancellationStart']);
     $s['creditNotes'] = new \Elcreator\aFinaEfaktura\Refunds\CreditNotes();
     $s['credits'] = new \Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer($s['runner'], $s['creditNotes'], $s['orderRefs'], $s['issuer'], $s['recorder'], $s['sender'], $s['reader'],
         $s['reviews'], $s['settings'], $s['clock'], $s['window'], $s['exporter']);
+    $s['voider'] = new \Elcreator\aFinaEfaktura\Refunds\InvoiceVoider($s['runner'], $s['orderRefs'], $s['reader'], $s['issuer'], $s['recorder'], $s['transport'], $s['intents'], $s['creditNotes'],
+        $s['reviews'], $s['settings'], $s['clock'], static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'], $s['cancellationStart']);
     $s['delivery'] = new \Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaEfaktura\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['credits'],
-        new \Elcreator\aFinaEfaktura\Refunds\OrderCancellations($s['orderRefs'], $s['reviews']));
+        new \Elcreator\aFinaEfaktura\Refunds\OrderCancellations($s['orderRefs'], $s['reviews'], $s['voider'], $s['settings'], $s['cancellationStart']));
     $s['originalJob'] = new \Elcreator\aFinaEfaktura\Documents\OriginalFetchJob($s['repo'], $s['queries'], $s['registry'], $s['recorder'], $s['orderRefs'],
         $s['transport'], $s['reviews'], $s['settings'], $s['clock']);
     $s['jobs']->register(\Elcreator\aFinaEfaktura\Documents\DocumentRecorder::JOB, $s['originalJob']);

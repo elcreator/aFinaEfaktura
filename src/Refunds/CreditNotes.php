@@ -103,6 +103,13 @@ final class CreditNotes
         $this->update($row, ['sent_at' => Carbon::now()]);
     }
 
+    /** Whether a credit note of the invoice was issued, or may still be. */
+    public function live(Connection $connection, string $invoiceId): bool
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('invoice_id', $invoiceId)
+            ->where('status', '!=', self::FAILED)->exists();
+    }
+
     /** @return list<string> the credit notes of the invoice the package holds already */
     public function creditNoteIds(Connection $connection, string $invoiceId): array
     {

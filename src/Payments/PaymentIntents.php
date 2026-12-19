@@ -177,6 +177,13 @@ final class PaymentIntents
         $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'updated_at' => Carbon::now()]);
     }
 
+    /** Whether a payment of the invoice was posted, or may still be. */
+    public function live(string $connectionId, string $invoiceId): bool
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('invoice_id', $invoiceId)
+            ->whereIn('status', [self::PENDING, self::POSTED])->exists();
+    }
+
     /** @return list<string> efaktura.sk payment ids already bound to intents of the invoice */
     public function boundPayments(string $connectionId, string $invoiceId): array
     {

@@ -9,11 +9,13 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
 use Elcreator\aFinaEfaktura\Export\Capture;
 use Elcreator\aFinaEfaktura\Export\InvoiceExporter;
+use Elcreator\aFinaEfaktura\Http\EfakturaClient;
 use Elcreator\aFinaEfaktura\Http\EfakturaClients;
 use Elcreator\aFinaEfaktura\Http\OutcomeMapper;
 use Elcreator\aFinaEfaktura\Orders\OrderReader;
@@ -248,12 +250,15 @@ final class InvoiceDelivery
     }
 
     /**
-     * The §13.3 receipt of a cancelled, deleted or vanished order that has its invoice reference; null for any other.
+     * The §13.3 receipt of a cancelled, deleted or vanished order that has its invoice reference, or of one whose
+     * invoice was cancelled before it became active again; null for any other.
      *
      * @return array<string, mixed>|null
      */
     private function cancelled(Connection $connection, string $source, string $localId): ?array
     {
+        $state = ['deleted'];
+
         if ($this->cancellations === null || !$this->exporter->invoiced($connection, $source, $localId)) {
             return null;
         }
@@ -261,9 +266,11 @@ final class InvoiceDelivery
         try {
             $order = $this->orders->readAny($connection, $localId);
 
-            if ($order->source !== $source || $this->orders->state($connection, $order) === []) {
+            if ($order->source !== $source) {
                 return null;
             }
+
+            $state = $this->orders->state($connection, $order);
         } catch (OrderRefused $e) {
             // Gone from the shop: deleted, and the invoice reference (kept by source and id) still names its invoice.
             if ($e->errorCode !== OrderRefused::ORDER_NOT_FOUND) {
@@ -271,7 +278,44 @@ final class InvoiceDelivery
             }
         }
 
-        return $this->cancellations->cancelled($connection, $source, $localId, $this->clients->forConnection($connection));
+        $client = $this->clients->forConnection($connection);
+
+        if ($state === []) {
+            return $this->cancellations->active($connection, $order, $client);
+        }
+
+        if ($state !== ['cancelled']) {
+            return $this->cancellations->cancelled($connection, $source, $localId, $client);
+        }
+
+        if ($this->cancellations->auto($connection) && !$this->cancellations->recorded($connection, $source, $localId)) {
+            $this->settleCreate($connection, $source, $localId, $client);
+        }
+
+        return $this->cancellations->cancelled($connection, $source, $localId, $client, true);
+    }
+
+    /**
+     * An invoice whose create lost its answer, or was not recorded yet, is found and recorded first, under any trigger:
+     * the hold gate stops it before a send. One issued by a capture is left to that capture's delivery: it is paid.
+     *
+     * @throws EfakturaException while it is not known
+     */
+    private function settleCreate(Connection $connection, string $source, string $localId, EfakturaClient $client): void
+    {
+        $earlier = $this->exporter->earlierCreate($connection, $source, $localId);
+
+        if ($earlier === null || ($earlier->buildContext['trigger'] ?? InvoiceExporter::ON_PAYMENT) === InvoiceExporter::ON_PAYMENT) {
+            return;
+        }
+
+        try {
+            $this->exporter->exportInvoiced($connection, $this->orders, $source, $localId, $client, InvoiceExporter::ON_STATUS);
+        } catch (ReviewRequired $e) {
+            if ($e->errorCode !== ReviewRequired::ORDER_CHANGED_AFTER_ISSUE) {
+                throw $e;
+            }
+        }
     }
 
     /** @return array<string, mixed> */
@@ -282,7 +326,10 @@ final class InvoiceDelivery
         }
 
         if ($this->exporter->invoiced($connection, $capture->commerceSource, $capture->orderLocalId)) {
-            return $this->invoicedOrder($connection, $capture->commerceSource, $capture->orderLocalId, InvoiceExporter::ON_PAYMENT, $capture, null);
+            $receipt = $this->invoicedOrder($connection, $capture->commerceSource, $capture->orderLocalId, InvoiceExporter::ON_PAYMENT, $capture, null);
+
+            return ($receipt['skipped'] ?? null) === 'invoice_cancelled' && $this->cancellations !== null
+                ? $this->cancellations->paidAfter($connection, $capture->commerceSource, $capture->orderLocalId, $receipt, $capture->money->amount_minor) : $receipt;
         }
 
         $order = $this->orders->read($connection, $capture->orderLocalId);

@@ -335,7 +335,7 @@ final class DocumentRecorder
                     mb_substr((string) $decision['actor'], 0, 64)));
             }
 
-            $this->references->update($connection, $source, $localId, ['delivery_path' => HoldDeadlines::ALTERNATIVE, 'alternative' => array_filter([
+            $this->references->updateUnlessVoided($connection, $source, $localId, ['delivery_path' => HoldDeadlines::ALTERNATIVE, 'alternative' => array_filter([
                 'actor' => (string) $decision['actor'],
                 'at' => Timestamp::format($decidedAt),
                 'channel' => $decision['channel'] ?? null,
@@ -385,6 +385,36 @@ final class DocumentRecorder
         $this->references->update($connection, $source, $localId, ['alternative_original' => 'queued']);
     }
 
+    /**
+     * efaktura.sk cancelled the invoice with its order (storno, A.10): K44 `lifecycle: cancelled` at efaktura.sk's
+     * time, the watched deadlines closed as void and the reference's claim `void` settled, in one commit. Run again, it
+     * changes nothing.
+     */
+    public function cancelled(Connection $connection, string $source, string $localId, string $invoiceId, ?string $at): void
+    {
+        DB::connection()->transaction(function () use ($connection, $source, $localId, $invoiceId, $at): void {
+            self::lock($connection->id(), $invoiceId);
+            $document = $this->queries->findByExternal(aFinaEfakturaServiceProvider::PROVIDER, $connection->id(), $connection->environment(), $invoiceId);
+            $time = ProviderTime::parse($at) ?? $this->clock->now();
+
+            if ($document !== null && $document->status(DocumentStatus::LIFECYCLE) !== DocumentStatus::CANCELLED) {
+                $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, $time, 'order_cancelled', aFinaEfakturaServiceProvider::PROVIDER));
+            }
+
+            foreach ([HoldDeadlines::STATUS_BY, HoldDeadlines::REPORT_BY] as $kind) {
+                $this->holds->close($connection, $source, $localId, $kind, HoldDeadlines::VOID);
+            }
+
+            $this->references->update($connection, $source, $localId, ['void' => ['state' => OrderReferences::VOID_DONE, 'at' => $time->format(DATE_ATOM)]]);
+        });
+    }
+
+    /** Whether K44 holds the document. */
+    public function has(string $documentId): bool
+    {
+        return $this->queries->find($documentId) !== null;
+    }
+
     /** After efaktura.sk accepted the send: `submission: pending` and the job that confirms it and fetches the UBL. */
     public function submitted(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): void
     {
@@ -395,7 +425,7 @@ final class DocumentRecorder
                 $this->registry->transition($documentId, new StatusReport(DocumentStatus::SUBMISSION, DocumentStatus::PENDING, $this->clock->now(), null, aFinaEfakturaServiceProvider::PROVIDER));
             }
 
-            $this->references->attach($connection, $order, $invoice, ['sent' => true]);
+            $this->references->attach($connection, $order, $invoice, ['sent' => true, 'sending' => null]);
             $this->enqueue($connection, $order, $invoice, $documentId, true);
 
             // The status alert counts from the send, not the issue: an invoice held before its send has its own review.

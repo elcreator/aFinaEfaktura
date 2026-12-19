@@ -12,6 +12,7 @@ use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Exceptions\Transient;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Review\ReviewItem;
@@ -172,10 +173,18 @@ final class NoRecipientActions
             throw new \LogicException(Lang::get('hold_document_missing'));
         }
 
+        if (isset($meta['void'])) {
+            throw new \LogicException(Lang::get('hold_invoice_cancelled'));
+        }
+
         // One commit: a review closed meanwhile (resolve() closes only an open one) rolls the decision back.
         DB::connection()->transaction(function () use ($connection, $order, $invoice, $document, $item, $actor, $reason, $consent, $resolution): void {
-            $this->recorder->alternativeDelivery($connection, $order->source, $order->id, $invoice, $document->id,
-                ['actor' => $actor, 'at' => $this->clock->now()->format(DATE_ATOM)] + $consent, BuyerPayload::subjectKeyFor($order->source, $order->id));
+            try {
+                $this->recorder->alternativeDelivery($connection, $order->source, $order->id, $invoice, $document->id,
+                    ['actor' => $actor, 'at' => $this->clock->now()->format(DATE_ATOM)] + $consent, BuyerPayload::subjectKeyFor($order->source, $order->id));
+            } catch (Transient $e) {
+                throw new \LogicException(Lang::get('hold_invoice_cancelled'), 0, $e);
+            }
 
             try {
                 $this->reviews->resolve($item->id, $actor, $reason, $resolution + ['invoice_id' => $invoice->id, 'document_id' => $document->id]);
