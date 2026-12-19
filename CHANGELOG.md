@@ -7,6 +7,10 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- EF18: nothing to run or set. With `deadlines.report_days` set, open `report_by` rows of invoices without Peppol or on
+  the alternative path are closed as void at the next run of `efaktura:deadlines`; a `REPORT_STATUS_UNKNOWN` review already
+  raised for one can be resolved. aFina's own `report_by` deadline stays on documents recorded before and on those of the
+  alternative path, as a package cannot set one aside; waive it in aFina.
 - EF17: needs aFina 0.1.81 or newer; on an older one the package registers nothing. Update aFina first and run its
   migrations. With efaktura.sk as the only invoicing service nothing has to be set. Beside another one, set
   `document_issuers.rules` in aFina, otherwise new orders wait for a person there.
@@ -32,6 +36,9 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- EF18: with `deadlines.report_days` set, an invoice without Peppol or on the alternative path is no longer watched
+  for a tax report, and raises no `REPORT_STATUS_UNKNOWN` for a report nobody makes: the law has only an e-invoice sent through the delivery
+  service reported (§ 85o ods. 9).
 - EF16: a refund's credit note whose answer was lost is no longer given up, and issued a second time, when its order is
   being cancelled at that moment.
 - EF16: a cancelled order whose invoice had a Peppol send without an answer is cancelled once efaktura.sk shows it as not
@@ -43,6 +50,10 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
+- The legal basis follows zákon č. 335/2026 Z. z., published on 2026-12-19 (EF18): the recipient's report is dropped and
+  § 85o ods. 11–24 are now ods. 10–23 (the report through the delivery service is ods. 10, fines are ods. 11–13); no
+  fines for a late e-invoice or report from 2027-01-01 to 2027-06-30 (§ 85q), while the duties and deadlines stand. The
+  default `deadlines.report_days = null` stays right. The deadline of credit notes (§ 85o ods. 6 písm. c) is now quoted.
 - Peppol eligibility from 2027-01-01 (EF17): what is uncertain is no longer a definite "no" (rules version
   `sk-2026-12-19`, LB-SK-EINV-DUTY). Before that date nothing changes.
 - Review queue (EF10b): the free-text reason of a recheck that leaves a hold open is no longer in the review's details

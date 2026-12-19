@@ -14,45 +14,59 @@ read no more, the 30 days a report is awaited, the evidence retry window, `deadl
 
 ## Sources
 
-- **SK-222-2004:** zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, consolidated text in force from 2027-01-01,
-  Slov-Lex: https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html
+- **SK-222-2004:** zákon č. 222/2004 Z. z. o dani z pridanej hodnoty, consolidated text in force from 2027-01-01 (to
+  2028-06-30, amended by SK-385-2025 and SK-335-2026), Slov-Lex:
+  https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html. Slov-Lex calls this page informative; the
+  binding text is the PDF of the collection. § 85o and § 85q are the same in the text from 2028-07-01; from 2030-07-01
+  only ods. 16 and 23 join § 85o.
 - **SK-385-2025:** zákon č. 385/2025 Z. z., „ktorým sa mení a dopĺňa zákon č. 222/2004 Z. z. o dani z pridanej
   hodnoty v znení neskorších predpisov a ktorým sa menia a dopĺňajú niektoré zákony“, as published, Slov-Lex:
   https://static.slov-lex.sk/static/SK/ZZ/2025/385/vyhlasene_znenie.print.html
+- **SK-335-2026:** zákon č. 335/2026 Z. z. z 8. decembra 2026, „ktorým sa mení a dopĺňa zákon č. 222/2004 Z. z. o dani
+  z pridanej hodnoty v znení neskorších predpisov a ktorým sa menia a dopĺňajú niektoré zákony“, published on
+  2026-12-19, Slov-Lex: https://static.slov-lex.sk/static/SK/ZZ/2026/335/vyhlasene_znenie.print.html. Its čl. I body
+  93–102 and 104 change § 85o and add § 85q from 2027-01-01
 - **FS-FAQ-EFAKT:** Finančná správa, eFaktúra FAQ (Informácia, 2026-11-20):
   https://www.financnasprava.sk/_img/pfsedit/Dokumenty_PFS/Zverejnovanie_dok/Aktualne/DPH/2026/2026.11.20_009_DPH_2026_IM_FAQ_eFakt.pdf
 - **FS-FAQ-9-2025:** Finančná správa, FAQ 9/DPH/2025/IM on e-invoicing, file dated 2026-11-04 (the example numbers
   below are from it):
   https://www.financnasprava.sk/_img/pfsedit/Dokumenty_PFS/Zverejnovanie_dok/Aktualne/DPH/2026/2026.11.04_009_DPH_IM_FaQ__eFakt.pdf
 - **NRSR-1454:** a government bill, parliamentary print 1454 (delivered 2026-08-27), NR SR:
-  https://www.nrsr.sk/web/Page.aspx?CPT=1454&CisObdobia=9&ZakZborID=13&sid=zakony%2Fzakon
+  https://www.nrsr.sk/web/Page.aspx?CPT=1454&CisObdobia=9&ZakZborID=13&sid=zakony%2Fzakon. See LB-SK-EINV-1454
 - **EU-2025-516:** Council Directive (EU) 2025/516 (VAT in the digital age), EUR-Lex:
   https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=OJ%3AL_202500516
 
-All entries were checked on 2026-12-08 against these sources unless they name another date. The research was done by the owner's legal check
-(Codex), and the quotes are taken from it.
+All entries were checked on 2026-12-08 against these sources unless they name another date. That research was done by the
+owner's legal check (Codex), and its quotes are taken from it. What names 2026-12-19 was read on that day in the text at
+the address given; footnote marks are left out of the quotes.
+
+The guidance (FS-FAQ-EFAKT, FS-FAQ-9-2025) is older than SK-335-2026 and was not read again: where it names § 85o ods. 10
+or higher, it uses the numbers before that act.
 
 ## LB-SK-EINV-START: mandatory e-invoicing from 2027-01-01
 
 - **Jurisdiction:** Slovakia.
-- **Act:** SK-222-2004 as amended by SK-385-2025.
+- **Act:** SK-222-2004 as amended by SK-385-2025 and SK-335-2026.
 - **Provision:**
   - § 85o ods. 1: the transitional regime from 2027-01-01 to 2030-06-30;
   - § 85o ods. 2–3: who must issue the e-invoice, and to whom;
   - § 85o ods. 4–5: what an e-invoice is, and what an amending document is;
   - § 71 ods. 5: the delivery service (doručovacia služba).
 - **Quote:**
+  - § 85o ods. 1: „V období od 1. januára 2027 do 30. júna 2030 sa postupuje podľa § 71 až 76 v znení účinnom do 30. júna
+    2030, ak odseky 2 až 8 a 14 alebo odsek 25 neustanovujú inak.“;
   - § 85o ods. 2: „je povinný vyhotoviť elektronickú faktúru podľa odseku 4“;
   - § 85o ods. 4: „vyhotovené, zaslané a prijaté … v dátovej štruktúre v súlade s technickou normou“.
 - **Summary:**
   - A VAT payer (§ 4, 4b, 4c) with a domestic supply to a person under ods. 3 issues a structured e-invoice. Ods. 3
     covers a taxable person present in Slovakia and some non-taxable legal persons.
   - § 71 ods. 5: such issuers must be able to send and receive through a delivery service, and such recipients must
-    be able to receive through one.
+    be able to receive through one, except a non-payer for invoices on property it lets (LB-SK-EINV-DUTY).
   - Issuing needs no consent from the recipient. Sending other than through a delivery service needs the recipient's
     consent (§ 85o ods. 2).
   - A PDF alone is not an e-invoice.
 - **Version relied on:** SK-222-2004 consolidated from 2027-01-01.
+- **Checked:** 2026-12-19, read at https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html#paragraf-85o.
 - **Used in:**
   - `poll.events_from` (config `aFinaEfaktura.php`, default `2027-01-01`);
   - `Inbound\Poller`: the event-list backup starts on that date. efaktura.sk's own docs (A.17) also date the
@@ -61,7 +75,7 @@ All entries were checked on 2026-12-08 against these sources unless they name an
 ## LB-SK-EINV-DUTY: for which orders the e-invoice is mandatory
 
 - **Jurisdiction:** Slovakia.
-- **Act:** SK-222-2004 as amended by SK-385-2025, read on 2026-12-19 in the consolidated text from 2027-01-01.
+- **Act:** SK-222-2004 as amended by SK-385-2025 and SK-335-2026, read on 2026-12-19 in the consolidated text from 2027-01-01.
 - **Provision and quote:**
   - § 85o ods. 2, the seller: „Platiteľ podľa § 4, 4b alebo § 4c, ktorý počnúc 1. januárom 2027 dodal osobe podľa odseku 3
     tovar s miestom dodania podľa § 13 v tuzemsku alebo ktorý dodal osobe podľa odseku 3 službu s miestom dodania podľa
@@ -100,7 +114,11 @@ All entries were checked on 2026-12-08 against these sources unless they name an
   - whether the seller also made out a simplified invoice (§ 74 ods. 3 písm. a): a price of at most 100 EUR with VAT;
     písm. b): e-kasa, at most 400 EUR). Small orders are treated as covered;
   - the recipients that must not get an e-invoice (§ 85o ods. 2, last sentence: intelligence services, defence, classified
-    matters) and the landlord's tenant of § 71 ods. 5: the operator gives such an order to another service;
+    matters), and a landlord who is no payer and buys for a property let out of its private assets (§ 85o ods. 3 písm. a)
+    with § 71 ods. 5: „zdaniteľnú osobu, ktorá nie je platiteľom, ak ide o faktúru o dodaní tovaru alebo služby, ktorú má
+    prijať vo vzťahu k poskytovaniu nájmu nehnuteľnosti“): the operator gives such an order to another service;
+  - goods or services a manager of a block of flats procures for the owners of its flats (§ 85o ods. 25: „Ustanovenie §
+    72 ods. 1 písm. a) sa neuplatní“): no invoice duty towards the owners for these;
   - whether an IČO is Slovak or Czech: both have 8 digits. At a Czech address it is taken for a Czech one.
 - **Unverified:** § 65 ods. 1 (travel services) and the texts of §§ 28 to 42 and 47 were not read; the package relies on the
   operator's mapping to say that a supply is exempt. Exemptions outside §§ 28 to 43 and 47 (such as § 48) do not end
@@ -112,53 +130,84 @@ All entries were checked on 2026-12-08 against these sources unless they name an
 ## LB-SK-EINV-REPORT: reporting the invoice data to the Finančná správa
 
 - **Jurisdiction:** Slovakia.
-- **Act:** SK-222-2004 as amended by SK-385-2025.
-- **Provision:**
-  - § 85o ods. 9: the supplier;
-  - § 85o ods. 10: the recipient;
-  - § 85o ods. 11: reporting through the delivery service;
-  - § 85o ods. 12–14: penalties and exceptions.
+- **Act:** SK-222-2004 as amended by SK-385-2025 and SK-335-2026.
+- **Provision** (the numbers from 2027-01-01; SK-335-2026 čl. I bod 97 dropped the old ods. 10 and moved ods. 11–24
+  up by one):
+  - § 85o ods. 9: the supplier's report;
+  - § 85o ods. 10: reporting through the delivery service (was ods. 11);
+  - § 85o ods. 11–12: fines (was ods. 12–13);
+  - § 85o ods. 13: how a fine is set, and when there is none (was ods. 14).
 - **Quote:**
-  - § 85o ods. 10: „do piatich dní odo dňa jej prijatia“;
-  - § 85o ods. 11: „táto povinnosť sa považuje za splnenú odovzdaním elektronickej faktúry doručovacej službe“.
+  - § 85o ods. 9: „Ak je platiteľ podľa odseku 2 povinný vyhotoviť elektronickú faktúru, ktorú zasiela príjemcovi
+    plnenia doručovacou službou, je v čase jej vyhotovenia alebo najneskôr do piatich dní odo dňa vyhotovenia
+    elektronickej faktúry alebo odo dňa uplynutia lehoty na vyhotovenie elektronickej faktúry, ak elektronickú faktúru
+    vyhotovuje odberateľ v mene a na účet platiteľa podľa odseku 2, povinný oznámiť“ the data of písm. a) to c);
+  - § 85o ods. 9 písm. c), for an amending invoice: „platiteľ, ktorý je povinný vyhotoviť elektronickú faktúru podľa
+    odseku 5, oznámi z tejto elektronickej faktúry údaje v časti pred bodkočiarkou a poradové číslo pôvodnej
+    elektronickej faktúry.“;
+  - § 85o ods. 10: „Údaje podľa odseku 9 sa oznamujú finančnému riaditeľstvu prostredníctvom doručovacej služby; táto
+    povinnosť sa považuje za splnenú odovzdaním elektronickej faktúry doručovacej službe.“;
+  - § 85o ods. 11: „Daňový úrad uloží pokutu do výšky 10 000 eur platiteľovi podľa odseku 2, ktorý a) neoznámil údaje
+    podľa odseku 9 alebo oznámil tieto údaje po uplynutí lehoty uvedenej v odseku 9, b) neoznámil všetky údaje, ktoré
+    bol povinný oznámiť podľa odseku 9, alebo oznámil údaje, ktoré bol povinný oznámiť podľa odseku 9, nesprávne.“;
+  - § 85o ods. 12: „Daňový úrad uloží pokutu do výšky 100 000 eur platiteľovi podľa odseku 2, ak sa dopustí konania
+    podľa odseku 11 opakovane.“;
+  - § 85o ods. 13: „pokutu podľa odsekov 11 a 12 neuloží, ak a) platiteľ podľa odseku 2 opraví nesprávne uvedené údaje,
+    ktoré bol povinný oznámiť podľa odseku 9, a z povahy veci vyplýva, že tieto údaje boli uvedené nesprávne z dôvodu
+    zrejmého omylu, alebo b) platiteľ podľa odseku 2 neoznámil údaje v lehote podľa odseku 9 z dôvodov preukázateľnej
+    technickej poruchy na strane certifikovaného poskytovateľa doručovacej služby a údaje oznámil bezodkladne po
+    odstránení tejto poruchy.“;
+  - SK-335-2026 čl. I bod 97: „V § 85o sa vypúšťa odsek 10. Doterajšie odseky 11 až 24 sa označujú ako odseky 10 až
+    23.“
 - **Summary:**
   - **Supplier (ods. 9):** a supplier who must issue the e-invoice and sends it through a delivery service reports its
     data on issue or within five days of issue. For an invoice the customer issues in the supplier's name, the five
-    days run from the end of the issue deadline.
-  - **Recipient (ods. 10):** a VAT-paying recipient under ods. 3 písm. a) reports within five days of receipt.
+    days run from the end of the issue deadline. An e-invoice sent another way is not reported.
+  - **Recipient:** has nothing to report from 2027-01-01 to 2030-06-30. The old ods. 10 (five days from receipt) was
+    dropped before it took effect.
   - **What is reported:**
     - the VAT ids;
-    - the particulars of § 74 ods. 1 písm. c)–k), m) and n);
+    - the particulars of § 74 ods. 1 písm. c)–k), m) and n), and of § 68d ods. 4;
     - for a domestic reverse charge, not the rate and the tax;
-    - for an amending invoice, the original's number and what changed.
-  - **Deemed fulfilled (ods. 11):** the duty counts as met when the e-invoice is handed to the delivery service.
+    - for an amending invoice, the same data from that invoice and the original's number.
+  - **Deemed fulfilled (ods. 10):** the duty counts as met when the e-invoice is handed to the delivery service.
     This concerns the report only: § 85o deems no delivery to the buyer on that handover.
-  - **Exceptions (ods. 14):** narrow ones, such as an obvious mistake corrected, or a proven technical failure of the
-    provider followed by prompt reporting.
-- **Version relied on:** SK-222-2004 consolidated from 2027-01-01.
+  - **No fine (ods. 13):** an obvious mistake corrected, or a proven technical failure of the provider followed by
+    prompt reporting. For 2027-01-01 to 2027-06-30 see LB-SK-EINV-1454.
+  - **From 2030-07-01** (the consolidated text from that day, § 80a) both the supplier (ods. 1 and 6) and a recipient
+    who is a payer (ods. 2 and 7: „najneskôr do piatich dní odo dňa prijatia elektronickej faktúry“) report domestic
+    supplies, also without a delivery service (ods. 8). Nothing in the package covers that yet.
+- **Version relied on:** SK-222-2004 consolidated from 2027-01-01; § 80a from the one of 2030-07-01.
+- **Checked:** 2026-12-19, read at https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html#paragraf-85o,
+  https://static.slov-lex.sk/static/SK/ZZ/2026/335/vyhlasene_znenie.print.html and
+  https://static.slov-lex.sk/static/SK/ZZ/2004/222/20300701.print.html.
 - **Used in:**
   - the K44 dimension `reporting` (`pending`, `reported`, `rejected`, `failed`), set by
     `Inbound\WebhookEvents::REPORTS` and `Inbound\InboundJob`: efaktura.sk as the delivery service files the report
     and tells its state (A.45, A.17), and the package files nothing itself;
   - the review `REPORT_REJECTED` (`Exceptions\ReviewRequired`, `lang/en/global.php`);
-  - `Deadlines\DeadlineWatcher`: a `report_by` row is met on `reported` and closed on `rejected` (no second review);
-    see LB-SK-EINV-DEADLINE for `REPORT_STATUS_UNKNOWN`;
+  - `Deadlines\DeadlineWatcher` and `Documents\DocumentRecorder`: `report_by` only for an invoice sent through Peppol,
+    void for one without Peppol or on the alternative path (`DeadlineWatcher::reportable()`). A row is met on
+    `reported` and closed on `rejected` (no second review); see LB-SK-EINV-DEADLINE for `REPORT_STATUS_UNKNOWN`;
   - `Inbound\Poller`, for the report events from the event list.
 
 ## LB-SK-EINV-DEADLINE: the report deadline and the delivery service
 
 - **Jurisdiction:** Slovakia.
-- **Act:** SK-222-2004 as amended by SK-385-2025.
-- **Provision:** § 85o ods. 9 (five days from issue) and ods. 11 (deemed fulfilled on handover to the delivery
+- **Act:** SK-222-2004 as amended by SK-385-2025 and SK-335-2026.
+- **Provision:** § 85o ods. 9 (five days from issue) and ods. 10 (deemed fulfilled on handover to the delivery
   service), quoted under LB-SK-EINV-REPORT.
 - **Summary:**
-  - A seller who sends through efaktura.sk meets the duty on handover (ods. 11). So a fixed `report_by = issue + 5
+  - A seller who sends through efaktura.sk meets the duty on handover (ods. 10). So a fixed `report_by = issue + 5
     days` is not the seller's own deadline in every case.
   - The package applies no legal report deadline. It records the report states efaktura.sk tells.
+  - No report is due for a supply before 2027-01-01 (ods. 9 with ods. 2), so `deadlines.report_days` set earlier asks
+    for reports that do not come.
 - **Version relied on:** SK-222-2004 consolidated from 2027-01-01.
+- **Checked:** 2026-12-19, read at https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html#paragraf-85o.
 - **Used in:**
   - `deadlines.report_days` (config, `null` on purpose). When the seller sets it, `Documents\DocumentRecorder`
-    writes a `report_by` row and a K44 deadline with the basis `DocumentRecorder::BASIS_REPORT`, which names the
+    writes, for a Peppol invoice, a `report_by` row and a K44 deadline with the basis `DocumentRecorder::BASIS_REPORT`, which names the
     seller's setting, not the law;
   - `Deadlines\DeadlineWatcher`: the review `REPORT_STATUS_UNKNOWN` once such a day ended without a reported state;
   - the review texts of `REPORT_REJECTED`, `REPORT_STATUS_UNKNOWN` and `PEPPOL_STATUS_UNKNOWN`, which name no legal
@@ -167,20 +216,29 @@ All entries were checked on 2026-12-08 against these sources unless they name an
 ## LB-SK-EINV-ISSUE: the issue deadline of an e-invoice
 
 - **Jurisdiction:** Slovakia.
-- **Act:** SK-222-2004 as amended by SK-385-2025.
+- **Act:** SK-222-2004 as amended by SK-385-2025 and SK-335-2026.
 - **Provision:**
   - § 85o ods. 6: 15 days;
   - § 85o ods. 7: summary invoices;
   - § 73 ods. 1: the general rule.
-- **Quote:** § 73 ods. 1: „Faktúra podľa § 72 musí byť vyhotovená do 15 dní“.
+- **Quote:**
+  - § 85o ods. 6: „Platiteľ podľa odseku 2 je povinný vyhotoviť elektronickú faktúru do pätnástich dní a) odo dňa dodania
+    tovaru alebo služby podľa odseku 2, b) odo dňa prijatia platby pred dodaním tovaru alebo služby podľa písmena a), c)
+    od konca kalendárneho mesiaca, v ktorom nastala skutočnosť rozhodná pre vykonanie opravy základu dane podľa § 25
+    ods. 1.“;
+  - § 73 ods. 1: „Faktúra podľa § 72 musí byť vyhotovená do 15 dní“; in the text from 2030-07-01: „Faktúra podľa § 72
+    musí byť vyhotovená do desiatich dní“.
 - **Summary:**
   - For the covered domestic e-invoices of 2027–2030, § 85o ods. 6 applies:
     - 15 days from the supply, or from receipt of an advance;
     - for a correction of the tax base, 15 days from the end of the month in which the correcting event occurred.
   - Ods. 7 has its own rule for summary invoices.
-  - SK-385-2025 čl. I body 36–40 change § 73 (among others, „15“ becomes ten days) only from **2030-07-01**. Nothing
-    changes in 2027.
-- **Version relied on:** SK-222-2004 consolidated from 2027-01-01. The 2030 change is from SK-385-2025 as published.
+  - SK-385-2025 čl. I body 36–40 change § 73 only from **2030-07-01**: ten days, and for a correction of the tax base ten
+    days from the event itself, no more from the end of its month. Nothing changes in 2027.
+  - No fine for a late e-invoice until 2027-06-30 (§ 85q ods. 2, LB-SK-EINV-1454); the deadline itself stands.
+- **Version relied on:** SK-222-2004 consolidated from 2027-01-01 and, for § 73, also from 2030-07-01.
+- **Checked:** 2026-12-19, read at https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html and
+  https://static.slov-lex.sk/static/SK/ZZ/2004/222/20300701.print.html; the body of SK-385-2025 on 2026-12-08.
 - **Used in:**
   - `deadlines.issue_days` (config, 15). Review it before 2030-07-01;
   - `Export\InvoiceExporter::hold()`: the due date of a held invoice (`issue_by` in `efaktura_deadlines`, written by
@@ -195,7 +253,7 @@ All entries were checked on 2026-12-08 against these sources unless they name an
   - Guidance (FS-FAQ-9-2025, example 74): creating the file is not enough; the invoice must be made available for
     delivery within the period.
   - The package therefore keeps the held invoice's `issue_by` at 15 days from the supply and never moves it.
-  - Checked on 2026-12-08 (owner's legal check).
+  - Checked on 2026-12-08 (owner's legal check); ods. 6 and 8 read again on 2026-12-19, the guidance not.
 
 ## LB-SK-EINV-SENDFAIL: a send refused for an unregistered buyer (guidance)
 
@@ -213,13 +271,16 @@ All entries were checked on 2026-12-08 against these sources unless they name an
 ## LB-SK-EINV-CONSENT: another channel needs the recipient's consent (2027-01-01 to 2030-06-30)
 
 - **Jurisdiction:** Slovakia.
-- **Act:** SK-222-2004 as amended by SK-385-2025.
+- **Act:** SK-222-2004 as amended by SK-385-2025 and SK-335-2026.
 - **Provision:**
   - § 85o ods. 2: issuing needs no consent, sending other than through a delivery service needs it;
-  - § 85o ods. 1: the transitional regime from 2027-01-01 to 2030-06-30.
-- **Quote:** § 85o ods. 2, second and third sentences: „Vyhotovenie elektronickej faktúry nepodlieha súhlasu
-  príjemcu plnenia. Zaslanie elektronickej faktúry iným spôsobom než doručovacou službou podlieha súhlasu príjemcu
-  plnenia.“
+  - § 85o ods. 1: the transitional regime from 2027-01-01 to 2030-06-30;
+  - § 71 ods. 4 in the text from 2030-07-01: the same consent after the regime.
+- **Quote:**
+  - § 85o ods. 2, second and third sentences: „Vyhotovenie elektronickej faktúry nepodlieha súhlasu príjemcu plnenia.
+    Zaslanie elektronickej faktúry iným spôsobom než doručovacou službou podlieha súhlasu príjemcu plnenia.“;
+  - § 71 ods. 4 from 2030-07-01, last sentence: „Zaslanie elektronickej faktúry iným spôsobom než doručovacou službou
+    podlieha súhlasu príjemcu plnenia.“
 - **Guidance:**
   - FS-FAQ-EFAKT, examples 61–62: the structured invoice may go by another channel the parties agreed.
   - FS-FAQ-9-2025, example 75: consent may be written, in a contract, by electronic communication, or implied
@@ -233,8 +294,12 @@ All entries were checked on 2026-12-08 against these sources unless they name an
     is no substitute, so the package keeps the format and the UBL.
   - § 85o deems no delivery for another channel. The K44 `delivery: sent` of this path records the operator's
     decision to hand the invoice over; a later manual `delivered` records its receipt.
-  - Whether the same holds after 2030-06-30 is not known; the package refuses the path from 2030-07-01.
-- **Version relied on:** SK-222-2004 consolidated from 2027-01-01; checked on 2026-12-08.
+  - Such an invoice is not reported to the Finančná správa (§ 85o ods. 9, LB-SK-EINV-REPORT).
+  - The text in force from 2030-07-01, as published on 2026-12-19, keeps the path open after 2030-06-30 (§ 71 ods. 4), but the seller then reports the invoice
+    itself (§ 80a ods. 1 and 8). The package refuses the path from 2030-07-01 (owner question 3).
+- **Version relied on:** SK-222-2004 consolidated from 2027-01-01 and, for § 71 ods. 4 and § 80a, from 2030-07-01.
+- **Checked:** 2026-12-19, read at https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html#paragraf-85o and
+  https://static.slov-lex.sk/static/SK/ZZ/2004/222/20300701.print.html#paragraf-71; the guidance on 2026-12-08.
 - **Used in:**
   - `peppol.alternative_until` (config, `2030-06-30`);
   - `Peppol\NoRecipientActions::alternative()` (`efaktura:hold … alternative`, the Reviews tab and
@@ -271,24 +336,43 @@ All entries were checked on 2026-12-08 against these sources unless they name an
   - `send.cutoff_local` (config);
   - the review `SEND_DAY_MISSED` and `remedy_peppol_no_credit` (`lang/en/global.php`).
 
-## LB-SK-EINV-1454: proposed relief from 2027 (pending, unverified)
+## LB-SK-EINV-1454: relief from fines in the first half of 2027
+
+The entry keeps its id from the time it was bill NRSR-1454.
 
 - **Jurisdiction:** Slovakia.
-- **Source:** NRSR-1454, a bill, not an act.
+- **Act:** SK-335-2026, čl. I bod 104 (§ 85q, in force from 2027-01-01 by čl. V), adopted on 2026-12-08 and published
+  on 2026-12-19.
+- **Quote:**
+  - § 85q ods. 2: „Ak platiteľ podľa § 85o ods. 2 v období od 1. januára 2027 do 30. júna 2027 nevyhotoví elektronickú
+    faktúru podľa § 85o ods. 4 v lehote podľa § 85o ods. 6, daňový úrad mu pokutu podľa osobitného predpisu neuloží.“
+    Its footnote 41e names „§ 155 ods. 1 písm. e) zákona č. 563/2009 Z. z.“;
+  - § 85q ods. 3: „Ak u platiteľa podľa § 85o ods. 2 v období od 1. januára 2027 do 30. júna 2027 nastanú dôvody na
+    uloženie pokuty podľa § 85o ods. 11 alebo ods. 12 v znení účinnom od 1. januára 2027, daňový úrad mu pokutu podľa
+    § 85o ods. 11 alebo ods. 12 v znení účinnom od 1. januára 2027 neuloží.“;
+  - § 85q ods. 5, on being able to send and receive (§ 71 ods. 5): „daňový úrad pokutu neuloží, ak táto osoba preukáže,
+    že pred 1. januárom 2027 vykonala úkon smerujúci k uzavretiu zmluvy o poskytovaní doručovacej služby s
+    certifikovaným poskytovateľom doručovacej služby a povinnosť podľa § 71 ods. 5 prvej vety alebo druhej vety splní
+    najneskôr do 28. februára 2027.“
 - **Summary:**
-  - The bill proposes to remove the recipient's reporting (§ 85o ods. 10). It also proposes a tolerance period from
-    2027-01-01 to 2027-06-30 for some e-invoicing breaches.
-  - The bill passed to a second reading on 2026-10-06. Its final adoption and publication are **not confirmed**.
-  - The consolidated text for 2027-01-01 still has § 85o ods. 10 and ods. 12–14.
-- **Used in:** nothing. The package reports nothing as a recipient. If the bill is enacted, check the review texts
-  that mention penalties.
+  - From 2027-01-01 to 2027-06-30 there is no fine for an e-invoice issued late or not at all (ods. 2), nor for a
+    missing, late or wrong report (ods. 3).
+  - Only the fines are lifted. The duties and their deadlines (§ 85o ods. 2, 6 and 9) hold from 2027-01-01, so the
+    package relaxes nothing in that time.
+  - The same act dropped the recipient's report (LB-SK-EINV-REPORT).
+- **Unverified:** that SK-335-2026 is the bill of print 1454. The page of NR SR could not be read on 2026-12-19, and
+  Slov-Lex names only the legislative process LP/2026/282. The content is what the bill proposed.
+- **Version relied on:** SK-222-2004 consolidated from 2027-01-01 and SK-335-2026 as published.
+- **Checked:** 2026-12-19, read at https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html#paragraf-85q and
+  https://static.slov-lex.sk/static/SK/ZZ/2026/335/vyhlasene_znenie.print.html.
+- **Used in:** nothing. No review text names a fine.
 
 ## LB-SK-VAT-CREDIT: credit notes for refunds and cancelled orders
 
 - **Jurisdiction:** Slovakia.
-- **Act:** SK-222-2004 (consolidated text in force from 2026-01-01; § 85o as amended by SK-385-2025).
-- **Provision and summary** (the same texts the sibling package aFinaFakturoid quotes; this package relies on its
-  check of 2026-12-08 and did not read them again):
+- **Act:** SK-222-2004 as amended by SK-385-2025 and SK-335-2026.
+- **Provision and summary** (the sibling package aFinaFakturoid quotes the same texts in the version from 2026-01-01;
+  they read the same in the one from 2027-01-01):
   - § 25 ods. 1 písm. a) and b): the tax base is corrected „pri úplnom alebo čiastočnom zrušení dodávky tovaru alebo
     služby a pri úplnom alebo čiastočnom vrátení dodávky tovaru,“ and „pri znížení ceny tovaru alebo služby po vzniku
     daňovej povinnosti,“. A refund therefore corrects the invoice; the package issues a credit note
@@ -297,14 +381,20 @@ All entries were checked on 2026-12-08 against these sources unless they name an
     a osobitne a jednoznačne sa na ňu vzťahuje.“ The credit note is an e-invoice of its own: it names the original
     (`original_invoice_id`, UBL BillingReference), is sent through Peppol when the original was, and is issued on
     the day it is sent (LB-SK-EINV-SENDDAY).
+  - § 85o ods. 5: an e-invoice sent through the delivery service is corrected the same way: „aj doklad alebo oznámenie,
+    ktoré túto elektronickú faktúru mení, musí spĺňať rovnaké podmienky a byť zaslané doručovacou službou.“
+  - § 85o ods. 22: the correction in 2027–2030 of an invoice for a supply until 2026-12-31 may follow the rules of the
+    original: „na jeho vyhotovenie sa môžu uplatniť rovnaké podmienky podľa § 71 až 76 v znení účinnom do 30. júna 2030
+    ako na vyhotovenie pôvodnej faktúry, ktorú mení“. So the credit note of an invoice issued outside Peppol in 2026
+    stays outside it.
   - § 74 ods. 3 písm. c) (LB-SK-VAT-74-3C in aFinaFakturoid): a corrective invoice names the original and „údaje,
     ktoré sa menia“. The package keeps the original's supply date as the credit note's `delivery_date` and dates it
     by its actual issue. **Unverified:** whether efaktura.sk or the tax authority expect the correction's own date
     (the refund's day) as the delivery date instead.
   - Deadline, § 73 ods. 1 písm. e): 15 days „od konca kalendárneho mesiaca, v ktorom nastala skutočnosť rozhodná pre
-    vykonanie opravy základu dane podľa § 25 ods. 1.“ From 2027-01-01 to 2030-06-30 § 85o ods. 6 písm. c) governs
-    corrections of the mandatory e-invoices — **unverified** for its exact text (reported as running from the end
-    of the month of the corrective event).
+    vykonanie opravy základu dane podľa § 25 ods. 1.“ From 2027-01-01 to 2030-06-30 § 85o ods. 6 písm. c) says the same
+    for corrections of the mandatory e-invoices: „do pätnástich dní … od konca kalendárneho mesiaca, v ktorom nastala
+    skutočnosť rozhodná pre vykonanie opravy základu dane podľa § 25 ods. 1.“
 - **Effect in the package:** the credit note is issued when the refund arrives, so no deadline is stamped on it in
   K44; a refund held on a review (`REFUND_MIXED_RATES`, `REFUND_EXCEEDS_INVOICE`, `REFUND_CURRENCY_MISMATCH`) is
   for a person to credit within that period. The automatic storno of a cancelled order's invoice (`orders.cancel_mode =
@@ -313,15 +403,14 @@ All entries were checked on 2026-12-08 against these sources unless they name an
   for the buyer, the alternative way) is never cancelled automatically. The unpaid invoice Peppol delivered (`SENT`) is
   credited in full instead (owner decision 2026-12-19): a new document that names the original, with the original's supply
   date and its own issue date, issued as soon as the cancellation is processed, so well within the 15 days of § 73 ods. 1
-  písm. e); no deadline is stamped. A cancellation held on the review `CANCEL_SENT_INVOICE` is for a person to correct
+  písm. e) and § 85o ods. 6 písm. c); no deadline is stamped. A cancellation held on the review `CANCEL_SENT_INVOICE` is for a person to correct
   within that period; with the reason `cancelled_before_update` the order may be older and the period over already. **Unverified** with an accountant: that the cancellation of the order is the decisive fact of § 25
   ods. 1 also when nothing was supplied, and the supply date of such a credit note.
-- **Version relied on:** consolidated texts from 2026-01-01 and 2027-01-01.
-- **Checked:** 2026-12-08, by aFinaFakturoid's entries LB-SK-VAT-25-1, LB-SK-VAT-71-2, LB-SK-VAT-73-1E,
-  LB-SK-VAT-74-3C and LB-SK-VAT-85O-6C; the quotes are from the version in force from 2026-01-01 and were not read
-  again for this package.
-- **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf;
-  https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html#paragraf-85o
+- **Version relied on:** SK-222-2004 consolidated from 2027-01-01. For corrections issued in 2026, aFinaFakturoid's
+  entries LB-SK-VAT-25-1, LB-SK-VAT-71-2, LB-SK-VAT-73-1E and LB-SK-VAT-74-3C (the version from 2026-01-01,
+  https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf, checked there on 2026-12-08).
+- **Checked:** 2026-12-19, every provision above read at
+  https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html.
 - **Used in:** `Refunds\CreditNoteIssuer` (one credit note per refund, `delivery_date`, issue date),
   `Refunds\SentInvoiceCredits` (the full credit note of a cancelled order's sent invoice),
   `DocumentRecorder::recordCreditNote()` (no deadline), the reviews `REFUND_*` and `CANCEL_SENT_INVOICE`
@@ -329,11 +418,11 @@ All entries were checked on 2026-12-08 against these sources unless they name an
 
 ## Owner questions
 
-1. Bill NRSR-1454: was it adopted and published? If so, under which number, and does it change § 85o ods. 10 or the
-   penalties from 2027-01-01 (LB-SK-EINV-1454)?
+1. Answered on 2026-12-19: SK-335-2026 dropped the recipient's report and lifts the fines of the first half of 2027
+   (LB-SK-EINV-1454). Open only: that it is the bill of print 1454.
 2. `deadlines.issue_days` follows § 85o ods. 6 (15 days) until 2030-06-30. Should the package already plan the
    ten days of § 73 from 2030-07-01 (LB-SK-EINV-ISSUE)?
-3. Does another channel stay open after 2030-06-30, or should `peppol.alternative_until` move
-   (LB-SK-EINV-CONSENT)? The package closes it then, pending confirmation.
-4. Credit notes (LB-SK-VAT-CREDIT): the exact text of § 85o ods. 6 písm. c) for corrections from 2027-01-01, and
-   whether the credit note's `delivery_date` should be the original's supply date (as now) or the day of the refund or cancellation.
+3. The text from 2030-07-01 keeps another channel open with the recipient's consent, but then the seller reports such an
+   invoice itself (LB-SK-EINV-CONSENT). Should `peppol.alternative_until` move? The package closes the path then, pending
+   your decision.
+4. Credit notes (LB-SK-VAT-CREDIT): whether the credit note's `delivery_date` should be the original's supply date (as now) or the day of the refund or cancellation.
