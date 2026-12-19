@@ -107,9 +107,15 @@ it('answers for the duty from 2027 and for its own settings before', function (a
     'a company without a DIČ, unknown ones not held' => [fn () => ['customer' => efakturaCustomer(['taxId' => null])], ['peppol' => ['block_on_unknown' => false]], 'no', 'may_be_required'],
     'a company without a DIČ, not held and all here' => [fn () => ['customer' => efakturaCustomer(['taxId' => null])], ['peppol' => ['block_on_unknown' => false], 'invoice' => ['scope' => 'all']], 'yes', 'may_be_required'],
     'ids that disagree' => [fn () => ['customer' => efakturaCustomer(['taxId' => '2099000002'])], [], 'unclear', 'may_be_required'],
+    'nobody named, only an address' => [['customer' => null], [], 'no', 'may_be_required'],
+    'a foreign VAT id at a Slovak address' => [fn () => ['customer' => efakturaCustomer(['vatId' => 'CZ12345678'])], [], 'yes', 'may_be_required'],
+    'no VAT on any line' => [fn () => ['lines' => [efakturaLine(['taxRate' => '0'])]], [], 'yes', 'may_be_required'],
     'nobody named' => [['customer' => null, 'billing' => null], [], 'unclear', 'may_be_required'],
     'billed abroad with Slovak ids' => [fn () => ['billing' => efakturaAddress(['country' => 'CZ'])], [], 'no', 'may_be_required'],
     'billed abroad without' => [fn () => ['billing' => efakturaAddress(['country' => 'DE']), 'customer' => efakturaCustomer(['companyId' => null, 'taxId' => null, 'vatId' => 'DE123456789'])], [], 'no', 'no'],
+    'shipped without a delivery country' => [['shipping' => []], [], 'yes', 'may_be_required'],
+    'a foreign company, shipped without a delivery country' => [fn () => ['shipping' => [], 'billing' => efakturaAddress(['country' => 'DE']), 'customer' => efakturaCustomer(['companyId' => null, 'taxId' => null, 'vatId' => 'DE123456789'])], [], 'no', 'may_be_required'],
+    'nothing to ship' => [fn () => ['shipping' => [], 'deliveryRequired' => false, 'lines' => [efakturaLine(['ships' => false])]], [], 'yes', 'required'],
     'delivered abroad' => [['shipping' => ['country' => 'CZ']], [], 'yes', 'may_be_required'],
     'delivered abroad, mapped as taxed here' => [['shipping' => ['country' => 'HU']], [], 'yes', 'required'],
     'a seller registered only under § 5' => [[], ['peppol' => ['supplier_sk_vat_payer' => false]], 'no', 'no'],
@@ -468,12 +474,42 @@ it('tells aFina once when what it answers from changed, and when the duty starts
     $scope = $twice();
     efakturaMapping($this->s['connection'], MappingDomains::TAX_TREATMENT, 'delivery:CZ', ['tax_treatment' => 'standard']);
     $mapping = $twice();
+    efakturaMapping($this->s['connection'], MappingDomains::VAT_RATE, '*', ['vat_rate' => '23']);
+    $rate = $twice();
     $settings['package'] = efakturaPackage(['invoice' => ['scope' => 'all', 'due_days' => 30]]);
     $unrelated = $watch();
     efakturaTravel($this->fake, 3600); // past midnight in Bratislava
     $duty = $twice();
 
-    expect([$first, $scope, $mapping, $duty])->each->toBe([['test'], []])->and($unrelated)->toBe([]);
+    expect([$first, $scope, $mapping, $rate, $duty])->each->toBe([['test'], []])->and($unrelated)->toBe([]);
+});
+
+it('sees a change of a mapping beyond the first page', function () {
+    $connection = $this->s['connection'];
+    efakturaMapping($connection, MappingDomains::TAX_TREATMENT, 'country:AA', ['tax_treatment' => 'standard']);
+    $row = (array) DB::table('afina_mappings')->where('source_key', 'country:AA')->first();
+    $keys = [];
+
+    foreach (['country', 'delivery'] as $kind) {
+        foreach (range('A', 'Z') as $a) {
+            foreach (range('A', 'Z') as $b) {
+                $keys[] = "{$kind}:{$a}{$b}";
+            }
+        }
+    }
+
+    foreach (array_chunk(array_slice($keys, 1), 50) as $chunk) {
+        DB::table('afina_mappings')->insert(array_map(static fn (string $key) => ['id' => "id-{$key}", 'source_key' => $key] + $row, $chunk));
+    }
+
+    $watch = new AnswerWatch($this->s['issuers'], $this->s['connections'], $this->s['eligibility'], new \Elcreator\aFina\Mappings\MappingRepository(),
+        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), new \Elcreator\aFinaEfaktura\Support\Settings(efakturaPackage()), $this->s['clock']);
+    $seen = [$watch->refresh(), $watch->refresh()];
+    efakturaMapping($connection, MappingDomains::TAX_TREATMENT, 'delivery:ZZ', ['tax_treatment' => 'oss']);
+
+    expect(count($keys))->toBeGreaterThan(\Elcreator\aFina\Mappings\MappingRepository::MAX_PAGE)
+        ->and($seen)->toBe([['test'], []])
+        ->and([$watch->refresh(), $watch->refresh()])->toBe([['test'], []]);
 });
 
 it('compares the answers on the minute tick', function () {

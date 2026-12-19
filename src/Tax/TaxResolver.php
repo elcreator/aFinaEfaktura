@@ -142,6 +142,22 @@ final class TaxResolver
         return $this->resolve($connection, $source, "line {$line->lineKey}", $line->taxRate, $code === '' ? [] : ["code:{$code}"], []);
     }
 
+    /** Whether any line has a VAT rate above 0 %; a rate nobody can tell counts as none. */
+    public function chargesVat(Connection $connection, OrderSnapshot $order): bool
+    {
+        foreach ($order->lines as $line) {
+            try {
+                if ((float) $this->lineRate($connection, $line, $order->source) > 0) {
+                    return true;
+                }
+            } catch (OrderRefused) {
+                // Refused when the invoice is built.
+            }
+        }
+
+        return false;
+    }
+
     /** @throws OrderRefused MAPPING_INVALID (none found), INVALID_VAT_RATE */
     public function shippingRate(Connection $connection, ?OrderTotals $totals, string $source): string
     {

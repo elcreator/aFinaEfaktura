@@ -73,11 +73,20 @@ because a wrong "no" would break the law. The day is the day of the decision in 
 - A buyer billed abroad with a Slovak DIČ, IČ DPH or IČO, or whose goods go to Slovakia, is unknown
   (`buyer_foreign_sk_signs`) instead of a definite "no": it may have its seat or a branch there. An IČO at a Czech
   address is taken for a Czech one.
-- A Slovak buyer whose goods go to another country, or to one nobody can read, is unknown (`delivery_foreign`,
-  `delivery_country_unknown`) until the place of supply is confirmed: map `delivery:<ISO>` in `efaktura.tax_treatment`.
+- A Slovak buyer whose goods go to another country is unknown (`delivery_foreign`) until the place of supply is
+  confirmed: map `delivery:<ISO>` in `efaktura.tax_treatment`.
+- An order that ships goods without a delivery country, or to one nobody can read, is unknown (`delivery_country_unknown`),
+  also for a company billed abroad, as the goods may go to Slovakia. Have the checkout store the country; names go to
+  `buyers.country_map`. Only an order the shop marks as without a delivery, and that has no shipped line, needs none.
 - Reverse charge between two Slovak companies is unknown (`reverse_charge_domestic`), as is a seller outside
   Slovakia until `peppol.supplier_sk_vat_payer` says how it is registered (`seller_registration_unknown`).
 - A seller registered only under § 5 has no duty: set `peppol.supplier_sk_vat_payer` to `false`.
+- Facts that are missing or contradict each other are unknown: the code and the name of the billing country differ
+  (`buyer_country_unclear`); a Slovak company has a VAT id that is not the IČ DPH of its DIČ, such as a foreign one
+  (`buyer_vat_id_unclear`); the order has no customer, only an address (`buyer_type_unclear`); no line of a supply taxed as usual has a
+  VAT rate above 0 % (`supply_vat_unknown`: map the exemption for `country:SK`); `peppol.supplier_sk_vat_payer = true`
+  on a connection that says "not a VAT payer" (`seller_vat_status_unclear`). One taxed line is enough for the duty.
+- A treatment mapped by country gives no definite "no" while the billing or delivery country is not known.
 - `peppol.block_on_unknown = false` has no effect any more: an unknown decision always waits for a person.
 
 The buyer's participant is the DIČ under scheme `0245` on live and `9915` on test, never the IČO or the IČ DPH.
