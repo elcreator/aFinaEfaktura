@@ -120,6 +120,14 @@ it('takes the cancelled status from the order source: 9 of sCommerce by default,
     'lists by source' => ['demo-shop', ['demo-shop' => [7]], 7, true],
 ]);
 
+it('counts every sCommerce payment status but pending, failed, canceled, rejected and expired as money', function () {
+    $reader = new \Elcreator\aFinaEfaktura\Orders\OrderReader(static fn () => null, new \Elcreator\aFinaEfaktura\Support\Settings(require efakturaPath('config/aFinaEfaktura.php')));
+    $free = fn (string $source) => array_values(array_filter(range(0, 13), fn (int $status) => !$reader->paid($this->s['connection'], efakturaOrder(['source' => $source, 'paymentStatus' => $status]))));
+
+    expect($free('scommerce'))->toBe([0, 4, 9, 10, 13])
+        ->and($free('demo-shop'))->toBe(range(0, 13));
+});
+
 it('is on by default, and asks a person for any mode but auto', function (array $orders, bool $auto) {
     ($this->setUp)($orders);
     ($this->unsent)();
