@@ -20,6 +20,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     efakturaBoot();
@@ -77,6 +78,35 @@ it('moves reasons kept in details by an earlier version to the audit column (EF1
 
     expect($this->queue->find($item->id)->details)->toBe(['order_id' => '1001'])
         ->and($this->queue->recheckReason($item->id))->toBe('Called Jana');
+});
+
+it('moves every reason of more than one chunk and resumes after the column exists without overwriting a newer reason (EF10b migration)', function () {
+    $migration = require efakturaPath('database/migrations/2026_12_14_200010_add_efaktura_review_recheck_reason.php');
+    $migration->down();
+    $now = '2026-12-14 10:00:00';
+    $rows = [];
+
+    for ($i = 1; $i <= 1200; $i++) {
+        $rows[] = [
+            'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'environment' => 'test', 'code' => 'PEPPOL_NO_RECIPIENT',
+            'subject_key' => 'order:' . $i, 'details' => json_encode(['recheck_reason' => 'Reason ' . $i]), 'created_at' => $now, 'updated_at' => $now,
+        ];
+    }
+
+    foreach (array_chunk($rows, 100) as $chunk) {
+        DB::table(ReviewQueue::TABLE)->insert($chunk);
+    }
+
+    // An interrupted run: the column exists, and one review already got a newer reason.
+    Schema::table(ReviewQueue::TABLE, fn ($table) => $table->string('recheck_reason', 500)->nullable());
+    DB::table(ReviewQueue::TABLE)->where('subject_key', 'order:7')->update(['recheck_reason' => 'Newer reason']);
+
+    $migration->up();
+
+    expect(DB::table(ReviewQueue::TABLE)->where('details', 'like', '%recheck_reason%')->count())->toBe(0)
+        ->and(DB::table(ReviewQueue::TABLE)->whereNull('recheck_reason')->count())->toBe(0)
+        ->and(DB::table(ReviewQueue::TABLE)->where('subject_key', 'order:1200')->value('recheck_reason'))->toBe('Reason 1200')
+        ->and(DB::table(ReviewQueue::TABLE)->where('subject_key', 'order:7')->value('recheck_reason'))->toBe('Newer reason');
 });
 
 it('merges a recheck and counts a repeat each under a row lock inside a transaction (review ef10-c)', function () {
