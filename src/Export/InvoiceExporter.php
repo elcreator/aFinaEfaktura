@@ -481,7 +481,8 @@ final class InvoiceExporter
         $owner = $this->issuers->assignment(OrderIdentity::of($order));
 
         if ($owner?->state === IssuerAssignment::ASSIGNED && $owner->provider !== aFinaEfakturaServiceProvider::PROVIDER) {
-            return 'other_issuer';
+            // Asked with claim(), so that aFina runs this delivery again when an operator gives the order to efaktura.sk.
+            return $this->issuers->claim($order, aFinaEfakturaServiceProvider::PROVIDER)->status === IssuerDecision::OTHER ? 'other_issuer' : null;
         }
 
         try {
