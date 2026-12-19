@@ -29,6 +29,7 @@ use Illuminate\Support\Facades\DB;
  *   until efaktura.sk's answer, then `done`. While it is there nothing is sent, paid or credited. With `by` =
  *   `credit_note` it is the full credit note of a sent invoice instead (Refunds\SentInvoiceCredits): `token` names the
  *   run that took the claim, `credit_note` its id, and `settled` says that nothing is left to do for it;
+ * - `seen_open`: when, and in which shop status, the order was seen not cancelled (Refunds\CancellationStart);
  * - `original`: `given_up` once the job stopped waiting for the legal original (ORIGINAL_MISSING); kept when the
  *   operator closes the review, so payments never wait for it again.
  */

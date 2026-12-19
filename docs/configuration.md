@@ -95,7 +95,7 @@ See [Routing, buyer, lines and mappings](routing-and-mappings.md).
 |---|---|---|
 | `routing.rules` | list, `[]` | First matching rule picks the connection of an order. See [Routing](routing-and-mappings.md#routing) |
 | `orders.cancelled_statuses` | list, or map of order source to list, `['scommerce' => [9]]` | Shop status codes that mean a cancelled order: it is not invoiced, and the invoice it has goes by `orders.cancel_mode`. A plain list applies to every order source; `[]` means no status. See [Refunds and cancelled orders](invoicing.md#refunds-and-cancelled-orders) |
-| `orders.cancel_mode` | `auto` or `review`, `auto` | `auto` cancels the unpaid invoice of a cancelled order that was never sent through Peppol, credits in full the unpaid one that was sent, and asks a person about any other; `review` (and any other value) always asks |
+| `orders.cancel_mode` | `auto` or `review`, `auto` | `auto` cancels the unpaid invoice of a cancelled order that was never sent through Peppol, credits in full the unpaid one that was sent, and asks a person about any other, also about an order that may have been cancelled before the update to this version (`cancelled_before_update`); `review` (and any other value) always asks |
 | `orders.paid_statuses` | list, or map of order source to list, `['scommerce' => [1, 2, 3, 5, 6, 7, 8, 11, 12]]` | Shop payment statuses of money received or on its way: the invoice of such an order is never cancelled or credited automatically |
 | `orders.commerce_source` | string or null, `null` | Pins the order source when several are bound |
 | `buyers.send_contact` | map, `company` true, `person` false | Whether the buyer's contact data is sent, per buyer kind |

@@ -52,6 +52,7 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *   goes; a payment and a credit note store their row first and look for `void` after, this class the other way
  *   round, so at least one of them sees the other and stops.
  * - The order, its payments and the invoice are read again right before the write.
+ * - An order that may have been cancelled before the package did this itself is a person's (CancellationStart).
  * - "Unpaid" is not efaktura.sk's status alone: a payment is posted there only after a confirmed send, so an invoice
  *   of money already taken reads `issued` too. Finance, the shop and the create attempt are asked as well.
  * - A lost answer leaves the operation unknown and the claim in place: nothing is sent or paid until the invoice was
@@ -86,6 +87,7 @@ final class InvoiceVoider
         private readonly Settings $settings,
         private readonly Clock $clock,
         private readonly \Closure $financePayments,
+        private readonly CancellationStart $start,
     ) {
     }
 
@@ -318,6 +320,8 @@ final class InvoiceVoider
         $state = $order->source === $source ? $this->orders->state($connection, $order) : ['deleted'];
 
         if ($state !== ['cancelled']) {
+            $state === [] && $this->start->seenOpen($connection, $order);
+
             return $state === [] ? 'order_restored' : 'order_gone';
         }
 
@@ -342,7 +346,8 @@ final class InvoiceVoider
             }
         }
 
-        return null;
+        // Last, so a person is told the more telling reasons first.
+        return $this->start->isNew($connection, $order) ? null : CancellationStart::REASON;
     }
 
     private function recover(Connection $connection, EfakturaClient $client, string $path, OperationContext $context): Recovery

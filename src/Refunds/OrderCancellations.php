@@ -4,6 +4,7 @@
 
 namespace Elcreator\aFinaEfaktura\Refunds;
 
+use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaEfaktura\Buyers\BuyerPayload;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
@@ -26,7 +27,8 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * | unpaid, sent through Peppol          | credited (SentInvoiceCredits), or CANCEL_SENT_INVOICE   |
  *
  * The package does so only with `orders.cancel_mode = auto` (owner decision, 2026-12-19, in place of decision 8), only
- * for an order the shop shows as cancelled (one deleted or gone is a review), and only when nothing speaks against it;
+ * for an order the shop shows as cancelled (one deleted or gone is a review) since the package does this
+ * (CancellationStart: an older cancellation is a review), and only when nothing speaks against it;
  * with `review` a person decides always. A review is raised once per cancellation: the reference keeps which one
  * (`cancel_review`), so a later update of the order does not raise it again after it was closed, nor cancels what a
  * person decided to keep.
@@ -41,6 +43,7 @@ final class OrderCancellations
         private readonly InvoiceVoider $voider,
         private readonly SentInvoiceCredits $credits,
         private readonly Settings $settings,
+        private readonly CancellationStart $start,
     ) {
     }
 
@@ -123,8 +126,12 @@ final class OrderCancellations
      * @return array<string, mixed>|null
      * @throws EfakturaException
      */
-    public function active(Connection $connection, string $source, string $localId, EfakturaClient $client): ?array
+    public function active(Connection $connection, OrderSnapshot $order, EfakturaClient $client): ?array
     {
+        // In every mode: `orders.cancel_mode` may become `auto` later.
+        $this->start->seenOpen($connection, $order);
+        $source = $order->source;
+        $localId = $order->localId;
         $meta = $this->references->metadataFor($connection, $source, $localId);
         $invoice = IssuedInvoice::fromArray((array) ($meta['invoice'] ?? []));
         $void = $this->references->voidState($connection, $source, $localId);

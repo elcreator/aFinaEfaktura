@@ -13,8 +13,10 @@ All notable changes to this package are recorded here. The format follows
   instead. An order whose `CANCEL_SENT_INVOICE` was raised before stays with the person who decides it. No migration.
 - EF15: cancelled orders now cancel their invoices. By default status 9 of sCommerce counts as cancelled, so such an order
   is not invoiced any more (also when a payment for it arrives), and its existing invoice, when it is unpaid and was never sent through Peppol, is cancelled
-  in efaktura.sk without asking at the next order event, also for an order cancelled long ago. Before updating, set
-  `orders.cancel_mode` to `review` to be asked as before. A list in the site's config wins; a published
+  in efaktura.sk without asking. This is only for cancellations after the update, whose time the migration stores: an order
+  cancelled earlier, or not known to be cancelled later, gets the review `CANCEL_UNSENT_INVOICE` with the reason
+  `cancelled_before_update` at its next order event. Run the migrations with the update. Before updating, set
+  `orders.cancel_mode` to `review` to be asked about every order as before. A list in the site's config wins; a published
   `cancelled_statuses => []` stays "no status", so remove that line to get the default. Another shop than sCommerce sets
   its own codes in `orders.cancelled_statuses` and `orders.paid_statuses`. An order whose `CANCEL_UNSENT_INVOICE` was raised
   before the update stays with the person who decides it.
@@ -47,7 +49,7 @@ All notable changes to this package are recorded here. The format follows
 - Automatic storno (EF15, owner decision 2026-12-19): the unpaid invoice of a cancelled order that was never sent through Peppol
   is cancelled in efaktura.sk and in K44 (`orders.cancel_mode = auto`, the default; `review` asks as before). It stops for a
   person with a `reason` when money came or is on its way, a send is unclear, the invoice was changed, the order is
-  active again or efaktura.sk refuses. A send and a storno of one invoice never both go. New review code `CANCELLED_INVOICE_NEEDED`
+  active again, it may have been cancelled before the update, or efaktura.sk refuses. A send and a storno of one invoice never both go. New review code `CANCELLED_INVOICE_NEEDED`
   for money or an order that comes back after the storno; new settings `orders.cancel_mode` and `orders.paid_statuses`;
   `orders.cancelled_statuses` may be a map of order source to codes and defaults to sCommerce's 9.
 - Review action `alternative` (EF14) on a `PEPPOL_NO_RECIPIENT` hold, before and after the invoice is issued: a button with

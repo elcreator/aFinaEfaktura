@@ -75,10 +75,10 @@ beforeEach(function () {
                 $hook();
 
                 return [];
-            });
+            }, $s['cancellationStart']);
         $credits = new SentInvoiceCredits($s['credits'], $s['creditNotes'], $s['orderRefs'], $voider, $s['recorder'], $s['sender'], $s['transport'], $s['window'], $s['reader'], $s['settings'], $s['clock']);
 
-        return (new OrderCancellations($s['orderRefs'], $s['reviews'], $voider, $credits, $s['settings']))->cancelled($s['connection'], EFAKTURA_TEST_SOURCE, '1001', $s['client'], true);
+        return (new OrderCancellations($s['orderRefs'], $s['reviews'], $voider, $credits, $s['settings'], $s['cancellationStart']))->cancelled($s['connection'], EFAKTURA_TEST_SOURCE, '1001', $s['client'], true);
     };
 });
 
@@ -531,7 +531,7 @@ it('credits nothing when the order is taken back right before, and decides the n
     ($this->sent)();
     $s = $this->s;
     // The event read the order as cancelled; the shop has it active again by now.
-    $restored = (new OrderCancellations($s['orderRefs'], $s['reviews'], $s['voider'], $s['sentCredits'], $s['settings']))->cancelled($s['connection'], EFAKTURA_TEST_SOURCE, '1001', $s['client'], true);
+    $restored = (new OrderCancellations($s['orderRefs'], $s['reviews'], $s['voider'], $s['sentCredits'], $s['settings'], $s['cancellationStart']))->cancelled($s['connection'], EFAKTURA_TEST_SOURCE, '1001', $s['client'], true);
 
     expect($restored)->toMatchArray(['review' => 'CANCEL_SENT_INVOICE', 'reason' => 'order_restored'])
         ->and(($this->credits)())->toBe([])

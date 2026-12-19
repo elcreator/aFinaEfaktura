@@ -281,7 +281,7 @@ final class InvoiceDelivery
         $client = $this->clients->forConnection($connection);
 
         if ($state === []) {
-            return $this->cancellations->active($connection, $source, $localId, $client);
+            return $this->cancellations->active($connection, $order, $client);
         }
 
         if ($state !== ['cancelled']) {
