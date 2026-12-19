@@ -8,6 +8,7 @@
  */
 
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Delivery\CurrentDelivery;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuer;
 use Elcreator\aFina\Documents\Issuers\IssuerAnswer;
@@ -364,6 +365,21 @@ it('ends a refund of another service\'s order instead of waiting for an invoice'
 
     expect($this->s['delivery']->refund($this->s['connection']->id(), efakturaRefunded())->receipt)
         ->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'other_issuer']);
+});
+
+it('has a refund of another service\'s order run again when the order is given to efaktura.sk', function () {
+    ($this->beside)(['provider' => 'fakturoid']);
+    ($this->order)($this->consumer);
+    ($this->deliver)();
+    DB::table('afina_document_issuer_skips')->delete();
+
+    CurrentDelivery::during('refund-delivery', fn () => $this->s['delivery']->refund($this->s['connection']->id(), efakturaRefunded()));
+    expect(DB::table('afina_document_issuer_skips')->pluck('delivery_id')->all())->toBe(['refund-delivery']);
+
+    efakturaTravel($this->fake, 3600);
+    ($this->assign)('efaktura');
+
+    expect($this->s['delivery']->refund($this->s['connection']->id(), efakturaRefunded())->kind)->toBe(DeliveryOutcome::PARKED);
 });
 
 it('closes what waited here for a person once another service issues, and opens the deadline again if the order comes back', function () {
