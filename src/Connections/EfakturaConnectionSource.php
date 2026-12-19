@@ -39,6 +39,9 @@ final class EfakturaConnectionSource extends AbstractConnectionSource implements
     /** @var \Closure(): EfakturaClients */
     private \Closure $clients;
 
+    /** The organisation id, or the owner's own name for a connection made by Connect. */
+    private const ACCOUNT_PATTERN = '[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}';
+
     /** @var \Closure(): string */
     private \Closure $siteName;
 
@@ -63,9 +66,12 @@ final class EfakturaConnectionSource extends AbstractConnectionSource implements
             new ConnectionField('seller_dic', required: true, label: $t('field_seller_dic'), help: $t('field_seller_dic_help')),
             new ConnectionField('vat_payer', 'enum', required: true, options: self::VAT_PAYER, label: $t('field_vat_payer'), help: $t('field_vat_payer_help')),
             new ConnectionField('plan', 'enum', options: Plans::OPTIONS, label: $t('field_plan'), help: $t('field_plan_help')),
-            new ConnectionField('api_key', secret: true, label: $t('field_api_key'), help: $t('field_api_key_help')),
-            new ConnectionField('webhook_secret', secret: true, label: $t('field_webhook_secret'), help: $t('field_webhook_secret_help')),
-        ], $t('connection_efaktura'))];
+            new ConnectionField(...(property_exists(ConnectionField::class, 'pattern') ? ['pattern' => 'efk_\S+'] : []),
+                key: 'api_key', secret: true, label: $t('field_api_key'), help: $t('field_api_key_help')),
+            new ConnectionField(...(property_exists(ConnectionField::class, 'afterCreate') ? ['afterCreate' => true] : []),
+                key: 'webhook_secret', secret: true, label: $t('field_webhook_secret'), help: $t('field_webhook_secret_help')),
+        ], $t('connection_efaktura'), ...(property_exists(ConnectionSchema::class, 'accountPattern')
+            ? ['accountPattern' => self::ACCOUNT_PATTERN, 'accountHelp' => $t('field_account_help')] : []))];
     }
 
     /**
