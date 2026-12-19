@@ -20,6 +20,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\Query\Grammars\SQLiteGrammar;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     efakturaBoot();
@@ -42,13 +43,94 @@ it('opens an item, counts a repeat on it with fresh details, and keeps one row',
 
 it('keeps the last recheck of an open item when the same hold is raised again', function () {
     $first = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['reason' => 'not_registered', 'order_id' => '1001']);
-    $this->queue->note($first->id, ['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7', 'recheck_reason' => 'Asked them.']);
+    $this->queue->noteRecheck($first->id, ['recheck' => 'not_registered', 'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7'], 'Asked them.');
 
     $again = ($this->raise)('PEPPOL_NO_RECIPIENT', details: ['reason' => 'unknown', 'order_id' => '1001']);
 
     expect($again->count)->toBe(2)
         ->and($again->details)->toBe(['order_id' => '1001', 'reason' => 'unknown', 'recheck' => 'not_registered',
-            'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7', 'recheck_reason' => 'Asked them.']);
+            'recheck_at' => '2026-12-08T10:00:00Z', 'recheck_by' => 'manager:7'])
+        ->and($this->queue->recheckReason($first->id))->toBe('Asked them.');
+});
+
+it('keeps a recheck reason out of details, whatever note() is given, and clears it for an agent that gave none (EF10b)', function () {
+    $item = ($this->raise)('PEPPOL_NO_RECIPIENT', 'order:1001', ['order_id' => '1001']);
+    $this->queue->note($item->id, ['recheck_reason' => 'Jana Novakova, +421 900 123 456']);
+
+    expect($this->queue->find($item->id)->details)->toBe(['order_id' => '1001'])
+        ->and($this->queue->recheckReason($item->id))->toBeNull();
+
+    $this->queue->noteRecheck($item->id, ['recheck' => 'unknown'], '  Called Jana Novakova  ');
+    expect($this->queue->recheckReason($item->id))->toBe('Called Jana Novakova');
+
+    $this->queue->noteRecheck($item->id, ['recheck' => 'unknown'], null);
+    expect($this->queue->recheckReason($item->id))->toBeNull()
+        ->and($this->queue->find($item->id)->details)->toBe(['order_id' => '1001', 'recheck' => 'unknown']);
+});
+
+it('moves reasons kept in details by an earlier version to the audit column (EF10b migration)', function () {
+    $item = ($this->raise)('PEPPOL_NO_RECIPIENT', 'order:1001', ['order_id' => '1001']);
+    $migration = require efakturaPath('database/migrations/2026_12_14_200010_add_efaktura_review_recheck_reason.php');
+    $migration->down();
+    DB::table(ReviewQueue::TABLE)->where('id', $item->id)->update(['details' => json_encode(['order_id' => '1001', 'recheck_reason' => 'Called Jana'])]);
+
+    $migration->up();
+
+    expect($this->queue->find($item->id)->details)->toBe(['order_id' => '1001'])
+        ->and($this->queue->recheckReason($item->id))->toBe('Called Jana');
+});
+
+it('moves every reason of more than one chunk and resumes after the column exists without overwriting a newer reason (EF10b migration)', function () {
+    $migration = require efakturaPath('database/migrations/2026_12_14_200010_add_efaktura_review_recheck_reason.php');
+    $migration->down();
+    $now = '2026-12-14 10:00:00';
+    $rows = [];
+
+    for ($i = 1; $i <= 1200; $i++) {
+        $rows[] = [
+            'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'environment' => 'test', 'code' => 'PEPPOL_NO_RECIPIENT',
+            'subject_key' => 'order:' . $i, 'details' => json_encode(['recheck_reason' => 'Reason ' . $i]), 'created_at' => $now, 'updated_at' => $now,
+        ];
+    }
+
+    foreach (array_chunk($rows, 100) as $chunk) {
+        DB::table(ReviewQueue::TABLE)->insert($chunk);
+    }
+
+    // An interrupted run: the column exists, and one review already got a newer reason.
+    Schema::table(ReviewQueue::TABLE, fn ($table) => $table->string('recheck_reason', 500)->nullable());
+    DB::table(ReviewQueue::TABLE)->where('subject_key', 'order:7')->update(['recheck_reason' => 'Newer reason']);
+
+    $migration->up();
+
+    expect(DB::table(ReviewQueue::TABLE)->where('details', 'like', '%recheck_reason%')->count())->toBe(0)
+        ->and(DB::table(ReviewQueue::TABLE)->whereNull('recheck_reason')->count())->toBe(0)
+        ->and(DB::table(ReviewQueue::TABLE)->where('subject_key', 'order:1200')->value('recheck_reason'))->toBe('Reason 1200')
+        ->and(DB::table(ReviewQueue::TABLE)->where('subject_key', 'order:7')->value('recheck_reason'))->toBe('Newer reason');
+});
+
+it('puts the reasons back into details on rollback and moves them again on the next run (EF10b migration)', function () {
+    $migration = require efakturaPath('database/migrations/2026_12_14_200010_add_efaktura_review_recheck_reason.php');
+    $migrated = ($this->raise)('PEPPOL_NO_RECIPIENT', 'order:1001', ['order_id' => '1001']);
+    $kept = ($this->raise)('PEPPOL_NO_RECIPIENT', 'order:1002', ['order_id' => '1002']);
+    $none = ($this->raise)('PEPPOL_NO_RECIPIENT', 'order:1003', ['order_id' => '1003']);
+    $migration->down();
+    DB::table(ReviewQueue::TABLE)->where('id', $migrated->id)->update(['details' => json_encode(['order_id' => '1001', 'recheck_reason' => 'Called Jana'])]);
+    $migration->up();
+    $this->queue->noteRecheck($kept->id, ['recheck' => 'unknown'], 'Newer reason');
+
+    $migration->down();
+
+    expect(Schema::hasColumn(ReviewQueue::TABLE, 'recheck_reason'))->toBeFalse()
+        ->and($this->queue->find($migrated->id)->details)->toBe(['order_id' => '1001', 'recheck_reason' => 'Called Jana'])
+        ->and($this->queue->find($kept->id)->details['recheck_reason'])->toBe('Newer reason')
+        ->and($this->queue->find($none->id)->details)->toBe(['order_id' => '1003']);
+
+    $migration->up();
+
+    expect($this->queue->recheckReason($migrated->id))->toBe('Called Jana')
+        ->and($this->queue->recheckReason($kept->id))->toBe('Newer reason')
+        ->and($this->queue->find($kept->id)->details)->toBe(['order_id' => '1002', 'recheck' => 'unknown']);
 });
 
 it('merges a recheck and counts a repeat each under a row lock inside a transaction (review ef10-c)', function () {

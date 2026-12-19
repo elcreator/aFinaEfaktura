@@ -13,7 +13,6 @@ use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Documents\HoldDeadlines;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
-use Elcreator\aFinaEfaktura\Http\Redactor;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Review\ReviewItem;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
@@ -231,15 +230,16 @@ final class NoRecipientActions
     }
 
     /**
-     * A recheck that leaves the review open: its outcome, actor and reason are kept in the review's details, the only
-     * place the Reviews tab and an agent see it. A NULL reason (an agent that gave none) drops the previous one.
+     * A recheck that leaves the review open: its outcome and actor are kept in the review's details, the only place
+     * the Reviews tab and an agent see it; the free-text reason (it may name the buyer) only in the review's audit
+     * column. A NULL reason (an agent that gave none) drops the previous one.
      *
      * @return array<string, string|int>
      */
     private function stillOpen(ReviewItem $item, string $outcome, string $actor, ?string $reason): array
     {
-        $this->reviews->note($item->id, ['recheck' => $outcome, 'recheck_at' => $this->clock->now()->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\\TH:i:s\\Z'),
-            'recheck_by' => $actor, 'recheck_reason' => $reason === null ? null : Redactor::text($reason, [], 500)]);
+        $this->reviews->noteRecheck($item->id, ['recheck' => $outcome, 'recheck_at' => $this->clock->now()->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\\TH:i:s\\Z'),
+            'recheck_by' => $actor], $reason);
 
         return ['action' => self::RECHECK, 'outcome' => $outcome, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
     }
