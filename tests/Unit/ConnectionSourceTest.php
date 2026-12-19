@@ -294,3 +294,12 @@ it('finds a connection by its organisation and environment', function () {
         ->and($this->s['connections']->resolve(FakeEfaktura::ORG)->id())->toBe($connection->id())
         ->and($this->s['connections']->resolve('nothing-here'))->toBeString();
 });
+
+it('declares the form of its account key and of its API key', function () {
+    $schema = (new \Elcreator\aFinaEfaktura\Connections\EfakturaConnectionSource(static fn () => null))->schemas()[0];
+    $lang = require dirname(__DIR__, 2) . '/lang/en/global.php';
+
+    expect(array_map($schema->acceptsAccount(...), ['oauth-shop', 'org_1', '', 'my shop']))->toBe([true, true, false, false])
+        ->and(array_map($schema->field('api_key')->accepts(...), ['efk_' . 'live_x', 'efk_' . 'pk_test_x', 'key', 'efk_ x']))->toBe([true, true, false, false])
+        ->and($lang)->toHaveKey('field_account_help');
+});

@@ -88,6 +88,7 @@ return [
     // Connection form (aFina > Connections, console, agent tools).
     'connection_efaktura' => 'efaktura.sk (e-invoicing and Peppol)',
     'field_label' => 'Label',
+    'field_account_help' => 'With an API key: the id of your company in efaktura.sk. With Connect: any short name, such as the shop. Letters, digits, dots, dashes or underscores; it cannot be changed later.',
     'field_label_help' => 'Your name for this connection, for example the shop or the company.',
     'field_auth_mode' => 'Sign-in',
     'field_auth_mode_help' => 'oauth (recommended): save, then press Connect and choose your company on efaktura.sk. api_key: a key of your company (live: efaktura.sk app > Nastavenia > API kľúče, plan Pro or higher) or the free sandbox key from the developer portal (test). A live key or a live Connect issues real invoices; the Free plan has no live API.',

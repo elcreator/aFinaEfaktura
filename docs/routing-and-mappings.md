@@ -57,7 +57,7 @@ is built (see "Tax and the invoice"). No EAN is sent, because aFina's order line
 
 ## Mappings
 
-Mappings are kept per connection in aFina (its manager, or the agent tools `afina.mappings` and `afina.mapping.save`):
+Mappings are kept per connection in aFina (its manager, or the agent tools `afina.mapping.list` and `afina.mapping.save`):
 
 | Domain | Keys | Value |
 |---|---|---|
