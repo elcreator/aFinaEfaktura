@@ -1331,8 +1331,8 @@ it('raises CANCEL_UNSENT_INVOICE and sends nothing for an order event of an invo
         ->and($this->fake->calls('POST', 'peppol/send/*'))->toHaveCount(1);
 });
 
-it('raises CANCEL_SENT_INVOICE for an order event of an invoiced, sent order cancelled since (§13.3)', function () {
-    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5']]]);
+it('raises CANCEL_SENT_INVOICE for an order event of an invoiced, sent order cancelled since (§13.3), in the review mode', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'], 'orders' => ['cancelled_statuses' => ['5'], 'cancel_mode' => 'review']]);
     $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, EFAKTURA_TEST_SOURCE, 'order', '1001', null,
         '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'test']);
     ($this->order)(['status' => 4]);

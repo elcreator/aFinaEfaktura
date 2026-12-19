@@ -253,11 +253,11 @@ it('never cancels for an order deleted or gone: a person decides', function (str
         ->and(($this->patches)())->toBe(0);
 })->with(['deleted', 'gone']);
 
-it('keeps the review for an invoice handed to Peppol', function () {
+it('never cancels an invoice handed to Peppol: it is credited (CancelSentInvoiceTest)', function () {
     ($this->order)(['status' => 4]);
     ($this->event)();
 
-    expect(($this->cancel)()->receipt)->toMatchArray(['review' => 'CANCEL_SENT_INVOICE'])
+    expect(($this->cancel)()->receipt)->toMatchArray(['credited' => true])
         ->and(($this->patches)())->toBe(0);
 });
 
@@ -384,9 +384,9 @@ it('waits for a Peppol send that is on its way, then sees it as sent', function 
     $after = ($this->event)();
 
     expect($during->kind)->toBe(DeliveryOutcome::RETRY)
-        ->and($after->receipt)->toMatchArray(['review' => 'CANCEL_SENT_INVOICE'])
+        ->and($after->receipt)->toMatchArray(['credited' => true])
         ->and(($this->patches)())->toBe(0)
-        ->and(array_intersect_key(($this->meta)(), ['sending' => true, 'void' => true]))->toBe([]);
+        ->and(($this->meta)())->not->toHaveKey('sending');
 });
 
 it('asks a person about a send whose outcome nobody learned', function () {

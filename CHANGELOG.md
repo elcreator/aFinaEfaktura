@@ -7,6 +7,10 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- EF16: `orders.cancel_mode = auto` (the default) also credits sent invoices. An order with a cancelled status whose unpaid
+  invoice Peppol delivered gets a credit note of the whole invoice, sent through Peppol (one credit from 2027), at its next
+  order event, also when it was cancelled long ago. Before updating, set `orders.cancel_mode` to `review` to be asked
+  instead. An order whose `CANCEL_SENT_INVOICE` was raised before stays with the person who decides it. No migration.
 - EF15: cancelled orders now cancel their invoices. By default status 9 of sCommerce counts as cancelled, so such an order
   is not invoiced any more (also when a payment for it arrives), and its existing invoice, when it is unpaid and was never sent through Peppol, is cancelled
   in efaktura.sk without asking at the next order event, also for an order cancelled long ago. Before updating, set
@@ -30,6 +34,12 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- Automatic credit note for a cancelled order (EF16, owner decision 2026-12-19): the unpaid invoice that Peppol delivered
+  (`SENT`) is taken back by one credit note with all its lines, discounts and VAT rates, recorded in K44 as `corrects` the
+  invoice and sent through Peppol. A send on its way is waited for. It stops for a person (`CANCEL_SENT_INVOICE` with a
+  `reason`) when money came, the invoice has a credit note already, or its lines cannot be repeated to the cent; a credit note
+  issued with another total is never sent. A payment after it raises `CANCELLED_INVOICE_NEEDED`. Receipts name such an invoice
+  `invoice_credited`.
 - Automatic storno (EF15, owner decision 2026-12-19): the unpaid invoice of a cancelled order that was never sent through Peppol
   is cancelled in efaktura.sk and in K44 (`orders.cancel_mode = auto`, the default; `review` asks as before). It stops for a
   person with a `reason` when money came or is on its way, a send is unclear, the invoice was changed, the order is

@@ -259,7 +259,12 @@ All entries were checked on 2026-12-08 against these sources. The research was d
   for a person to credit within that period. The automatic storno of a cancelled order's invoice (`orders.cancel_mode =
   auto`) is an owner decision (2026-12-19) within what efaktura.sk allows (A.10: unpaid and not sent through Peppol), not a
   rule derived from the provisions above; **unverified** with an accountant. An invoice whose buyer may have it (sent, refused
-  for the buyer, the alternative way) is never cancelled automatically.
+  for the buyer, the alternative way) is never cancelled automatically. The unpaid invoice Peppol delivered (`SENT`) is
+  credited in full instead (owner decision 2026-12-19): a new document that names the original, with the original's supply
+  date and its own issue date, issued as soon as the cancellation is processed, so well within the 15 days of § 73 ods. 1
+  písm. e); no deadline is stamped. A cancellation held on the review `CANCEL_SENT_INVOICE` is for a person to correct
+  within that period. **Unverified** with an accountant: that the cancellation of the order is the decisive fact of § 25
+  ods. 1 also when nothing was supplied, and the supply date of such a credit note.
 - **Version relied on:** consolidated texts from 2026-01-01 and 2027-01-01.
 - **Checked:** 2026-12-08, by aFinaFakturoid's entries LB-SK-VAT-25-1, LB-SK-VAT-71-2, LB-SK-VAT-73-1E,
   LB-SK-VAT-74-3C and LB-SK-VAT-85O-6C; the quotes are from the version in force from 2026-01-01 and were not read
@@ -267,6 +272,7 @@ All entries were checked on 2026-12-08 against these sources. The research was d
 - **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf;
   https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html#paragraf-85o
 - **Used in:** `Refunds\CreditNoteIssuer` (one credit note per refund, `delivery_date`, issue date),
+  `Refunds\SentInvoiceCredits` (the full credit note of a cancelled order's sent invoice),
   `DocumentRecorder::recordCreditNote()` (no deadline), the reviews `REFUND_*` and `CANCEL_SENT_INVOICE`
   (`lang/en/global.php`).
 
@@ -279,4 +285,4 @@ All entries were checked on 2026-12-08 against these sources. The research was d
 3. Does another channel stay open after 2030-06-30, or should `peppol.alternative_until` move
    (LB-SK-EINV-CONSENT)? The package closes it then, pending confirmation.
 4. Credit notes (LB-SK-VAT-CREDIT): the exact text of § 85o ods. 6 písm. c) for corrections from 2027-01-01, and
-   whether the credit note's `delivery_date` should be the original's supply date (as now) or the refund's day.
+   whether the credit note's `delivery_date` should be the original's supply date (as now) or the day of the refund or cancellation.
