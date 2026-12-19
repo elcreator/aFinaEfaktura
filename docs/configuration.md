@@ -194,7 +194,7 @@ its own: aFina's review tools list and resolve it.
 
 | Tool | Permission | What it does |
 |---|---|---|
-| `efaktura.status` | `afina_view` | Per connection: status, plan, quota, Peppol readiness, open reviews and deadlines, sent invoices by Peppol send and report state |
+| `efaktura.status` | `afina_view` | Per connection: status, plan, quota, Peppol readiness, open reviews and deadlines, sent invoices by Peppol send and report state, and the current submission, delivery and response states of the newest 200 sent documents (`documents_sampled` of `documents_total`) |
 | `efaktura.invoice.issue` | `afina_manage` | The manual trigger of `efaktura:invoice`: issues and sends the invoice of one order. Needs `confirm=true` |
 | `efaktura.poll` | `afina_manage` | Queues the status poll of `efaktura:poll`; `now` defaults to true here |
 | `efaktura.peppol.record` | `afina_manage` | `efaktura:peppol:record`: a delivery state or the buyer's answer recorded by hand |

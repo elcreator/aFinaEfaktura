@@ -186,6 +186,19 @@ it('refuses to poll without the manage permission or for an unknown connection',
         ->and(DB::table('afina_jobs')->count())->toBe(0);
 });
 
+it('shows a manually recorded delivery and response in the status of the connection', function () {
+    $document = ($this->issue)()['document'];
+    ($this->as)()->peppolRecord(['document' => $document, 'dimension' => 'delivery', 'status' => 'delivered']);
+    ($this->as)()->peppolRecord(['document' => $document, 'dimension' => 'response', 'status' => 'accepted']);
+
+    $row = ($this->as)([Permissions::VIEW])->status([])['connections'][0]['peppol_statuses'];
+
+    expect($row['document_states']['delivery'])->toBe(['delivered' => 1])
+        ->and($row['document_states']['response'])->toBe(['accepted' => 1])
+        ->and($row['documents_sampled'])->toBe(1)
+        ->and($row['documents_total'])->toBe(1);
+});
+
 // ---- efaktura.peppol.record ----------------------------------------------------------------------------------
 
 it('records a delivery state with no reason: NULL reason and the actor mcp:<id> in the document history', function () {

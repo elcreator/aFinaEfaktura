@@ -11,6 +11,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
@@ -208,20 +209,40 @@ final class Operations
 
     /**
      * The sent invoices of the connection by the Peppol send state and the report state last read, and how many still
-     * await a final send state (kept in the package's own table; aFina has no count of documents by status).
+     * await a final send state (kept in the package's own table), plus the registry's current submission, delivery and
+     * response states of the newest STATUS_SAMPLE sent documents (read one by one through aFina's public read API:
+     * it has no count of documents by status, see tmp/kernel-gaps.md).
      *
-     * @return array{send_state: array<string, int>, reporting: array<string, int>, awaiting_status: int}
+     * @return array{send_state: array<string, int>, reporting: array<string, int>, awaiting_status: int, document_states: array<string, array<string, int>>, documents_sampled: int, documents_total: int}
      */
+    /** Newest sent documents whose registry states the status tool reads. */
+    private const STATUS_SAMPLE = 200;
+
     private function peppolStatuses(Connection $connection): array
     {
         $table = fn () => DB::table(SentDocuments::TABLE)->where('connection_id', $connection->id())->where('environment', $connection->environment());
         $group = static fn (string $column): array => $table()->whereNotNull($column)->selectRaw($column . ' as status, count(*) as n')->groupBy($column)->get()
             ->mapWithKeys(static fn (object $row) => [(string) $row->status => (int) $row->n])->all();
 
+        $queries = $this->app->make(DocumentQueries::class);
+        $ids = $table()->whereNotNull('document_id')->orderByDesc('id')->limit(self::STATUS_SAMPLE)->pluck('document_id')->all();
+        $states = [DocumentStatus::SUBMISSION => [], DocumentStatus::DELIVERY => [], DocumentStatus::RESPONSE => []];
+
+        foreach ($ids as $id) {
+            foreach ($queries->find((string) $id)?->statuses ?? [] as $dimension => $status) {
+                if ($status !== null && isset($states[$dimension])) {
+                    $states[$dimension][(string) $status] = ($states[$dimension][(string) $status] ?? 0) + 1;
+                }
+            }
+        }
+
         return [
             'send_state' => $group('state'),
             'reporting' => $group('reporting'),
             'awaiting_status' => $table()->whereNull('settled_at')->count(),
+            'document_states' => $states,
+            'documents_sampled' => count($ids),
+            'documents_total' => $table()->whereNotNull('document_id')->count(),
         ];
     }
 
