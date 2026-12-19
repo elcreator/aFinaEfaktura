@@ -21,6 +21,10 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- EF16: a refund's credit note whose answer was lost is no longer given up, and issued a second time, when its order is
+  being cancelled at that moment.
+- EF16: a cancelled order whose invoice had a Peppol send without an answer is cancelled once efaktura.sk shows it as not
+  sent, instead of always asking a person (`send_unclear`).
 - EF15: a deadline watch of the tax report is not started, and is closed as void, for an invoice cancelled in K44.
 
 - The warning of the `send_anyway` review action showed as asterisks: aFina masks a translation key with a word of 32 characters

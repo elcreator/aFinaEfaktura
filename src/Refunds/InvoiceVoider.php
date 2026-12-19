@@ -215,9 +215,15 @@ final class InvoiceVoider
         $since = is_string($meta['sending'] ?? null) ? strtotime($meta['sending']) : false;
 
         if (($meta['sent'] ?? false) !== true && $since !== false && $this->clock->now()->getTimestamp() - $since > $this->window($connection)) {
-            // A send whose outcome nobody learned: shown as sent it needs a credit note, else a person looks.
-            throw $this->transport->status($connection, $invoice->id)->dispatched() ? $this->sent($source, $localId, $invoice)
-                : $this->review($source, $localId, $invoice, 'send_unclear');
+            // A send whose outcome nobody learned: shown as sent it needs a credit note, as not sent it never arrived (the
+            // window has passed, as PeppolSender's recovery counts it); any other answer is for a person.
+            $status = $this->transport->status($connection, $invoice->id);
+
+            if ($status->dispatched()) {
+                throw $this->sent($source, $localId, $invoice);
+            }
+
+            $absent = $status->state === PeppolStatus::NOT_SENT ? $meta['sending'] : throw $this->review($source, $localId, $invoice, 'send_unclear');
         }
 
         if ($this->documents->sendRefused($connection, $documentId)) {
@@ -236,7 +242,7 @@ final class InvoiceVoider
             if (isset($now['delivery_path'])) {
                 throw $this->review($source, $localId, $invoice, 'handed_over');
             }
-        });
+        }, $absent ?? null);
     }
 
     /**

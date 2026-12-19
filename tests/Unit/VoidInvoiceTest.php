@@ -389,19 +389,25 @@ it('waits for a Peppol send that is on its way, then sees it as sent', function 
         ->and(($this->meta)())->not->toHaveKey('sending');
 });
 
-it('asks a person about a send whose outcome nobody learned', function () {
-    ($this->unsent)();
+it('looks an unclear send up once it can no longer arrive: never sent is cancelled, anything unknown is for a person', function (bool $known) {
+    $invoice = ($this->unsent)();
     $this->fake->inject(Fault::serverError(), 'POST', 'peppol/send/*');
     ($this->event)();
 
     $early = ($this->cancel)();
     efakturaTravel($this->fake, 200);
+
+    if (!$known) {
+        (fn () => $this->changeInvoice($invoice['id'], FakeEfaktura::ORG, ['peppol_status' => 'PARKED_SOMEWHERE']))->call($this->fake);
+    }
+
     $late = ($this->event)();
 
     expect($early->kind)->toBe(DeliveryOutcome::RETRY)
-        ->and($late->receipt)->toMatchArray(['review' => 'CANCEL_UNSENT_INVOICE', 'reason' => 'send_unclear'])
-        ->and(($this->patches)())->toBe(0);
-});
+        ->and($late->receipt)->toMatchArray($known ? ['cancelled' => true] : ['review' => 'CANCEL_UNSENT_INVOICE', 'reason' => 'send_unclear'])
+        ->and(($this->patches)())->toBe($known ? 1 : 0)
+        ->and(isset(($this->meta)()['sending']))->toBe(!$known);
+})->with(['not sent' => true, 'a status the package does not know' => false]);
 
 it('gives the claim of a send back once the send is proven absent', function () {
     ($this->unsent)();

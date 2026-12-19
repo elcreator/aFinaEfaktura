@@ -225,7 +225,7 @@ final class SentInvoiceCredits
         }
 
         try {
-            $rows = $client->paginate('invoices', ['type' => 'credit_note'], EfakturaClient::MAX_PAGE_SIZE);
+            $rows = $client->paginate('invoices', ['type' => 'credit_note']);
         } catch (PaginationLimit) {
             throw $this->review($source, $localId, $invoice, 'credit_notes_unread');
         }

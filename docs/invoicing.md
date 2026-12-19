@@ -248,7 +248,7 @@ and the order gets no second invoice from the package.
 | `payment` | Money came or is being recorded: a payment in aFina, in efaktura.sk or by the shop's payment status (`orders.paid_statuses`), also when it was refunded; an invoice issued by a payment; a credit note |
 | `payment_pending` | A payment of the order is pending in aFina |
 | `payments_unread` | aFina's payments of the order could not all be read |
-| `send_unclear` | A Peppol send whose outcome is not known |
+| `send_unclear` | A Peppol send whose answer was lost, and whose status efaktura.sk does not tell; one it shows as not sent, after the send window, is no obstacle |
 | `send_refused`, `handed_over` | The Peppol send was refused for the buyer (the attempt may count as the delivery, LB-SK-EINV-SENDFAIL), or the invoice went the alternative way |
 | `changed` | The invoice differs from the one issued; `fields` names what. Only the totals, dates, number and symbols are compared: a change of lines or of the buyer at the same totals is not seen |
 | `status_unknown` | efaktura.sk shows a status the package does not know as unpaid |
@@ -317,6 +317,8 @@ on (its invoice cancelled or credited) when its next order event arrives, also a
 - The invoice of an order paid in the shop by hand is left to a person: without a `PaymentCaptured` nothing is posted.
 - Whether efaktura.sk still shows a sent, unpaid invoice as `issued`, and takes a negative discount line in a credit note, is
   not published. Another status ends in `status_unknown`, a refused line in `refused`; nothing is issued then.
+- A cancellation that waits for the invoice's Peppol send (`AWAITING_SENT`) has no review of its own: the send has one
+  (`PEPPOL_STATUS_UNKNOWN`), and the wait ends at the kernel's `delivery.park.max_days` as `PARKED_EXPIRED`.
 - A credit note's Peppol send is recorded as `submission: pending` but not watched (webhooks and polling leave it
   and the invoice alone); the original PDF of a non-Peppol credit note is not fetched yet.
 - A credit note whose answer was lost and that efaktura.sk no longer finds by its `Idempotency-Key` is looked for

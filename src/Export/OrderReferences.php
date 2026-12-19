@@ -148,13 +148,18 @@ final class OrderReferences
     }
 
     /**
-     * Takes the claim `void`, unless `$check` throws on the metadata read under the same lock.
+     * Takes the claim `void`, unless `$check` throws on the metadata read under the same lock. `$absentSend` is the
+     * claim `sending` of a send proven never to have arrived: that one, and no newer one, is dropped first.
      *
      * @param \Closure(array<string, mixed>): void $check
      */
-    public function claimVoid(Connection $connection, string $commerceSource, string $orderLocalId, \DateTimeImmutable $at, \Closure $check): void
+    public function claimVoid(Connection $connection, string $commerceSource, string $orderLocalId, \DateTimeImmutable $at, \Closure $check, ?string $absentSend = null): void
     {
-        $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null, static function (array $metadata) use ($at, $check): array {
+        $this->updateMeta($this->queryFor($connection, $commerceSource, $orderLocalId), null, static function (array $metadata) use ($at, $check, $absentSend): array {
+            if ($absentSend !== null && ($metadata['sending'] ?? null) === $absentSend) {
+                unset($metadata['sending']);
+            }
+
             $check($metadata);
 
             return self::voiding($metadata) !== null ? $metadata : array_replace($metadata, ['void' => ['state' => self::VOID_PENDING, 'at' => $at->format(DATE_ATOM)]]);
