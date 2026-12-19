@@ -252,6 +252,7 @@ and the order gets no second invoice from the package.
 | `status_unknown` | efaktura.sk shows a status the package does not know as unpaid |
 | `order_restored`, `order_gone` | The order was active again, deleted or gone right before the storno |
 | `not_recorded` | The invoice has no K44 document |
+| `cancelled_before_update` | The order may have been cancelled before the package began to cancel invoices itself, see below. Given only when none of the other reasons applies |
 | `refused` | efaktura.sk refused the storno; `code` is its answer |
 
 - An order that is deleted or gone from the shop is not a cancellation: it always gets the review.
@@ -266,8 +267,22 @@ and the order gets no second invoice from the package.
 Each review is raised once per cancellation; a later update of the order does not raise it again and cancels nothing a
 person decided to keep.
 
-An order event is what starts it. An order cancelled before the package was updated or the status configured is acted
-on when its next order event arrives, also an edit long after the cancellation.
+An order event is what starts it, also an edit long after the cancellation, and aFina does not tell when an order was
+cancelled. So the package keeps since when it does this: its migration stores the time once (`efaktura_starts`, UTC)
+and nothing changes it later. An invoice is cancelled automatically only when the cancellation is proven to be newer:
+
+- the order was created after that time, or
+- the package saw the order not cancelled after that time: at an order event of an order that has an invoice, or when
+  it issued the invoice. It keeps the first such moment and the shop status of then on the order's reference
+  (`seen_open`). A status that `orders.cancelled_statuses` lists by now is no proof.
+
+Anything else is the review with the reason `cancelled_before_update`, also when no time is stored: the package then
+asks about every cancellation. An order that becomes active again and is cancelled anew is a new cancellation. On a new
+installation nothing is older than the start, as every invoice is issued after it.
+
+Two settings changed later act on newer cancellations too: with `cancel_mode` set to `auto`, or a status added to
+`orders.cancelled_statuses`, an order cancelled between the update and that change loses its unpaid invoice at its next
+order event, unless a review was raised for it already.
 
 ### Known limits
 

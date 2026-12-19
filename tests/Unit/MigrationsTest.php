@@ -50,6 +50,7 @@ it('ships the §22 migration, the connection flags, organisation locks and payme
         '2026_12_08_200008_create_efaktura_credit_notes.php',
         '2026_12_08_200009_add_efaktura_create_sent_at.php',
         '2026_12_14_200010_add_efaktura_review_recheck_reason.php',
+        '2026_12_19_200011_create_efaktura_starts.php',
     ]);
 
     ($this->migration)()->up();
@@ -157,6 +158,23 @@ it('creates the connection flags table with one row per connection and flag, har
 
     expect(Schema::hasTable('efaktura_connection_flags'))->toBeFalse()
         ->and(Schema::hasTable('afina_connections'))->toBeTrue();
+});
+
+it('stores once, in UTC, since when the package cancels invoices itself, and a second run never moves it', function () {
+    $starts = require efakturaPath('database/migrations/2026_12_19_200011_create_efaktura_starts.php');
+    $before = gmdate('Y-m-d H:i:s');
+    $starts->up();
+    $stored = DB::table('efaktura_starts')->pluck('started_at', 'name')->all();
+    $after = gmdate('Y-m-d H:i:s');
+    DB::table('efaktura_starts')->update(['started_at' => '2026-12-01 00:00:00']);
+    $starts->up();
+
+    expect(array_keys($stored))->toBe([\Elcreator\aFinaEfaktura\Refunds\CancellationStart::NAME])
+        ->and($stored['order_cancellations'] >= $before && $stored['order_cancellations'] <= $after)->toBeTrue()
+        ->and(DB::table('efaktura_starts')->pluck('started_at')->all())->toBe(['2026-12-01 00:00:00']);
+
+    $starts->down();
+    expect(Schema::hasTable('efaktura_starts'))->toBeFalse();
 });
 
 it('creates the organisation locks table with one row per environment and organisation, harmless twice and reversible', function () {

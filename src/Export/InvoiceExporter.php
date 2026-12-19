@@ -38,6 +38,7 @@ use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
 use Elcreator\aFinaEfaktura\Peppol\RecipientResult;
 use Elcreator\aFinaEfaktura\Peppol\SendWindow;
+use Elcreator\aFinaEfaktura\Refunds\CancellationStart;
 use Elcreator\aFinaEfaktura\Routing\RouteDecision;
 use Elcreator\aFinaEfaktura\Routing\Router;
 use Elcreator\aFinaEfaktura\Support\Clock;
@@ -85,6 +86,7 @@ final class InvoiceExporter
         private readonly Settings $settings,
         private readonly Clock $clock,
         private readonly \Closure $financePayments,
+        private readonly CancellationStart $cancellationStart,
     ) {
     }
 
@@ -166,6 +168,8 @@ final class InvoiceExporter
         $peppol = ($meta['peppol']['expected'] ?? false) === true;
         $documentId = $this->references->documentId($connection, $order) ?? $this->recordIssued($connection, $order, $invoice, $peppol, $check);
         $this->issuer->recorded($connection, $order);
+        // An order older than the package may be cancelled with its very next event.
+        $this->cancellationStart->seenOpen($connection, $order);
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->label(), 'document_id' => $documentId, 'peppol' => $peppol ? 'expected' : 'not_expected']
             + $receipt + array_filter(['adopted' => $invoice->adopted ?: null]);
         // The operator's alternative path for a buyer outside Peppol, read on every path that reaches here (a recovered

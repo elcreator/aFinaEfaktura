@@ -96,7 +96,13 @@ final class OrderReader
 
     private function cancelled(Connection $connection, OrderSnapshot $order): bool
     {
-        return self::listed($this->codes($connection, 'orders.cancelled_statuses', $order->source), $order->status);
+        return $this->cancelledStatus($connection, $order->source, $order->status);
+    }
+
+    /** Whether a status of an order source means a cancelled order, by the settings as they are now. */
+    public function cancelledStatus(Connection $connection, string $source, int $status): bool
+    {
+        return self::listed($this->codes($connection, 'orders.cancelled_statuses', $source), $status);
     }
 
     /**

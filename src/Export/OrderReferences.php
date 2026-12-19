@@ -27,6 +27,7 @@ use Illuminate\Support\Facades\DB;
  * - `sending`: when a Peppol send was handed over whose outcome is not stored yet;
  * - `void`: the storno of a cancelled order's invoice (Refunds\InvoiceVoider): `state` `pending` from before its checks
  *   until efaktura.sk's answer, then `done`. While it is there nothing is sent, paid or credited;
+ * - `seen_open`: when, and in which shop status, the order was seen not cancelled (Refunds\CancellationStart);
  * - `original`: `given_up` once the job stopped waiting for the legal original (ORIGINAL_MISSING); kept when the
  *   operator closes the review, so payments never wait for it again.
  */

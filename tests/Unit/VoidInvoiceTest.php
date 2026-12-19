@@ -71,9 +71,9 @@ beforeEach(function () {
                 $hook();
 
                 return [];
-            });
+            }, $s['cancellationStart']);
 
-        return (new OrderCancellations($s['orderRefs'], $s['reviews'], $voider, $s['settings']))->cancelled($s['connection'], EFAKTURA_TEST_SOURCE, '1001', $s['client'], true);
+        return (new OrderCancellations($s['orderRefs'], $s['reviews'], $voider, $s['settings'], $s['cancellationStart']))->cancelled($s['connection'], EFAKTURA_TEST_SOURCE, '1001', $s['client'], true);
     };
 });
 
@@ -269,6 +269,116 @@ it('leaves an invoice handed over on the alternative path, or refused by Peppol 
     expect(($this->cancel)()->receipt)->toMatchArray(['review' => 'CANCEL_UNSENT_INVOICE', 'reason' => $reason])
         ->and(($this->patches)())->toBe(0);
 })->with(['handed_over', 'send_refused']);
+
+// ---- Cancelled before the update ----------------------------------------------------------------------------
+
+// The order is of 09:00 and its invoice of 10:00; the next event comes at 12:01 (UTC).
+it('asks a person once about an order that may have been cancelled before the update', function (?string $start, array $order) {
+    ($this->unsent)();
+    efakturaCancellationStart($start);
+    efakturaTravel($this->fake, 7200);
+
+    $edited = ($this->cancel)($order);
+    $again = ($this->event)();
+    $this->s['reviews']->dismiss((int) $edited->receipt['review_id'], 'manager:1', 'kept');
+    $later = ($this->event)();
+
+    expect($edited->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($edited->receipt)->toMatchArray(['review' => 'CANCEL_UNSENT_INVOICE', 'reason' => 'cancelled_before_update'])
+        ->and(($this->details)()['reason'])->toBe('cancelled_before_update')
+        ->and([$again->receipt['skipped'], $later->receipt['skipped']])->toBe(['decided', 'decided'])
+        ->and(DB::table('efaktura_reviews')->count())->toBe(1)
+        ->and(($this->patches)())->toBe(0)
+        ->and(($this->meta)())->not->toHaveKey('void')
+        ->and(($this->invoice)()['status'])->toBe('issued');
+})->with([
+    'cancelled long ago, edited now' => ['2026-12-08 11:00:00', []],
+    'no start stored' => [null, []],
+    'no start stored, a new order' => [null, ['createdAt' => '2026-12-08T09:30:00Z']],
+    'created before the start in another time zone' => ['2026-12-08 09:15:00', ['createdAt' => '2026-12-08T10:00:00+01:00']],
+    'a creation time without a zone' => ['2026-12-08 08:00:00', ['createdAt' => '2026-12-08T09:30:00']],
+    // The kernel's answer for an order stored without one.
+    'a creation time younger than the invoice' => ['2026-12-08 11:00:00', ['createdAt' => '2026-12-08T12:01:00.000Z']],
+]);
+
+it('cancels for an order created after the start, by the clock of UTC', function (string $start, string $created) {
+    ($this->unsent)();
+    // Only the order's own time is left as a proof.
+    $this->s['orderRefs']->update($this->s['connection'], EFAKTURA_TEST_SOURCE, '1001', ['seen_open' => null]);
+    efakturaCancellationStart($start);
+
+    expect(($this->cancel)(['createdAt' => $created])->receipt)->toMatchArray(['cancelled' => true]);
+})->with([
+    'UTC' => ['2026-12-08 08:59:59', '2026-12-08T09:00:00.000Z'],
+    'another zone' => ['2026-12-08 08:59:59', '2026-12-08T04:00:00-05:00'],
+]);
+
+it('cancels for an old order it saw open after the start, in either mode', function (string $mode) {
+    ($this->setUp)(['cancel_mode' => $mode]);
+    ($this->unsent)();
+    efakturaCancellationStart('2026-12-08 11:00:00');
+    efakturaTravel($this->fake, 7200);
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
+    ($this->order)(['status' => 4]);
+    ($this->event)();
+    $seen = ($this->meta)()['seen_open'] ?? null;
+    efakturaTravel($this->fake, 60);
+    ($this->setUp)(['cancel_mode' => 'auto']);
+
+    expect($seen)->toBe(['at' => '2026-12-08T12:01:00+00:00', 'status' => 4])
+        ->and(($this->cancel)()->receipt)->toMatchArray(['cancelled' => true]);
+})->with(['auto', 'review']);
+
+it('cancels for an old order invoiced after the start, whose cancellation is its next event', function () {
+    efakturaCancellationStart('2026-12-08 09:30:00');
+    ($this->unsent)();
+
+    expect(($this->meta)()['seen_open'] ?? null)->toBe(['at' => '2026-12-08T10:00:00+00:00', 'status' => 4])
+        ->and(($this->cancel)()->receipt)->toMatchArray(['cancelled' => true]);
+});
+
+it('does not take a status for open that was set as a cancelled one only later', function () {
+    ($this->setUp)(['cancelled_statuses' => []]);
+    ($this->unsent)();
+    efakturaCancellationStart('2026-12-08 11:00:00');
+    efakturaTravel($this->fake, 7200);
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
+    ($this->cancel)();
+    $seen = ($this->meta)()['seen_open']['status'] ?? null;
+    efakturaTravel($this->fake, 60);
+    ($this->setUp)(['cancelled_statuses' => [5]]);
+
+    expect($seen)->toBe(5)
+        ->and(($this->cancel)()->receipt)->toMatchArray(['reason' => 'cancelled_before_update'])
+        ->and(($this->patches)())->toBe(0);
+
+    // Taken back and cancelled again: a new cancellation.
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
+    ($this->order)(['status' => 4]);
+    ($this->event)();
+    efakturaTravel($this->fake, 60);
+
+    expect(($this->cancel)()->receipt)->toMatchArray(['cancelled' => true]);
+});
+
+it('tells the more telling reason of an old cancelled order first', function () {
+    ($this->unsent)();
+    efakturaCancellationStart('2026-12-08 11:00:00');
+    $this->s['financeHolder']['finance'] = [efakturaFinancePayment(12300, 'p1')];
+
+    expect(($this->cancel)()->receipt)->toMatchArray(['reason' => 'payment']);
+});
+
+it('keeps the review mode as it was for an old cancelled order', function () {
+    ($this->setUp)(['cancel_mode' => 'review']);
+    ($this->unsent)();
+    efakturaCancellationStart('2026-12-08 11:00:00');
+    $outcome = ($this->cancel)();
+
+    expect($outcome->receipt)->toMatchArray(['review' => 'CANCEL_UNSENT_INVOICE'])
+        ->and($outcome->receipt)->not->toHaveKey('reason')
+        ->and(($this->patches)())->toBe(0);
+});
 
 // ---- A lost answer ------------------------------------------------------------------------------------------
 

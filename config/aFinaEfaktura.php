@@ -56,7 +56,8 @@ return [
         // A cancelled order: not invoiced, and the invoice it already has goes by `cancel_mode`. An empty list: none is.
         'cancelled_statuses' => ['scommerce' => [9]],
         // `auto` cancels the invoice of a cancelled order when it is unpaid and was never sent through Peppol (storno;
-        // owner decision, 2026-12-19) and asks a person about any other; `review` always asks.
+        // owner decision, 2026-12-19) and asks a person about any other, also about an order that may have been cancelled
+        // before this version was installed; `review` always asks.
         'cancel_mode' => 'auto',
         // Payment statuses of money received or on its way: awaiting confirmation, partially paid, paid, refund requested,
         // refunded, partially refunded, disputed, authorized, pending verification. Such an invoice is never cancelled
