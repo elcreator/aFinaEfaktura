@@ -119,13 +119,13 @@ final class InvoiceExporter
         $check = null;
         $void = $invoice === null ? null : $this->references->voidState($connection, $order->source, $order->localId);
 
-        // Cancelled with its order: never sent, paid or issued a second time, also when the order is active again.
+        // Cancelled (or credited in full) with its order: never sent, paid or issued a second time, also when the order is active again.
         if ($void === OrderReferences::VOID_DONE) {
-            return ['skipped' => 'invoice_cancelled', 'order_local_id' => $order->localId, 'invoice_id' => $invoice->id];
+            return ['skipped' => OrderReferences::voidedAs($this->references->metadata($connection, $order)), 'order_local_id' => $order->localId, 'invoice_id' => $invoice->id];
         }
 
         if ($void !== null) {
-            throw new Transient(Transient::UNKNOWN, "Invoice {$invoice->label()} is being cancelled with its order; nothing is sent or paid until that is known.", null, false);
+            throw new Transient(Transient::UNKNOWN, "Invoice {$invoice->label()} is being cancelled or credited with its order; nothing is sent or paid until that is known.", null, false);
         }
 
         $earlier = $invoice === null ? $this->issuer->unsettled($connection, $order) : null;

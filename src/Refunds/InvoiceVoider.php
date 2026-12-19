@@ -64,7 +64,7 @@ final class InvoiceVoider
     public const ACTOR = 'afinaefaktura';
 
     /** The one status efaktura.sk documents for an issued invoice nothing was paid on. */
-    private const UNPAID = 'issued';
+    public const UNPAID = 'issued';
 
     /** Reviews about sending or keeping the invoice: without an object once it is cancelled. */
     private const SETTLED_REVIEWS = [
@@ -278,30 +278,41 @@ final class InvoiceVoider
             throw $this->review($source, $localId, $invoice, 'status_unknown');
         }
 
-        $changed = self::changed($invoice, IssuedInvoice::fromApi($current, ''));
+        $changed = $invoice->changedSince(IssuedInvoice::fromApi($current, ''));
 
         if ($changed !== []) {
             throw $this->review($source, $localId, $invoice, 'changed', ['fields' => $changed]);
         }
     }
 
+    /** @throws EfakturaException */
+    private function assertUnpaidOrder(Connection $connection, string $source, string $localId, IssuedInvoice $invoice): void
+    {
+        $reason = $this->blocked($connection, $source, $localId, $invoice);
+
+        if ($reason !== null) {
+            throw $this->review($source, $localId, $invoice, $reason);
+        }
+    }
+
     /**
-     * The order as the shop has it now: still cancelled, and nobody paid or is paying for it.
+     * The order as the shop has it now: null while it is still cancelled and nobody paid or is paying for it, else the
+     * `reason` why its invoice is not the package's to take back. Also asked before a sent invoice is credited.
      *
      * @throws EfakturaException
      */
-    private function assertUnpaidOrder(Connection $connection, string $source, string $localId, IssuedInvoice $invoice): void
+    public function blocked(Connection $connection, string $source, string $localId, IssuedInvoice $invoice): ?string
     {
         try {
             $order = $this->orders->readAny($connection, $localId);
         } catch (OrderRefused $e) {
-            throw $e->errorCode === OrderRefused::ORDER_NOT_FOUND ? $this->review($source, $localId, $invoice, 'order_gone') : $e;
+            return $e->errorCode === OrderRefused::ORDER_NOT_FOUND ? 'order_gone' : throw $e;
         }
 
         $state = $order->source === $source ? $this->orders->state($connection, $order) : ['deleted'];
 
         if ($state !== ['cancelled']) {
-            throw $this->review($source, $localId, $invoice, $state === [] ? 'order_restored' : 'order_gone');
+            return $state === [] ? 'order_restored' : 'order_gone';
         }
 
         $context = $this->issuer->intent($connection, $order)?->buildContext ?? [];
@@ -310,20 +321,22 @@ final class InvoiceVoider
 
         if ($captured || $this->intents->live($connection->id(), $invoice->id) || $this->notes->live($connection, $invoice->id)
             || $this->orders->paid($connection, $order)) {
-            throw $this->review($source, $localId, $invoice, 'payment');
+            return 'payment';
         }
 
         $payments = ($this->financePayments)($order);
 
         if ($payments === null) {
-            throw $this->review($source, $localId, $invoice, 'payments_unread');
+            return 'payments_unread';
         }
 
         foreach ($payments as $payment) {
             if ($payment->capturedMinor > 0 || $payment->status !== PaymentStatus::FAILED) {
-                throw $this->review($source, $localId, $invoice, $payment->capturedMinor > 0 ? 'payment' : 'payment_pending');
+                return $payment->capturedMinor > 0 ? 'payment' : 'payment_pending';
             }
         }
+
+        return null;
     }
 
     private function recover(Connection $connection, EfakturaClient $client, string $path, OperationContext $context): Recovery
@@ -393,27 +406,6 @@ final class InvoiceVoider
     {
         return new ReviewRequired(ReviewRequired::CANCEL_UNSENT_INVOICE, "Invoice {$invoice->label()} of the cancelled order {$localId} was not cancelled automatically ({$reason}).",
             BuyerPayload::subjectKeyFor($source, $localId), ['order_id' => $localId, 'invoice_id' => $invoice->id, 'reason' => $reason] + $details);
-    }
-
-    /**
-     * What differs from the invoice as it was issued. A field efaktura.sk does not show counts as unchanged, only the
-     * total must be there. Lines and the buyer are not kept here, so a change of them at the same totals is not seen.
-     *
-     * @return list<string>
-     */
-    private static function changed(IssuedInvoice $issued, IssuedInvoice $now): array
-    {
-        $was = $issued->toArray();
-        $is = $now->toArray();
-        $fields = $is['total_minor'] === null || $is['total_minor'] !== $was['total_minor'] ? ['total'] : [];
-
-        foreach (['number', 'prefix', 'type', 'currency', 'base_minor', 'vat_minor', 'issue_date', 'delivery_date', 'due_date', 'variable_symbol', 'order_number'] as $field) {
-            if (!in_array($was[$field], [null, ''], true) && !in_array($is[$field], [null, ''], true) && $was[$field] !== $is[$field]) {
-                $fields[] = $field;
-            }
-        }
-
-        return $fields;
     }
 
     /**

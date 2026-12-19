@@ -19,7 +19,9 @@ use Elcreator\aFinaEfaktura\Export\Capture;
  *   get one part each, the ref extended by the order (as Capture does). Two refunds of the same amount on the same day
  *   have their own facts, so two credit notes; a redelivery has the same ref, so none more;
  * - `paymentId`: the Finance payment the refund returns money of (the K44 `refund` link), else the provider reference;
- * - `lines`: the order lines the refund names (aFina sends none yet: KR-50).
+ * - `lines`: the order lines the refund names (aFina sends none yet: KR-50);
+ * - `cancellation`: no refund at all but the whole invoice of a cancelled order nobody paid (SentInvoiceCredits), keyed
+ *   by that invoice; no payment is named.
  */
 final readonly class RefundPart
 {
@@ -33,6 +35,7 @@ final readonly class RefundPart
         public ?string $paymentId,
         public string $eventId,
         public array $lines = [],
+        public bool $cancellation = false,
     ) {
     }
 

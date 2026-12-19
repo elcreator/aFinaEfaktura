@@ -100,6 +100,27 @@ final readonly class IssuedInvoice
         ];
     }
 
+    /**
+     * What differs from the invoice as it was issued. A field efaktura.sk does not show counts as unchanged, only the
+     * total must be there. Lines and the buyer are not kept here, so a change of them at the same totals is not seen.
+     *
+     * @return list<string>
+     */
+    public function changedSince(self $now): array
+    {
+        $was = $this->toArray();
+        $is = $now->toArray();
+        $fields = $is['total_minor'] === null || $is['total_minor'] !== $was['total_minor'] ? ['total'] : [];
+
+        foreach (['number', 'prefix', 'type', 'currency', 'base_minor', 'vat_minor', 'issue_date', 'delivery_date', 'due_date', 'variable_symbol', 'order_number'] as $field) {
+            if (!in_array($was[$field], [null, ''], true) && !in_array($is[$field], [null, ''], true) && $was[$field] !== $is[$field]) {
+                $fields[] = $field;
+            }
+        }
+
+        return $fields;
+    }
+
     /** The number as printed: the series prefix and the number (`FA20260001`). */
     public function label(): string
     {

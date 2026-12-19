@@ -98,6 +98,12 @@ final class CreditNoteIssuer
         return Keys::bounded('afinaefaktura/' . $connection->id() . '/credit.create/refund/' . rawurlencode($refundRef) . ($attempt > 1 ? '/attempt-' . $attempt : ''));
     }
 
+    /** One full credit note per invoice of a cancelled order, whatever its orders or payments. */
+    public static function cancellationKey(Connection $connection, string $invoiceId, int $attempt = 1): string
+    {
+        return Keys::bounded('afinaefaktura/' . $connection->id() . '/credit.cancel/' . rawurlencode($invoiceId) . ($attempt > 1 ? '/attempt-' . $attempt : ''));
+    }
+
     /**
      * @return array<string, mixed> the receipt
      * @throws EfakturaException
@@ -141,11 +147,11 @@ final class CreditNoteIssuer
             return ['skipped' => 'reviewed', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
         }
 
-        // Cancelled with its order (InvoiceVoider): there is nothing left to credit.
+        // Cancelled with its order (InvoiceVoider), or credited in full (SentInvoiceCredits): there is nothing left to credit.
         $void = $fresh ? $this->references->voidState($connection, $part->commerceSource, $part->orderLocalId) : null;
 
         if ($void === OrderReferences::VOID_DONE) {
-            return ['skipped' => 'invoice_cancelled', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
+            return ['skipped' => OrderReferences::voidedAs($meta), 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
         }
 
         if ($void !== null) {
@@ -393,8 +399,32 @@ final class CreditNoteIssuer
 
         $tax = reset($taxes);
         $amount = $gross ? $part->money->amount_minor : self::net($part->money->amount_minor, (string) $tax['vat_rate']);
-        $sign = $this->settings->get($connection, 'refunds.amount_sign', self::SIGN_POSITIVE) === self::SIGN_NEGATIVE ? -1 : 1;
-        $zone = $this->settings->timeZone($connection);
+        $item = [
+            'description' => $this->lineName($connection, is_string($original['language'] ?? null) ? $original['language'] : null),
+            'quantity' => '1',
+            'unit' => $unit ?? 'ks',
+            ($gross ? 'unit_price_gross' : 'unit_price') => (new Money($this->sign($connection) * $amount, $part->money->currency))->toDecimalString(),
+        ] + $tax;
+
+        return $this->request($connection, $original, [$item], $part->refundedAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d'));
+    }
+
+    /** The sign of a credit note's prices (`refunds.amount_sign`): 1 or -1. */
+    public function sign(Connection $connection): int
+    {
+        return $this->settings->get($connection, 'refunds.amount_sign', self::SIGN_POSITIVE) === self::SIGN_NEGATIVE ? -1 : 1;
+    }
+
+    /**
+     * The credit note's request: `$items` under the header and buyer of the invoice it corrects, issued today.
+     *
+     * @param array<string, mixed> $original the invoice as efaktura.sk shows it now
+     * @param list<array<string, mixed>> $items
+     * @param string $deliveryDate taken only when the invoice shows none
+     * @return array<string, mixed>
+     */
+    public function request(Connection $connection, array $original, array $items, string $deliveryDate): array
+    {
         $header = array_intersect_key($original, array_flip(self::HEADER_KEYS));
         $buyer = isset($original['customer']['name']) && is_array($original['customer'])
             ? ['customer' => array_intersect_key($original['customer'], array_flip(self::BUYER_KEYS))]
@@ -406,17 +436,12 @@ final class CreditNoteIssuer
         ], static fn ($v) => $v !== null && $v !== '') + [
             'type' => 'credit_note',
             'original_invoice_id' => (string) $original['id'],
-            'prices_include_vat' => $gross,
-            'issue_date' => $this->clock->now()->setTimezone($zone)->format('Y-m-d'),
+            'prices_include_vat' => ($original['prices_include_vat'] ?? false) === true,
+            'issue_date' => $this->window->today($connection),
             // A corrective invoice keeps the supply date of the invoice it changes (LB-SK-VAT-74-3C).
             'delivery_date' => is_string($original['delivery_date'] ?? null) && $original['delivery_date'] !== ''
-                ? substr($original['delivery_date'], 0, 10) : $part->refundedAt->setTimezone($zone)->format('Y-m-d'),
-            'items' => [[
-                'description' => $this->lineName($connection, is_string($original['language'] ?? null) ? $original['language'] : null),
-                'quantity' => '1',
-                'unit' => $unit ?? 'ks',
-                ($gross ? 'unit_price_gross' : 'unit_price') => (new Money($sign * $amount, $part->money->currency))->toDecimalString(),
-            ] + $tax],
+                ? substr($original['delivery_date'], 0, 10) : $deliveryDate,
+            'items' => $items,
         ] + $buyer;
     }
 
@@ -425,15 +450,25 @@ final class CreditNoteIssuer
         return new Transient(Transient::UNKNOWN, "Invoice {$invoice->label()} is being cancelled with its order; the refund is looked at again once that is known.", null, false);
     }
 
-    /** @throws EfakturaException */
-    private function create(Connection $connection, RefundPart $part, CreditNote $row, EfakturaClient $client): IssuedInvoice
+    /**
+     * Sends the reserved row's request, or finds out what became of it.
+     *
+     * @param (\Closure(OperationContext): ?EfakturaException)|null $guard asked right before the send: why it is not to be
+     *        sent, only when it cannot have landed earlier; by default a refund's, which stops for a storno
+     * @throws EfakturaException
+     */
+    public function create(Connection $connection, RefundPart $part, CreditNote $row, EfakturaClient $client, ?\Closure $guard = null): IssuedInvoice
     {
-        $key = self::key($connection, $part->ref, $row->attempt);
+        $key = $part->cancellation ? self::cancellationKey($connection, $row->invoiceId, $row->attempt) : self::key($connection, $part->ref, $row->attempt);
+        $what = $part->cancellation ? "the cancelled order {$part->orderLocalId}" : "the refund of order {$part->orderLocalId}";
         $body = $row->draft;
+        // The row is committed by now, so a storno that starts after this look finds it and stops.
+        $guard ??= fn (): ?EfakturaException => $this->references->voidState($connection, $part->commerceSource, $part->orderLocalId) === null ? null
+            : new Transient(Transient::UNKNOWN, 'The invoice is being cancelled with its order; the credit note was not sent.', null, false);
         $request = new OperationRequest(
             idempotencyKey: $key,
             class: OperationClass::FINANCIAL_WRITE,
-            body: ['refund' => $part->ref, 'type' => 'credit_note'],
+            body: [$part->cancellation ? 'cancellation' : 'refund' => $part->ref, 'type' => 'credit_note'],
             scope: self::SCOPE,
             connectionId: $connection->id(),
             environment: $connection->environment(),
@@ -446,11 +481,11 @@ final class CreditNoteIssuer
 
         $result = $this->runner->run(
             $request,
-            function () use ($connection, $client, $body, $key, $row, $part, &$refused): array {
-                // The row is committed by now, so a storno that starts after this look finds it and stops.
-                if ($this->references->voidState($connection, $part->commerceSource, $part->orderLocalId) !== null) {
+            function (OperationContext $context) use ($client, $body, $key, $row, $part, $guard, &$refused): array {
+                $refused = $guard($context);
+
+                if ($refused !== null) {
                     $this->notes->failed($row);
-                    $refused = new Transient(Transient::UNKNOWN, 'The invoice is being cancelled with its order; the credit note was not sent.', null, false);
 
                     throw new OperationNotSentException($refused->getMessage());
                 }
@@ -504,8 +539,8 @@ final class CreditNoteIssuer
         }
 
         if ($doubt !== null) {
-            throw new ReviewRequired(ReviewRequired::IN_DOUBT_AMBIGUOUS, "The credit note of the refund of order {$part->orderLocalId} may be any of {$doubt['candidates']} efaktura.sk credit notes"
-                . " of this amount on invoice {$row->invoiceId}, with {$doubt['refunds']} refunds of this amount in doubt; none was adopted and none created.",
+            throw new ReviewRequired(ReviewRequired::IN_DOUBT_AMBIGUOUS, "The credit note of {$what} may be any of {$doubt['candidates']} efaktura.sk credit notes"
+                . " of this amount on invoice {$row->invoiceId}, with {$doubt['refunds']} requests of this amount in doubt; none was adopted and none created.",
                 BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId),
                 ['order_id' => $part->orderLocalId, 'invoice_id' => $row->invoiceId, 'amount_minor' => $part->money->amount_minor, 'invoice_ids' => $doubt['ids']]);
         }
@@ -558,6 +593,9 @@ final class CreditNoteIssuer
             && abs((int) IssuedInvoice::minor($r['total'] ?? null, $part->money->currency)) === $part->money->amount_minor));
 
         if ($found === []) {
+            // A cancelled order holds its invoice until this is known, so a person is asked instead of waiting on.
+            $doubt = $part->cancellation ? ['candidates' => 0, 'refunds' => 1, 'ids' => []] : null;
+
             return Recovery::inconclusive('credit notes found: 0');
         }
 

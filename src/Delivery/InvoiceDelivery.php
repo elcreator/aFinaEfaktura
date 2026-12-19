@@ -328,7 +328,7 @@ final class InvoiceDelivery
         if ($this->exporter->invoiced($connection, $capture->commerceSource, $capture->orderLocalId)) {
             $receipt = $this->invoicedOrder($connection, $capture->commerceSource, $capture->orderLocalId, InvoiceExporter::ON_PAYMENT, $capture, null);
 
-            return ($receipt['skipped'] ?? null) === 'invoice_cancelled' && $this->cancellations !== null
+            return in_array($receipt['skipped'] ?? null, ['invoice_cancelled', 'invoice_credited'], true) && $this->cancellations !== null
                 ? $this->cancellations->paidAfter($connection, $capture->commerceSource, $capture->orderLocalId, $receipt, $capture->money->amount_minor) : $receipt;
         }
 

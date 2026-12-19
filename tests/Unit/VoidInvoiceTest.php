@@ -73,7 +73,7 @@ beforeEach(function () {
                 return [];
             });
 
-        return (new OrderCancellations($s['orderRefs'], $s['reviews'], $voider, $s['settings']))->cancelled($s['connection'], EFAKTURA_TEST_SOURCE, '1001', $s['client'], true);
+        return (new OrderCancellations($s['orderRefs'], $s['reviews'], $voider, $s['sentCredits'], $s['settings']))->cancelled($s['connection'], EFAKTURA_TEST_SOURCE, '1001', $s['client'], true);
     };
 });
 

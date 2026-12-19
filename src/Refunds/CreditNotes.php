@@ -12,9 +12,9 @@ use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The credit notes the package issues for refunds (table `efaktura_credit_notes`), one per refund part. A row is
- * reserved under the invoice's lock before anything is sent, so the refunds of one invoice never add up past its
- * total; a refusal proven not sent (`failed`) releases its amount until the part is tried again.
+ * The credit notes the package issues (table `efaktura_credit_notes`), one per refund part, and one for the whole invoice
+ * of a cancelled order (SentInvoiceCredits; `refund_ref` is then `cancel/<invoice id>`). A row is reserved under the
+ * invoice's lock before anything is sent, so the credit notes of one invoice never add up past its total; a refusal proven not sent (`failed`) releases its amount until the part is tried again.
  */
 final class CreditNotes
 {
@@ -90,7 +90,7 @@ final class CreditNotes
     /** A refusal proven not sent: the amount is released until the part is tried again. */
     public function failed(CreditNote $row): void
     {
-        $this->db()->table(self::TABLE)->where('id', $row->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]);
+        $this->db()->table(self::TABLE)->where('id', $row->id)->where('attempt', $row->attempt)->where('status', self::PENDING)->update(['status' => self::FAILED, 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]);
     }
 
     public function documented(CreditNote $row, string $documentId): void
@@ -108,6 +108,12 @@ final class CreditNotes
     {
         return $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('invoice_id', $invoiceId)
             ->where('status', '!=', self::FAILED)->exists();
+    }
+
+    /** Whether the invoice has any other row than `$ref`, also a refused one: its refund is tried again. */
+    public function others(Connection $connection, string $invoiceId, string $ref): bool
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('invoice_id', $invoiceId)->where('refund_ref', '!=', $ref)->exists();
     }
 
     /** @return list<string> the credit notes of the invoice the package holds already */
