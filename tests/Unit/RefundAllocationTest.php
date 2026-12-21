@@ -100,7 +100,9 @@ it('refuses an amount that no net price gives, or that efaktura.sk would round t
     expect(fn () => acc13Propose('3=0.08', 8, invoice: $net))->toThrow(InvalidArgumentException::class, 'No price without VAT of line 3')
         // 0.09 + 0.09: each line is 0.07 + 0.02 VAT, but 0.14 at 23 % is 0.03 VAT once per rate.
         ->and(fn () => acc13Propose('2=0.09; 3=0.09', 18, invoice: $net))->toThrow(InvalidArgumentException::class, 'another total once the VAT is rounded')
-        ->and(acc13Propose('2=36.90', 3690, invoice: $net)['items'][0])->toMatchArray(['quantity' => '1', 'unit_price' => '30.00', 'vat_rate' => '23']);
+        ->and(acc13Propose('2=36.90', 3690, invoice: $net)['items'][0])->toMatchArray(['quantity' => '1', 'unit_price' => '30.00', 'vat_rate' => '23'])
+        // Both books of line 1 at 40.00 without VAT, 44.00 with it.
+        ->and(acc13Propose('1=88.00', 8800, invoice: $net)['items'][0])->toMatchArray(['quantity' => '2', 'unit_price' => '40.00', 'vat_rate' => '10']);
 });
 
 // ---- The refund of an invoice of several rates ------------------------------------------------------------------
@@ -154,7 +156,8 @@ it('shows the invoice\'s lines, proposes the credit note, and issues it at the l
     $proposed = ($this->item)();
 
     expect(array_column($proposed->actions, 'key'))->toBe([RefundReviewActions::ALLOCATE, RefundReviewActions::CONFIRM])
-        ->and($proposed->details['proposal'])->toEndWith(': 2=21.00')
+        ->and($proposed->details['proposal'])->toEndWith(': line 2: 1 × 20.00, VAT 5, 21.00 with VAT')
+        ->and($proposed->details['proposal_vat'])->toBe('VAT 5: base 20.00, VAT 1.00')
         ->and(($this->credits)())->toBe([]);
 
     ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => strtolower(($this->code)())]);
@@ -168,6 +171,19 @@ it('shows the invoice\'s lines, proposes the credit note, and issues it at the l
         ->and($credit['total'])->toBe(21.0)
         ->and(array_map(static fn (CorrectionLine $l) => [$l->rate, $l->baseDeltaMinor, $l->vatDeltaMinor], $correction->lines))->toBe([['5', -2000, -100]])
         ->and(DB::table(RefundAllocations::TABLE)->value('confirmed_by'))->toBe('manager:4');
+});
+
+it('keeps a proposal waiting for its confirmation when the refund runs again', function () {
+    ($this->mixed)();
+    ($this->refund)();
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00']);
+    $code = ($this->code)();
+
+    $again = ($this->refund)();
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => $code]);
+
+    expect($again->code)->toBe('REFUND_MIXED_RATES')
+        ->and(($this->refund)()->receipt)->toHaveKey('credit_note_id');
 });
 
 it('confirms once: a second confirmation and a redelivery issue nothing more', function () {
@@ -304,6 +320,16 @@ it('keeps a credit note efaktura.sk refused open until it is recorded by the ext
         ->and($this->s['reviews']->find((int) $id)->resolution)->toBe(['action' => RefundReviewActions::RECORD])
         ->and((new CorrectionQueries())->position($original)->duties(CorrectionDuty::ISSUE))->toBe([])
         ->and(fn () => $act(RefundReviewActions::RECORD, ['evidence' => 'DOB-2026-8', 'issued_on' => '2026-12-08']))->toThrow(ReviewException::class, 'does not exist or is closed');
+});
+
+it('offers the same actions for a cancelled order\'s credit note efaktura.sk did not take, and only for that reason', function () {
+    $raise = fn (array $details) => $this->source->find((string) $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'CANCEL_SENT_INVOICE',
+        'order:' . rawurlencode(EFAKTURA_TEST_SOURCE) . ':' . $details['order_id'], $details)->id);
+    $blocked = $raise(['order_id' => '1001', 'reason' => 'blocked', 'correction_id' => 'c-1']);
+    $unclear = $raise(['order_id' => '1002', 'reason' => 'credit_unclear']);
+
+    expect([array_column($blocked->actions, 'key'), $blocked->closableBy])->toBe([[RefundReviewActions::RECORD, RefundReviewActions::CHECK], AfinaReviewItem::CLOSABLE_ACTIONS_ONLY])
+        ->and([$unclear->actions, $unclear->closableBy])->toBe([[], AfinaReviewItem::CLOSABLE_ANY]);
 });
 
 it('closes a blocked credit note checked again once it was recorded in aFina directly', function () {

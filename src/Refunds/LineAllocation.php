@@ -179,7 +179,7 @@ final class LineAllocation
         [$quantity, $unit] = ['1', null];
 
         if ($price !== 0 && ($amount < 0) === ($price < 0)) {
-            $units = intdiv($amount, $price);
+            $units = intdiv($amount, $gross ? $price : $price + Amounts::vat($price, $rate));
 
             // In net prices the VAT of the whole line is rounded once, so only a count whose line gives the amount is taken.
             if ($units >= 1 && ($gross ? $units * $price === $amount : $units * $price + Amounts::vat($units * $price, $rate) === $amount)) {

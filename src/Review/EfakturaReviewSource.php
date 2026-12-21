@@ -17,8 +17,9 @@ use Elcreator\aFinaEfaktura\Support\Lang;
 
 /**
  * The open items of {@see ReviewQueue} for aFina's Reviews tab, digest and health. Only ids, codes, amounts in minor
- * units and counts are passed on (the queue stores nothing else); the subject is the order, and for a refund the
- * refund too (`order:<source>:<id>:refund:<ref>`).
+ * units and counts are passed on (the queue stores nothing else), and for a refund being allocated the invoice's lines
+ * with the goods' own descriptions, never the buyer's; the subject is the order, and for a refund the refund too
+ * (`order:<source>:<id>:refund:<ref>`).
  *
  * A PEPPOL_NO_RECIPIENT hold closes only through an action (NoRecipientActions::reviewActions()), of which
  * `alternative` takes fields (the buyer's consent); a refund's credit note offers actions of its own

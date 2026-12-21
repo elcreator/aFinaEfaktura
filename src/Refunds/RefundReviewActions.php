@@ -10,7 +10,9 @@ use Elcreator\aFina\Documents\Corrections\CorrectionException;
 use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
 use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
+use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Invoice\Amounts;
 use Elcreator\aFinaEfaktura\Review\ReviewItem;
 use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Actor;
@@ -28,8 +30,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *   review is resolved and the refund, parked on it, issues the credit note after checking it against the invoice once
  *   more. A second confirmation finds nothing to confirm.
  *
- * CREDIT_NOTE_BLOCKED (efaktura.sk takes no more credit notes of the invoice through its API), closed only by an action
- * once the correction aFina holds has an outcome:
+ * CREDIT_NOTE_BLOCKED (efaktura.sk takes no more credit notes of the invoice through its API), and CANCEL_SENT_INVOICE
+ * with the reason `blocked` for a cancelled order's, closed only by an action once the correction aFina holds has an
+ * outcome:
  * - `record_external`: the credit note issued by hand, recorded in aFina by the external route with its number as
  *   evidence and its issue date;
  * - `check_again`: closes the review when the correction was issued or taken back in aFina meanwhile; else it stays open.
@@ -41,7 +44,7 @@ final class RefundReviewActions
     public const RECORD = 'record_external';
     public const CHECK = 'check_again';
 
-    public const CODES = [ReviewRequired::REFUND_MIXED_RATES, ReviewRequired::CREDIT_NOTE_BLOCKED];
+    public const CODES = [ReviewRequired::REFUND_MIXED_RATES, ReviewRequired::CREDIT_NOTE_BLOCKED, ReviewRequired::CANCEL_SENT_INVOICE];
     public const EVIDENCE_MAX = 120;
 
     public function __construct(
@@ -66,8 +69,8 @@ final class RefundReviewActions
             return [];
         }
 
-        if ($item->code === ReviewRequired::CREDIT_NOTE_BLOCKED) {
-            return self::blockedCorrection($item) === null ? [] : [self::RECORD, self::CHECK];
+        if (self::actionsOnly($item)) {
+            return [self::RECORD, self::CHECK];
         }
 
         if ($item->code !== ReviewRequired::REFUND_MIXED_RATES) {
@@ -83,10 +86,14 @@ final class RefundReviewActions
         };
     }
 
-    /** Whether only an action closes the item: a blocked credit note whose correction aFina holds. */
+    /**
+     * Whether only an action closes the item: a blocked credit note whose correction aFina holds, of a refund or of a
+     * cancelled order.
+     */
     public static function actionsOnly(ReviewItem $item): bool
     {
-        return $item->code === ReviewRequired::CREDIT_NOTE_BLOCKED && self::blockedCorrection($item) !== null;
+        return ($item->code === ReviewRequired::CREDIT_NOTE_BLOCKED || ($item->code === ReviewRequired::CANCEL_SENT_INVOICE && ($item->details['reason'] ?? null) === 'blocked'))
+            && self::blockedCorrection($item) !== null;
     }
 
     /**
@@ -130,8 +137,7 @@ final class RefundReviewActions
         $consumed = $this->allocations->consumed($row->connection_id, $row->invoice_id, $row->refund_ref);
 
         if ($row->proposal !== null && $row->status === RefundAllocations::PROPOSED) {
-            $details['proposal'] = $row->proposal . ': ' . implode('; ', array_map(static fn ($line, $amount): string => $line . '=' . LineAllocation::decimal($amount, $row->currency),
-                array_keys((array) $row->allocation), (array) $row->allocation));
+            $details += self::proposal($row);
         }
 
         $lines = $row->lines;
@@ -161,6 +167,43 @@ final class RefundReviewActions
         $row = $item->code === ReviewRequired::REFUND_MIXED_RATES ? $this->allocations->forSubject($item->connectionId, $item->subjectKey) : null;
 
         return $row === null ? null : RefundAllocations::deadline($row);
+    }
+
+    /**
+     * The proposed credit note as it will be requested: each line with its count, price, VAT rate and amount with VAT,
+     * then the tax base and VAT per rate.
+     *
+     * @return array{proposal: string, proposal_vat?: string}
+     */
+    private static function proposal(object $row): array
+    {
+        $items = array_values((array) $row->items);
+        $key = $row->prices_include_vat ? Amounts::GROSS : Amounts::NET;
+        $lines = [];
+
+        foreach (array_keys((array) $row->allocation) as $i => $line) {
+            $item = $items[$i] ?? [];
+            $lines[] = Lang::get('allocation_proposed_line', ['line' => $line, 'quantity' => $item['quantity'] ?? '?', 'price' => $item[$key] ?? '?',
+                'rate' => ($item['vat_rate'] ?? '?') . (isset($item['tax_treatment']) ? ' ' . $item['tax_treatment'] : ''),
+                'amount' => LineAllocation::decimal((int) $row->allocation[$line], $row->currency)]);
+        }
+
+        $proposal = ['proposal' => $row->proposal . ': ' . implode('; ', $lines)];
+
+        try {
+            $rates = [];
+
+            foreach (Amounts::byRate($items, $row->currency, $row->prices_include_vat) as $rate => $of) {
+                [$base, $vat] = $row->prices_include_vat ? [$of['split'], $of['sum'] - $of['split']] : [$of['sum'], $of['split']];
+                $rates[] = Lang::get('allocation_proposed_rate', ['rate' => $rate, 'base' => LineAllocation::decimal($base, $row->currency), 'vat' => LineAllocation::decimal($vat, $row->currency)]);
+            }
+
+            $proposal['proposal_vat'] = implode('; ', $rates);
+        } catch (OrderRefused) {
+            // Checked when proposed; nothing more to show.
+        }
+
+        return $proposal;
     }
 
     /** @return array<string, string|int> */

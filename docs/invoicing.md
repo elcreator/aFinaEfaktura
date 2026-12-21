@@ -315,8 +315,9 @@ need aFina's refund permission (`afina_refund`):
   line, and together they make the refund. Every allocated line becomes one credit note line with the line's
   description, VAT rate and treatment, in the invoice's price mode: whole units when the amount is exactly that many,
   else one unit of the amount. Amounts whose credit note would come to another total once efaktura.sk rounds the VAT
-  (per line or per rate: which one is not published) are refused, never rounded. The proposal is shown under a code;
-  the review stays open.
+  (per line or per rate: which one is not published) are refused, never rounded. The proposal is shown under a code
+  with each credit note line (count, price, VAT rate, amount with VAT) and the tax base and VAT per rate; the review
+  stays open, also when the refund runs again meanwhile.
 - `confirm_credit` takes that code and asks for a confirmation. The proposal is checked again against the other
   refunds of the invoice; one that changed meanwhile gets a new code and is refused. Confirmed, the review is resolved
   and the refund issues the credit note. A second confirmation finds the review closed.
@@ -329,8 +330,8 @@ opens the review again (`lines_changed`, `exceeds_line`, `proposal_stale`, `cred
 from. A review closed without a confirmation ends the refund (`skipped: reviewed`): its credit note is then issued in
 efaktura.sk by hand. Reviews raised before this update (on the order) offer no actions.
 
-**A credit note efaktura.sk did not take** (`CREDIT_NOTE_BLOCKED` with a `correction_id`) closes only through an action, once
-aFina's correction has an outcome:
+**A credit note efaktura.sk did not take** (`CREDIT_NOTE_BLOCKED`, or `CANCEL_SENT_INVOICE` with the reason `blocked`
+for a cancelled order's, with a `correction_id`) closes only through an action, once aFina's correction has an outcome:
 
 - `record_external` takes the credit note's number in efaktura.sk as evidence and its issue date (not in the future), and
   records the correction by aFina's external route under the operator's name; aFina's `issue_due` duty closes.
@@ -467,7 +468,8 @@ credited at its next order event, unless a review was raised for it already.
 - A refund parked on `REFUND_MIXED_RATES` longer than the kernel's `delivery.park.max_days` ends as `PARKED_EXPIRED`;
   a confirmation after that needs the delivery to be run again in aFina.
 - `check_again` on a blocked credit note does not look into efaktura.sk: a credit note issued there by hand is recorded
-  from the review with its number, never adopted by itself.
+  from the review with its number, never adopted as the package's own. It is therefore listed among the invoice's
+  credit notes the package did not issue when a later refund of the invoice is allocated.
 - An operator has no command for a storno: cancel in efaktura.sk and resolve the review. The K44 document of an invoice
   cancelled there is marked cancelled only under `orders.cancel_mode = auto`, at an order event without an earlier review.
 - The invoice of an order paid in the shop by hand is left to a person: without a `PaymentCaptured` nothing is posted.

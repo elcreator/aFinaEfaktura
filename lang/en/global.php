@@ -428,6 +428,8 @@ return [
     'review_action_check_again' => 'Check again',
     'review_needs_credit_action' => 'Review :id closes once the credit note has an outcome in aFina: record it with "Record the credit note issued by hand", or record it in aFina and use "Check again".',
     'allocation_line' => ':description · quantity :quantity · VAT :rate · :amount · left :left',
+    'allocation_proposed_line' => 'line :line: :quantity × :price, VAT :rate, :amount with VAT',
+    'allocation_proposed_rate' => 'VAT :rate: base :base, VAT :vat',
     'allocation_input_invalid' => 'Give the amounts as line=amount pairs separated by ";", such as "1=40.00; 3=-4.00", at most :max of them.',
     'allocation_line_twice' => 'Line :line is given twice.',
     'allocation_amount_invalid' => 'The amount of line :line is no exact :currency amount.',

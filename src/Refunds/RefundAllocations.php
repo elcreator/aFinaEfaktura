@@ -44,7 +44,8 @@ final class RefundAllocations
 
     /**
      * Opens the refund for a person, or opens it again: lines that changed since a proposal drop it, and a confirmed
-     * refund found stale goes back to `open` with its last allocation kept to start from.
+     * refund found stale goes back to `open` with its last allocation kept to start from. A proposal waiting for its
+     * confirmation on the same lines and credit notes is kept (the refund runs again whenever its order changes).
      *
      * @param list<array<string, mixed>> $lines as LineAllocation::lines() gives them
      * @param list<string> $credits the invoice's credit notes in efaktura.sk the package did not issue
@@ -66,6 +67,11 @@ final class RefundAllocations
                 ]);
             } else {
                 $same = array_column($row->lines, 'fingerprint') === array_column($lines, 'fingerprint') && $row->invoice_id === $invoiceId;
+
+                if ($same && $row->status === self::PROPOSED && $row->credits === $credits) {
+                    return $row;
+                }
+
                 $this->db()->table(self::TABLE)->where('id', $row->id)->update($values + ['status' => self::OPEN, 'proposal' => null, 'items' => null,
                     'confirmed_by' => null, 'confirmed_at' => null] + ($same ? [] : ['allocation' => null, 'proposed_by' => null]));
             }
