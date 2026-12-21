@@ -219,8 +219,17 @@ final class OrderCancellations
         try {
             return $receipt + $this->credits->credit($connection, $source, $localId, $invoice, $client);
         } catch (ReviewRequired $e) {
-            return $e->errorCode === ReviewRequired::CANCEL_SENT_INVOICE
-                ? $receipt + $this->review($connection, $source, $localId, $invoice, $e->errorCode, $e->details) : throw $e;
+            if ($e->errorCode !== ReviewRequired::CANCEL_SENT_INVOICE) {
+                throw $e;
+            }
+
+            $review = $this->review($connection, $source, $localId, $invoice, $e->errorCode, $e->details);
+
+            if (($e->details['reason'] ?? null) === 'blocked') {
+                $this->credits->blockedTold($connection, $source, $localId, $invoice);
+            }
+
+            return $receipt + $review;
         }
     }
 

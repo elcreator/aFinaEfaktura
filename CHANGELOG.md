@@ -13,8 +13,9 @@ All notable changes to this package are recorded here. The format follows
   review, and a `CANCEL_SENT_INVOICE` one with the reason `blocked`, is no longer resolved or dismissed: record the
   credit note from it, or check it again. The actions need aFina's
   refund permission.
-- ACC-12: nothing to run. Credit notes are now told to aFina's correction ledger (needs aFina 0.1.81 and its migrations,
-  as before). Credit notes issued before the update have no correction there and are counted from their own totals.
+- ACC-12: run the migrations (two columns of `efaktura_credit_notes`). Credit notes are now told to aFina's correction
+  ledger (needs aFina 0.1.81 and its migrations, as before). Credit notes issued before the update have no correction
+  there and are counted from their own totals; one still in flight is recorded without a reservation once issued.
   Optional: `refunds.blocked_codes`.
 - EF18: nothing to run or set. With `deadlines.report_days` set, open `report_by` rows of invoices without Peppol or on
   the alternative path are closed as void at the next run of `efaktura:deadlines`; a `REPORT_STATUS_UNKNOWN` review already

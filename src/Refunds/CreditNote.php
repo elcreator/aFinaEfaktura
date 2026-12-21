@@ -22,6 +22,10 @@ final readonly class CreditNote
         public ?IssuedInvoice $creditNote,
         public ?string $documentId,
         public bool $sent,
+        /** The row attempt reserves its correction in aFina's ledger before any send (false: reserved by an earlier version). */
+        public bool $ledger = false,
+        /** The `refunds.blocked_codes` code of a blocked row until its ledger block and review are done (null after, and before ACC-12). */
+        public ?string $blockedCode = null,
     ) {
     }
 
@@ -31,6 +35,7 @@ final readonly class CreditNote
 
         return new self((int) $row->id, (string) $row->refund_ref, (string) $row->invoice_id, (int) $row->amount_minor, (string) $row->currency, (int) $row->attempt,
             (array) json_decode((string) $row->draft, true), (string) $row->status, is_array($credit) ? IssuedInvoice::fromArray($credit) : null,
-            $row->document_id === null ? null : (string) $row->document_id, $row->sent_at !== null);
+            $row->document_id === null ? null : (string) $row->document_id, $row->sent_at !== null, (bool) ($row->ledger ?? false),
+            isset($row->blocked_code) ? (string) $row->blocked_code : null);
     }
 }
