@@ -51,6 +51,7 @@ it('ships the §22 migration, the connection flags, organisation locks and payme
         '2026_12_08_200009_add_efaktura_create_sent_at.php',
         '2026_12_14_200010_add_efaktura_review_recheck_reason.php',
         '2026_12_19_200011_create_efaktura_starts.php',
+        '2026_12_21_200012_add_efaktura_credit_note_ledger.php',
     ]);
 
     ($this->migration)()->up();
