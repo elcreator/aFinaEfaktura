@@ -359,6 +359,45 @@ it('drops a confirmed allocation whose invoice lines can no longer be read, so c
         ->and(($this->credits)())->toBe([]);
 });
 
+it('pages through an invoice of more lines than the details hold, and allocates to any of them', function () {
+    ($this->mixed)();
+    ($this->refund)();
+    $id = ($this->invoice)()['id'];
+    $items = array_map(static fn (int $n) => ['description' => "Part {$n}", 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => $n === 1 ? '23' : '5'], range(1, 30));
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => $items]))->call($this->fake);
+    ($this->refund)();
+    $first = ($this->item)();
+
+    expect(array_map(static fn ($a) => [$a->key, $a->permission], $first->actions))->toBe([[RefundReviewActions::ALLOCATE, Permissions::REFUND], [RefundReviewActions::SHOW_LINES, null]])
+        ->and($first->details)->toHaveKey('line_1')->not->toHaveKey('line_30')
+        ->and((int) $first->details['lines_more'] + count(preg_grep('/^line_\d+$/', array_keys($first->details))))->toBe(30);
+
+    ($this->act)(RefundReviewActions::SHOW_LINES, ['from' => '25']);
+    $page = ($this->item)();
+
+    expect($page->details)->toMatchArray(['lines_from' => 25])
+        ->and(array_values(preg_grep('/^line_\d+$/', array_keys($page->details))))->toBe(['line_25', 'line_26', 'line_27', 'line_28', 'line_29', 'line_30'])
+        ->and($page->details['line_30'])->toStartWith('Part 30 · ')
+        ->and($page->details)->not->toHaveKey('lines_more');
+
+    foreach (['0', '31', 'x', ''] as $from) {
+        expect(fn () => ($this->act)(RefundReviewActions::SHOW_LINES, ['from' => $from]))->toThrow(ReviewException::class, 'from 1 to 30');
+    }
+
+    // Running again keeps the page; an invoice of fewer lines shows from its last one.
+    ($this->refund)();
+    expect(($this->item)()->details['lines_from'])->toBe(25);
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => array_slice($items, 0, 20)]))->call($this->fake);
+    ($this->refund)();
+    expect(array_values(preg_grep('/^line_\d+$/', array_keys(($this->item)()->details))))->toBe(['line_20']);
+
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '20=21.00']);
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)()]);
+
+    expect(($this->refund)()->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->credits)()[0]['items'][0]['description'])->toBe('Part 20');
+});
+
 // ---- A credit note efaktura.sk did not take ---------------------------------------------------------------------
 
 it('keeps a credit note efaktura.sk refused open until it is recorded by the external route from the review', function () {

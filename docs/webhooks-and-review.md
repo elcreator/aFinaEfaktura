@@ -112,11 +112,12 @@ which need aFina's refund permission (`afina_refund`) besides managing aFina:
 |---|---|---|
 | `REFUND_MIXED_RATES` | `allocate` | `lines`: `line=amount` pairs, such as `1=40.00; 3=-4.00` |
 | `REFUND_MIXED_RATES` | `confirm_credit` (asks for a confirmation) | `proposal`: the code shown before the proposed lines |
+| `REFUND_MIXED_RATES`, an invoice of more than 8 lines | `show_lines` (no refund permission; changes nothing else) | `from`: the first line the details show |
 | `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `record_external` (asks for a confirmation) | `evidence`: the credit note's number in efaktura.sk; `issued_on`: `YYYY-MM-DD` |
 | `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `check_again` | none |
 
 The details of a refund being allocated show `line_<n>` for each line of the invoice (up to what aFina shows of the
-details; `lines_more` counts the rest), and `proposal` (the code, then each credit note line) with `proposal_vat` (tax
+details; `lines_more` counts the rest, and `show_lines` shows them from another line, kept as `lines_from`), and `proposal` (the code, then each credit note line) with `proposal_vat` (tax
 base and VAT per rate) while one waits for its confirmation. These are the goods' own
 descriptions, never the buyer's. A blocked credit note is never resolved or dismissed: it closes through
 `record_external`, or `check_again` once its correction has an outcome in aFina. An agent passes the fields as `inputs`

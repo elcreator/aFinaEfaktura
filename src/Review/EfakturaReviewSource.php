@@ -210,8 +210,14 @@ final class EfakturaReviewSource implements ResolvesWithActionInputs
             RefundReviewActions::CONFIRM => [self::input('proposal', 'text', [], 16)],
             RefundReviewActions::RECORD => [self::input('evidence', 'text', [], RefundReviewActions::EVIDENCE_MAX), self::input('issued_on', 'date')],
             RefundReviewActions::CHECK => [],
+            RefundReviewActions::SHOW_LINES => [self::input('from', 'text', [], 4)],
             default => null,
         };
+
+        if ($key === RefundReviewActions::SHOW_LINES) {
+            // Only reads what the details show: no refund permission.
+            return new ReviewAction($key, Lang::key('review_action_' . $key), inputs: $refund);
+        }
 
         if ($refund !== null) {
             // Allocating and confirming a refund's credit note decides a financial document: aFina's refund permission.

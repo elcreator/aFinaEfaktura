@@ -43,9 +43,12 @@ final class RefundReviewActions
     public const CONFIRM = 'confirm_credit';
     public const RECORD = 'record_external';
     public const CHECK = 'check_again';
+    public const SHOW_LINES = 'show_lines';
 
     public const CODES = [ReviewRequired::REFUND_MIXED_RATES, ReviewRequired::CREDIT_NOTE_BLOCKED, ReviewRequired::CANCEL_SENT_INVOICE];
     public const EVIDENCE_MAX = 120;
+    /** Invoice lines that always fit the 20 details aFina shows next to a refund's own facts; more are paged by SHOW_LINES. */
+    public const LINES_FIT = 8;
 
     public function __construct(
         private readonly ReviewQueue $reviews,
@@ -79,11 +82,13 @@ final class RefundReviewActions
 
         $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey);
 
-        return match ($row?->lines === [] ? null : $row?->status) {
+        $actions = match ($row?->lines === [] ? null : $row?->status) {
             RefundAllocations::OPEN => [self::ALLOCATE],
             RefundAllocations::PROPOSED => [self::ALLOCATE, self::CONFIRM],
             default => [],
         };
+
+        return $actions !== [] && count($row->lines) > self::LINES_FIT ? [...$actions, self::SHOW_LINES] : $actions;
     }
 
     /**
@@ -116,6 +121,7 @@ final class RefundReviewActions
             self::CONFIRM => $this->confirm($item, $actor, $reason, $text('proposal')),
             self::RECORD => $this->record($item, $actor, $reason, $text('evidence'), $text('issued_on')),
             self::CHECK => $this->check($item, $actor, $reason),
+            self::SHOW_LINES => $this->showLines($item, $text('from')),
         };
     }
 
@@ -141,7 +147,9 @@ final class RefundReviewActions
         }
 
         $lines = $row->lines;
-        $shown = array_slice($lines, 0, max(0, $room - count($details) - 1));
+        // A page asked for by SHOW_LINES, from a line the invoice may no longer have.
+        $from = min(max(1, (int) ($item->details['lines_from'] ?? 1)), max(1, count($lines)));
+        $shown = array_slice($lines, $from - 1, max(0, $room - count($details) - 1));
 
         foreach ($shown as $line) {
             $left = $line['gross_minor'] - ($consumed[$line['line']] ?? 0);
@@ -154,8 +162,8 @@ final class RefundReviewActions
             ]);
         }
 
-        if (count($shown) < count($lines)) {
-            $details['lines_more'] = (string) (count($lines) - count($shown));
+        if ($from - 1 + count($shown) < count($lines)) {
+            $details['lines_more'] = (string) (count($lines) - $from + 1 - count($shown));
         }
 
         return $details;
@@ -213,6 +221,26 @@ final class RefundReviewActions
         $row = $this->allocations->propose($row, $lines, $actor, $this->sign($item));
 
         return ['action' => self::ALLOCATE, 'outcome' => 'proposed', 'proposal' => (string) $row->proposal, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
+    }
+
+    /**
+     * Shows the invoice's lines from line `$from` in the details: an invoice of more lines than fit them is read page
+     * by page. Nothing else changes.
+     *
+     * @return array<string, string|int>
+     */
+    private function showLines(ReviewItem $item, string $from): array
+    {
+        $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey) ?? throw new \LogicException(Lang::get('allocation_none'));
+        $count = count($row->lines);
+
+        if (preg_match('/^[1-9]\d{0,3}$/D', $from) !== 1 || (int) $from > $count) {
+            throw new \InvalidArgumentException(Lang::get('allocation_from_invalid', ['count' => $count]));
+        }
+
+        $this->reviews->note($item->id, ['lines_from' => (int) $from]);
+
+        return ['action' => self::SHOW_LINES, 'outcome' => 'shown', 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
     }
 
     /** @return array<string, string|int> */
