@@ -61,8 +61,8 @@ use Illuminate\Support\Facades\DB;
  *   the order's buyer, never from a rebuilt payload; a document recorded before is only amended.
  * - Issuer the seller's DIČ, jurisdiction the organisation's country (SK), series the number prefix, format
  *   `peppol_bis3` when Peppol is expected and `pdf` otherwise, dates in `timezone`, the discovery check, and the
- *   deadlines: `issue_by` (supply + `deadlines.issue_days`, met by the issue) and `report_by` only when
- *   `deadlines.report_days` is set.
+ *   deadlines: `issue_by` (supply + `deadlines.issue_days`, met by the issue) and, for a Peppol
+ *   invoice, `report_by` only when `deadlines.report_days` is set.
  * - The legal original: for a Peppol invoice the archived UBL once the send is confirmed (OriginalFetchJob), for an
  *   invoice without Peppol the PDF, read before the document is recorded (recording wakes the order's parked
  *   payments) and committed with it, or else left to the job.
@@ -157,7 +157,7 @@ final class DocumentRecorder
             $this->references->attach($connection, $order, $invoice, ['document_id' => $existing->id]);
             self::wakeOrder($order);
             $this->refundsReviewed($connection, $order, $invoice);
-                        $this->trackReport($connection, $order, $invoice, $existing->id); // idempotent: a document recovered after the backfill
+                        $this->trackReport($connection, $order, $invoice, $existing->id, $peppol); // idempotent: a document recovered after the backfill
 
             if (!$peppol && !self::hasOriginal($existing)) {
                 $this->enqueue($connection, $order, $invoice, $existing->id, false);
@@ -198,7 +198,7 @@ final class DocumentRecorder
 
             $this->references->attach($connection, $order, $invoice, ['document_id' => $document->id]);
             $this->holds->met($connection, $order);
-            $this->trackReport($connection, $order, $invoice, $document->id);
+            $this->trackReport($connection, $order, $invoice, $document->id, $peppol);
             self::wakeOrder($order);
 
             return $document->id;
@@ -291,10 +291,14 @@ final class DocumentRecorder
     /**
      * The package's watched deadlines of a newly recorded document (Deadlines\DeadlineWatcher): `status_by` for a
      * Peppol invoice (`peppol.status_alert_hours` after it was recorded, package policy) and `report_by` only when
-     * the seller set `deadlines.report_days` (LB-SK-EINV-DEADLINE).
+     * the seller set `deadlines.report_days` (LB-SK-EINV-DEADLINE), for a Peppol invoice too: no other is reported.
      */
-    private function trackReport(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): void
+    private function trackReport(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId, bool $peppol): void
     {
+        if (!$peppol) {
+            return;
+        }
+
         $reportDays = $this->settings->get($connection, 'deadlines.report_days');
 
         if (is_numeric($reportDays) && (int) $reportDays >= 0 && $invoice->issueDate !== null) {
@@ -343,6 +347,8 @@ final class DocumentRecorder
                 'consent_on' => $decision['consent_on'] ?? null,
             ], static fn ($v) => $v !== null)]);
             $this->holds->close($connection, $source, $localId, HoldDeadlines::STATUS_BY, HoldDeadlines::MET);
+            // § 85o ods. 9 has only an e-invoice sent through the delivery service reported (LB-SK-EINV-REPORT).
+            $this->holds->close($connection, $source, $localId, HoldDeadlines::REPORT_BY, HoldDeadlines::VOID);
             // The original job commits with the decision (the task queue is in the database): never one without the other.
             $this->enqueueAlternative($connection, $source, $localId, $invoice, $documentId, $subjectKey);
         });
@@ -841,7 +847,7 @@ final class DocumentRecorder
             $zone->getName(), self::BASIS_ISSUE, [DocumentStatus::LIFECYCLE => [DocumentStatus::ISSUED]])];
         $reportDays = $this->settings->get($connection, 'deadlines.report_days');
 
-        if (is_numeric($reportDays) && (int) $reportDays >= 0) {
+        if ($peppol && is_numeric($reportDays) && (int) $reportDays >= 0) {
             $deadlines[] = new DocumentDeadline(DocumentDeadline::REPORT_BY, self::plusDays($issue, (int) $reportDays), $zone->getName(), self::BASIS_REPORT,
                 [DocumentStatus::REPORTING => [DocumentStatus::REPORTED]]);
         }

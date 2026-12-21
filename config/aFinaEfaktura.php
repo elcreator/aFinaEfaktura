@@ -138,8 +138,9 @@ return [
 
     // The rules stay in the package; storage, warnings and events come from a shared kernel card. `issue_days`: 15
     // days of § 85o ods. 6 until 2030-06-30 (LB-SK-EINV-ISSUE). `report_days` is null on purpose: handing the invoice
-    // to the delivery service fulfils the duty (§ 85o ods. 11; ods. 9: five days from issue; LB-SK-EINV-DEADLINE),
-    // so `report_by = issue + 5 days` is not universal. Set it only on your adviser's instruction.
+    // to the delivery service fulfils the duty (§ 85o ods. 10; ods. 9: five days from issue; LB-SK-EINV-DEADLINE),
+    // so `report_by = issue + 5 days` is not universal. Set it only on your adviser's instruction. It watches only
+    // invoices sent through Peppol, and no report is due for a supply before 2027.
     // `alert_days_before` (package policy): ISSUE_DEADLINE_NEAR that many days before a held invoice's issue_by.
     'deadlines' => ['issue_days' => 15, 'report_days' => null, 'alert_days_before' => 3],
 

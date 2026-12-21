@@ -809,6 +809,45 @@ it('with deadlines.report_days alerts once the day ended without a reported stat
         ->and($late['REPORT_STATUS_UNKNOWN'])->toBe(1);
 });
 
+it('watches no report of an invoice outside Peppol, which nobody reports, and closes a watch written before', function () {
+    ($this->setUp)(['invoice' => ['scope' => 'all'], 'deadlines' => ['report_days' => 5]]);
+    ($this->order)(['customer' => efakturaPerson()]);
+    ($this->deliver)();
+    $document = ($this->documentOf)();
+    $written = DB::table('efaktura_deadlines')->where('kind', 'report_by')->count();
+    $backfilled = $this->watcher->run($this->s['connection'])['backfilled'];
+    // As written before EF18.
+    $this->s['holds']->track($this->s['connection'], efakturaOrder(), HoldDeadlines::REPORT_BY, '2026-12-13', null, $document->id, $document->externalId);
+    efakturaFreeze($this->fake, '2026-12-20T10:00:00Z');
+    $late = $this->watcher->run($this->s['connection']);
+
+    expect($document->format)->toBe(LegalDocument::PDF)
+        ->and(collect($document->deadlines)->firstWhere('kind', 'report_by'))->toBeNull()
+        ->and($written)->toBe(0)
+        ->and($backfilled)->toBe(0)
+        ->and($late['REPORT_STATUS_UNKNOWN'])->toBe(0)
+        ->and(DB::table('efaktura_deadlines')->where('kind', 'report_by')->value('status'))->toBe(HoldDeadlines::VOID);
+});
+
+it('watches no report of an invoice on the alternative path: only one the delivery service sends is reported', function () {
+    ($this->setUp)(['deadlines' => ['report_days' => 5]]);
+    $this->actions->act(($this->hold)(), 'alternative', 'manager:7', 'Agreed.', $this->consent);
+    ($this->deliver)();
+    $status = fn () => DB::table('efaktura_deadlines')->where('kind', 'report_by')->value('status');
+    $closed = $status();
+    DB::table('efaktura_deadlines')->where('kind', 'report_by')->delete();
+    $backfilled = $this->watcher->run($this->s['connection'])['backfilled'];
+    $document = ($this->documentOf)();
+    $this->s['holds']->track($this->s['connection'], efakturaOrder(), HoldDeadlines::REPORT_BY, '2026-12-13', null, $document->id, $document->externalId);
+    efakturaFreeze($this->fake, '2026-12-20T10:00:00Z');
+    $late = $this->watcher->run($this->s['connection']);
+
+    expect($closed)->toBe(HoldDeadlines::VOID)
+        ->and($backfilled)->toBe(0)
+        ->and($late['REPORT_STATUS_UNKNOWN'])->toBe(0)
+        ->and($status())->toBe(HoldDeadlines::VOID);
+});
+
 it('meets a report_by on a reported state and raises nothing more on a rejected one', function (string $status, string $rowStatus) {
     ($this->setUp)(['deadlines' => ['report_days' => 5]]);
     ($this->order)();
