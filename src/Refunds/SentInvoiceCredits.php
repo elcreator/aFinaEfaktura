@@ -98,8 +98,8 @@ final class SentInvoiceCredits
                 return ['skipped' => 'blocked']; // its review is raised; a person issues it in efaktura.sk
             }
 
-            // The worker stopped before the ledger block, the invoice or the review: done now.
-            throw $this->blocked($connection, $source, $localId, $invoice, $row,
+            // The worker stopped before the ledger block or the review: done now.
+            throw $this->blocked($source, $localId, $invoice,
                 $this->issuer->blockedReview($connection, $this->part($source, $localId, $invoice, new Money($row->amountMinor, $row->currency)), $row));
         }
 
@@ -291,7 +291,7 @@ final class SentInvoiceCredits
             }
 
             if ($e->errorCode === ReviewRequired::CREDIT_NOTE_BLOCKED) {
-                throw $this->blocked($connection, $source, $localId, $invoice, $row, $e);
+                throw $this->blocked($source, $localId, $invoice, $e);
             }
 
             // It may be there and nothing more can be found out: the invoice stays closed.
@@ -371,16 +371,24 @@ final class SentInvoiceCredits
     }
 
     /** @param array<string, mixed> $details */
+    /** A person issues the credit note in efaktura.sk: once the review exists, blockedTold() closes the invoice. */
+    private function blocked(string $source, string $localId, IssuedInvoice $invoice, ReviewRequired $e): ReviewRequired
+    {
+        return $this->review($source, $localId, $invoice, 'blocked', array_diff_key($e->details, ['order_id' => true, 'invoice_id' => true]));
+    }
+
     /**
-     * A person issues the credit note in efaktura.sk: the invoice stays closed. The row's code is cleared once the invoice
-     * is settled, as its cancellation is not credited again after that.
+     * The `blocked` review is raised: the invoice stays closed, and the row's code is cleared, as the cancellation is not
+     * credited again after that. Until then a redelivery raises the review again.
      */
-    private function blocked(Connection $connection, string $source, string $localId, IssuedInvoice $invoice, CreditNote $row, ReviewRequired $e): ReviewRequired
+    public function blockedTold(Connection $connection, string $source, string $localId, IssuedInvoice $invoice): void
     {
         $this->references->credited($connection, $source, $localId, $this->clock->now(), ['settled' => true]);
-        $this->notes->told($row);
+        $row = $this->notes->find($connection, self::ref($invoice->id));
 
-        return $this->review($source, $localId, $invoice, 'blocked', array_diff_key($e->details, ['order_id' => true, 'invoice_id' => true]));
+        if ($row !== null) {
+            $this->notes->told($row);
+        }
     }
 
     private function review(string $source, string $localId, IssuedInvoice $invoice, string $reason, array $details = []): ReviewRequired

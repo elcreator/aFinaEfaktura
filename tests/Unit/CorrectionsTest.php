@@ -408,6 +408,26 @@ it('keeps the cancelled order\'s invoice closed on redelivery when the worker st
         ->and(($this->event)()->receipt)->toMatchArray(['skipped' => 'invoice_credited']);
 });
 
+it('raises the cancelled order\'s review on redelivery when it could not be raised the first time', function () {
+    ($this->sentCancel)();
+    $this->s = efakturaExport($this->fake, ['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'],
+        'orders' => ['cancelled_statuses' => ['5']], 'refunds' => ['blocked_codes' => ['CREDIT_NOTE_LIMIT']]]);
+    $this->fake->inject(Fault::error(422, 'CREDIT_NOTE_LIMIT'), 'POST', 'invoices');
+    DB::statement("CREATE TRIGGER stop_review BEFORE INSERT ON efaktura_reviews WHEN NEW.code = 'CANCEL_SENT_INVOICE' BEGIN SELECT RAISE(ABORT, 'stopped'); END");
+
+    try {
+        ($this->cancel)();
+    } catch (QueryException) {
+        // the worker stops
+    }
+
+    DB::statement('DROP TRIGGER stop_review');
+
+    expect(($this->event)()->receipt)->toMatchArray(['review' => 'CANCEL_SENT_INVOICE', 'reason' => 'blocked'])
+        ->and(($this->review)('CANCEL_SENT_INVOICE'))->toMatchArray(['code' => 'CREDIT_NOTE_LIMIT'])
+        ->and(($this->event)()->receipt)->toMatchArray(['skipped' => 'invoice_credited']);
+});
+
 // ---- Lines ----------------------------------------------------------------------------------------------------
 
 it('tells one line per VAT rate whatever the sign of the prices, and nothing when they do not add up', function (bool $gross, int $sign) {

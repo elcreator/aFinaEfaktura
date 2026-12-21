@@ -184,13 +184,13 @@ final class CreditNoteIssuer
         if ($row->creditNote === null && $row->status === CreditNotes::BLOCKED) {
             // A code still kept: the worker stopped before the ledger block or the review, done now.
             return $row->blockedCode === null ? ['skipped' => 'blocked', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id]
-                : $this->tellBlocked($connection, $row, $this->blockedReview($connection, $part, $row));
+                : $this->tellBlocked($connection, $part, $row, $this->blockedReview($connection, $part, $row));
         }
 
         try {
             $credit = $row->creditNote ?? $this->create($connection, $part, $row, $client);
         } catch (ReviewRequired $e) {
-            return $e->errorCode === ReviewRequired::CREDIT_NOTE_BLOCKED ? $this->tellBlocked($connection, $row, $e) : throw $e;
+            return $e->errorCode === ReviewRequired::CREDIT_NOTE_BLOCKED ? $this->tellBlocked($connection, $part, $row, $e) : throw $e;
         }
         $receipt = ['order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id, 'credit_note_id' => $credit->id, 'number' => $credit->label()];
 
@@ -571,7 +571,7 @@ final class CreditNoteIssuer
             $this->corrections->abandon($connection, $row, $originalId, $abandon); // what it held is free for the next attempt
         }
 
-        if ($now->status === CreditNotes::BLOCKED && $now->creditNote === null) {
+        if ($now->status === CreditNotes::BLOCKED && $now->creditNote === null && $now->blockedCode !== null) {
             throw $this->blockedReview($connection, $part, $now);
         }
 
@@ -673,14 +673,14 @@ final class CreditNoteIssuer
      * Raises the blocked row's review here rather than through the delivery, so the row's code is cleared only once it
      * exists; the receipt is the one the delivery gives a review.
      *
-     * @return array{review: string, review_id: int}
+     * @return array{order_local_id: string, review: string, review_id: int}
      */
-    private function tellBlocked(Connection $connection, CreditNote $row, ReviewRequired $review): array
+    private function tellBlocked(Connection $connection, RefundPart $part, CreditNote $row, ReviewRequired $review): array
     {
         $item = $this->reviews->raise($connection->id(), $connection->environment(), $review->errorCode, $review->subjectKey, $review->details);
         $this->notes->told($row);
 
-        return ['review' => $review->errorCode, 'review_id' => $item->id];
+        return ['order_local_id' => $part->orderLocalId, 'review' => $review->errorCode, 'review_id' => $item->id];
     }
 
     /**
