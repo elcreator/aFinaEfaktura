@@ -1,0 +1,219 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Refunds;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFinaEfaktura\Support\Lang;
+use Elcreator\aFinaEfaktura\Support\Locks;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The refunds of invoices of several VAT rates or treatments, allocated by a person to the invoice's lines (ACC-13,
+ * table `efaktura_refund_allocations`, LineAllocation). A refund is `open` until a person proposes an allocation,
+ * `proposed` until the same person or another confirms exactly that proposal, then `confirmed`: only then does
+ * CreditNoteIssuer issue its credit note from it, after checking it again against the invoice as it is then.
+ *
+ * Proposals and confirmations are checked under the invoice's credit-note lock, so two refunds never take more of one
+ * line between them than it had.
+ */
+final class RefundAllocations
+{
+    public const TABLE = 'efaktura_refund_allocations';
+
+    public const OPEN = 'open';
+    public const PROPOSED = 'proposed';
+    public const CONFIRMED = 'confirmed';
+
+    public function __construct(private readonly ?string $db = null)
+    {
+    }
+
+    public function find(string $connectionId, string $refundRef): ?object
+    {
+        return self::hydrate($this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('refund_ref', $refundRef)->first());
+    }
+
+    public function forSubject(string $connectionId, string $subject): ?object
+    {
+        return self::hydrate($this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('review_subject', $subject)->first());
+    }
+
+    /**
+     * Opens the refund for a person, or opens it again: lines that changed since a proposal drop it, and a confirmed
+     * refund found stale goes back to `open` with its last allocation kept to start from.
+     *
+     * @param list<array<string, mixed>> $lines as LineAllocation::lines() gives them
+     * @param list<string> $credits the invoice's credit notes in efaktura.sk the package did not issue
+     */
+    public function open(Connection $connection, RefundPart $part, string $invoiceId, bool $gross, array $lines, array $credits, string $reason, string $subject): object
+    {
+        return $this->db()->transaction(function () use ($connection, $part, $invoiceId, $gross, $lines, $credits, $reason, $subject): object {
+            $this->lock($connection->id(), $invoiceId);
+            $row = $this->find($connection->id(), $part->ref);
+            $now = Carbon::now();
+            $values = ['invoice_id' => $invoiceId, 'prices_include_vat' => $gross, 'lines' => self::json($lines), 'credits' => self::json($credits), 'reason' => $reason,
+                'review_subject' => $subject, 'updated_at' => $now];
+
+            if ($row === null) {
+                $this->db()->table(self::TABLE)->insert($values + [
+                    'connection_id' => $connection->id(), 'environment' => $connection->environment(), 'refund_ref' => $part->ref,
+                    'commerce_source' => $part->commerceSource, 'order_local_id' => $part->orderLocalId,
+                    'amount_minor' => $part->money->amount_minor, 'currency' => $part->money->currency, 'status' => self::OPEN, 'created_at' => $now,
+                ]);
+            } else {
+                $same = array_column($row->lines, 'fingerprint') === array_column($lines, 'fingerprint') && $row->invoice_id === $invoiceId;
+                $this->db()->table(self::TABLE)->where('id', $row->id)->update($values + ['status' => self::OPEN, 'proposal' => null, 'items' => null,
+                    'confirmed_by' => null, 'confirmed_at' => null] + ($same ? [] : ['allocation' => null, 'proposed_by' => null]));
+            }
+
+            return $this->find($connection->id(), $part->ref);
+        });
+    }
+
+    /**
+     * Proposes the credit note's lines for `$input`, checked against what the package's confirmed refunds of the invoice
+     * take of each line. The refund stays open for a confirmation.
+     *
+     * @throws \InvalidArgumentException a message for the operator; nothing is stored
+     */
+    public function propose(object $row, string $input, string $actor, int $sign): object
+    {
+        return $this->db()->transaction(function () use ($row, $input, $actor, $sign): object {
+            $this->lock($row->connection_id, $row->invoice_id);
+            $row = $this->live($row);
+
+            if ($row->status === self::CONFIRMED) {
+                throw new \InvalidArgumentException(Lang::get('allocation_confirmed_already'));
+            }
+
+            $this->assertNotCredited($row);
+            $proposal = LineAllocation::propose($row->lines, $row->prices_include_vat, LineAllocation::parse($input, $row->currency),
+                $this->consumed($row->connection_id, $row->invoice_id, $row->refund_ref), $row->amount_minor, $row->currency, $sign);
+            $this->db()->table(self::TABLE)->where('id', $row->id)->update(['status' => self::PROPOSED, 'allocation' => self::json($proposal['allocation']),
+                'items' => self::json($proposal['items']), 'proposal' => $proposal['proposal'], 'proposed_by' => $actor, 'updated_at' => Carbon::now()]);
+
+            return $this->live($row);
+        });
+    }
+
+    /**
+     * Confirms the proposal shown as `$code`, after checking it again against the other refunds of the invoice now: a
+     * proposal that changed meanwhile is stored anew and refused, so a person confirms only what they saw.
+     *
+     * @throws \InvalidArgumentException a message for the operator
+     */
+    public function confirm(object $row, string $code, string $actor, int $sign): object
+    {
+        return $this->db()->transaction(function () use ($row, $code, $actor, $sign): object {
+            $this->lock($row->connection_id, $row->invoice_id);
+            $row = $this->live($row);
+
+            if ($row->status !== self::PROPOSED || $row->proposal === null) {
+                throw new \InvalidArgumentException(Lang::get($row->status === self::CONFIRMED ? 'allocation_confirmed_already' : 'allocation_none_proposed'));
+            }
+
+            if (strtoupper(trim($code)) !== $row->proposal) {
+                throw new \InvalidArgumentException(Lang::get('allocation_code_differs'));
+            }
+
+            $this->assertNotCredited($row);
+            $now = LineAllocation::propose($row->lines, $row->prices_include_vat, (array) $row->allocation, $this->consumed($row->connection_id, $row->invoice_id, $row->refund_ref),
+                $row->amount_minor, $row->currency, $sign);
+
+            if ($now['proposal'] !== $row->proposal) {
+                $this->db()->table(self::TABLE)->where('id', $row->id)->update(['items' => self::json($now['items']), 'proposal' => $now['proposal'], 'updated_at' => Carbon::now()]);
+
+                throw new \InvalidArgumentException(Lang::get('allocation_changed'));
+            }
+
+            $this->db()->table(self::TABLE)->where('id', $row->id)->update(['status' => self::CONFIRMED, 'confirmed_by' => $actor, 'confirmed_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+
+            return $this->live($row);
+        });
+    }
+
+    /**
+     * What the package's other confirmed refunds of the invoice take of each line.
+     *
+     * @return array<int, int>
+     */
+    public function consumed(string $connectionId, string $invoiceId, string $exceptRef): array
+    {
+        $consumed = [];
+
+        foreach ($this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('invoice_id', $invoiceId)->where('status', self::CONFIRMED)
+            ->where('refund_ref', '!=', $exceptRef)->pluck('allocation') as $allocation) {
+            $consumed = LineAllocation::add($consumed, (array) json_decode((string) $allocation, true));
+        }
+
+        return $consumed;
+    }
+
+    /**
+     * A credit note of the package on the invoice that no confirmed allocation accounts for (a cancelled order's, or
+     * one issued before allocations): what it took of each line is not known, so nothing more is allocated.
+     */
+    public function creditedOtherwise(string $connectionId, string $invoiceId, string $exceptRef): bool
+    {
+        $allocated = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('invoice_id', $invoiceId)->where('status', self::CONFIRMED)->pluck('refund_ref')->all();
+
+        return $this->db()->table(CreditNotes::TABLE)->where('connection_id', $connectionId)->where('invoice_id', $invoiceId)->where('status', '!=', CreditNotes::FAILED)
+            ->where('refund_ref', '!=', $exceptRef)->whereNotIn('refund_ref', $allocated)->exists();
+    }
+
+    /** Holds the invoice's credit-note lock (CreditNotes::reserve()) in the caller's transaction. */
+    public function lock(string $connectionId, string $invoiceId): void
+    {
+        Locks::hold($this->db(), 'credit-notes/' . $connectionId . '/' . rawurlencode($invoiceId));
+    }
+
+    private function assertNotCredited(object $row): void
+    {
+        if ($this->creditedOtherwise($row->connection_id, $row->invoice_id, $row->refund_ref)) {
+            throw new \InvalidArgumentException(Lang::get('allocation_credited_otherwise'));
+        }
+    }
+
+    private function live(object $row): object
+    {
+        return self::hydrate($this->db()->table(self::TABLE)->where('id', $row->id)->first()) ?? throw new \LogicException('The allocation is gone.');
+    }
+
+    private static function hydrate(?object $row): ?object
+    {
+        if ($row === null) {
+            return null;
+        }
+
+        $row = clone $row;
+
+        foreach (['lines', 'credits', 'allocation', 'items'] as $column) {
+            $row->{$column} = $row->{$column} === null ? null : (array) json_decode((string) $row->{$column}, true);
+        }
+
+        $row->lines ??= [];
+        $row->credits ??= [];
+        $row->amount_minor = (int) $row->amount_minor;
+        $row->prices_include_vat = (bool) $row->prices_include_vat;
+
+        if ($row->allocation !== null) {
+            $row->allocation = array_map('intval', $row->allocation);
+        }
+
+        return $row;
+    }
+
+    private static function json(array $value): string
+    {
+        return json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+
+    private function db(): ConnectionInterface
+    {
+        return DB::connection($this->db);
+    }
+}

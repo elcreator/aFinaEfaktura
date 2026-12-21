@@ -1,0 +1,248 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaEfaktura\Refunds;
+
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Documents\Corrections\Correction;
+use Elcreator\aFina\Documents\Corrections\CorrectionException;
+use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
+use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
+use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
+use Elcreator\aFinaEfaktura\Review\ReviewItem;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
+use Elcreator\aFinaEfaktura\Support\Actor;
+use Elcreator\aFinaEfaktura\Support\Clock;
+use Elcreator\aFinaEfaktura\Support\Lang;
+use Elcreator\aFinaEfaktura\Support\Settings;
+
+/**
+ * The operator's actions on the reviews of a refund's credit note (ACC-13). None of them calls efaktura.sk or moves money.
+ *
+ * REFUND_MIXED_RATES (the refund of an invoice of several VAT rates or treatments):
+ * - `allocate`: amounts by line of the invoice (`1=40.00; 3=-4.00`), checked against what is left of each line; the
+ *   credit note's lines are proposed under a short code and the review stays open;
+ * - `confirm_credit`: confirms the proposal of that code, checked again against the other refunds of the invoice; the
+ *   review is resolved and the refund, parked on it, issues the credit note after checking it against the invoice once
+ *   more. A second confirmation finds nothing to confirm.
+ *
+ * CREDIT_NOTE_BLOCKED (efaktura.sk takes no more credit notes of the invoice through its API), closed only by an action
+ * once the correction aFina holds has an outcome:
+ * - `record_external`: the credit note issued by hand, recorded in aFina by the external route with its number as
+ *   evidence and its issue date;
+ * - `check_again`: closes the review when the correction was issued or taken back in aFina meanwhile; else it stays open.
+ */
+final class RefundReviewActions
+{
+    public const ALLOCATE = 'allocate';
+    public const CONFIRM = 'confirm_credit';
+    public const RECORD = 'record_external';
+    public const CHECK = 'check_again';
+
+    public const CODES = [ReviewRequired::REFUND_MIXED_RATES, ReviewRequired::CREDIT_NOTE_BLOCKED];
+    public const EVIDENCE_MAX = 120;
+
+    public function __construct(
+        private readonly ReviewQueue $reviews,
+        private readonly RefundAllocations $allocations,
+        private readonly ConnectionRepository $connections,
+        private readonly Settings $settings,
+        private readonly Clock $clock,
+        private readonly CorrectionLedger $ledger = new CorrectionLedger(),
+        private readonly CorrectionQueries $queries = new CorrectionQueries(),
+    ) {
+    }
+
+    /**
+     * The actions an open item offers now; empty for another code.
+     *
+     * @return list<string>
+     */
+    public function reviewActions(ReviewItem $item): array
+    {
+        if (!$item->isOpen()) {
+            return [];
+        }
+
+        if ($item->code === ReviewRequired::CREDIT_NOTE_BLOCKED) {
+            return self::blockedCorrection($item) === null ? [] : [self::RECORD, self::CHECK];
+        }
+
+        if ($item->code !== ReviewRequired::REFUND_MIXED_RATES) {
+            return [];
+        }
+
+        $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey);
+
+        return match ($row?->status) {
+            RefundAllocations::OPEN => [self::ALLOCATE],
+            RefundAllocations::PROPOSED => [self::ALLOCATE, self::CONFIRM],
+            default => [],
+        };
+    }
+
+    /** Whether only an action closes the item: a blocked credit note whose correction aFina holds. */
+    public static function actionsOnly(ReviewItem $item): bool
+    {
+        return $item->code === ReviewRequired::CREDIT_NOTE_BLOCKED && self::blockedCorrection($item) !== null;
+    }
+
+    /**
+     * @param array<string, mixed> $inputs checked here, never trusted as they come
+     * @return array<string, string|int> what was done: `action`, `outcome`, `review` (open or resolved)
+     * @throws \InvalidArgumentException|\LogicException a message for the operator; nothing was changed
+     */
+    public function act(ReviewItem $item, string $action, string $actor, ?string $reason, array $inputs): array
+    {
+        $actor = Actor::check($actor);
+
+        if (!in_array($action, $this->reviewActions($item), true)) {
+            throw new \LogicException(Lang::get('review_action_unavailable', ['id' => $item->id, 'action' => substr($action, 0, 64)]));
+        }
+
+        $text = static fn (string $key): string => is_string($inputs[$key] ?? null) ? trim($inputs[$key]) : '';
+
+        return match ($action) {
+            self::ALLOCATE => $this->allocate($item, $actor, $text('lines')),
+            self::CONFIRM => $this->confirm($item, $actor, $reason, $text('proposal')),
+            self::RECORD => $this->record($item, $actor, $reason, $text('evidence'), $text('issued_on')),
+            self::CHECK => $this->check($item, $actor, $reason),
+        };
+    }
+
+    /**
+     * What the operator needs to allocate: each line of the invoice with what is left of it, the credit notes of the
+     * invoice the package did not issue, and the proposal waiting for a confirmation. At most `$room` entries.
+     *
+     * @return array<string, string>
+     */
+    public function details(ReviewItem $item, int $room): array
+    {
+        $row = $item->code === ReviewRequired::REFUND_MIXED_RATES ? $this->allocations->forSubject($item->connectionId, $item->subjectKey) : null;
+
+        if ($row === null || $room < 1) {
+            return [];
+        }
+
+        $details = [];
+        $consumed = $this->allocations->consumed($row->connection_id, $row->invoice_id, $row->refund_ref);
+
+        if ($row->proposal !== null && $row->status === RefundAllocations::PROPOSED) {
+            $details['proposal'] = $row->proposal . ': ' . implode('; ', array_map(static fn ($line, $amount): string => $line . '=' . LineAllocation::decimal($amount, $row->currency),
+                array_keys((array) $row->allocation), (array) $row->allocation));
+        }
+
+        $lines = $row->lines;
+        $shown = array_slice($lines, 0, max(0, $room - count($details) - 1));
+
+        foreach ($shown as $line) {
+            $left = $line['gross_minor'] - ($consumed[$line['line']] ?? 0);
+            $details['line_' . $line['line']] = Lang::get('allocation_line', [
+                'description' => $line['description'] !== '' ? $line['description'] : '-',
+                'quantity' => $line['quantity'],
+                'rate' => $line['rate'] . ($line['treatment'] !== null ? ' ' . $line['treatment'] : ''),
+                'amount' => LineAllocation::decimal($line['gross_minor'], $row->currency),
+                'left' => LineAllocation::decimal($left, $row->currency),
+            ]);
+        }
+
+        if (count($shown) < count($lines)) {
+            $details['lines_more'] = (string) (count($lines) - count($shown));
+        }
+
+        return $details;
+    }
+
+    /** @return array<string, string|int> */
+    private function allocate(ReviewItem $item, string $actor, string $lines): array
+    {
+        $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey) ?? throw new \LogicException(Lang::get('allocation_none'));
+        $row = $this->allocations->propose($row, $lines, $actor, $this->sign($item));
+
+        return ['action' => self::ALLOCATE, 'outcome' => 'proposed', 'proposal' => (string) $row->proposal, 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
+    }
+
+    /** @return array<string, string|int> */
+    private function confirm(ReviewItem $item, string $actor, ?string $reason, string $code): array
+    {
+        $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey) ?? throw new \LogicException(Lang::get('allocation_none'));
+        $this->allocations->confirm($row, $code, $actor, $this->sign($item));
+        // Closing it wakes the refund parked on it, which issues the credit note.
+        $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::CONFIRM]);
+
+        return ['action' => self::CONFIRM, 'outcome' => 'confirmed', 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
+    }
+
+    /** @return array<string, string|int> */
+    private function record(ReviewItem $item, string $actor, ?string $reason, string $evidence, string $issuedOn): array
+    {
+        $correction = $this->pending($item);
+
+        if ($evidence === '' || mb_strlen($evidence) > self::EVIDENCE_MAX || preg_match('/[\x00-\x1F\x7F]/', $evidence) === 1) {
+            throw new \InvalidArgumentException(Lang::get('blocked_evidence_invalid', ['max' => self::EVIDENCE_MAX]));
+        }
+
+        $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $issuedOn);
+
+        if ($date === false || $date->format('Y-m-d') !== $issuedOn || $issuedOn > $this->clock->now()->format('Y-m-d')) {
+            throw new \InvalidArgumentException(Lang::get('blocked_issued_on_invalid'));
+        }
+
+        try {
+            $recorded = $this->ledger->record(new Correction($correction->originalId, $correction->source, $correction->key, $correction->currency, $correction->lines,
+                issuedOn: $issuedOn, route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: $correction->reasonCode));
+        } catch (CorrectionException $e) {
+            throw new \InvalidArgumentException(Lang::get('blocked_record_refused', ['reason' => $e->reason]));
+        }
+
+        $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::RECORD]);
+
+        return ['action' => self::RECORD, 'outcome' => $recorded->status, 'correction_id' => $recorded->id, 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
+    }
+
+    /** @return array<string, string|int> */
+    private function check(ReviewItem $item, string $actor, ?string $reason): array
+    {
+        $id = self::blockedCorrection($item) ?? throw new \LogicException(Lang::get('blocked_correction_missing'));
+        $correction = $this->queries->find($id) ?? throw new \LogicException(Lang::get('blocked_correction_missing'));
+
+        if ($correction->status === CorrectionRecord::PENDING) {
+            $this->reviews->noteRecheck($item->id, ['recheck' => 'pending', 'recheck_at' => $this->clock->now()->format(DATE_ATOM), 'recheck_by' => $actor], $reason);
+
+            return ['action' => self::CHECK, 'outcome' => 'pending', 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
+        }
+
+        $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::CHECK]);
+
+        return ['action' => self::CHECK, 'outcome' => $correction->status, 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
+    }
+
+    /** The blocked correction of the item, still waiting to be issued. */
+    private function pending(ReviewItem $item): CorrectionRecord
+    {
+        $id = self::blockedCorrection($item) ?? throw new \LogicException(Lang::get('blocked_correction_missing'));
+        $correction = $this->queries->find($id);
+
+        if ($correction === null || $correction->status !== CorrectionRecord::PENDING) {
+            throw new \LogicException(Lang::get('blocked_correction_settled'));
+        }
+
+        return $correction;
+    }
+
+    private static function blockedCorrection(ReviewItem $item): ?string
+    {
+        $id = $item->details['correction_id'] ?? null;
+
+        return is_string($id) && $id !== '' ? $id : null;
+    }
+
+    private function sign(ReviewItem $item): int
+    {
+        $connection = $this->connections->get($item->connectionId);
+
+        return $this->settings->get($connection, 'refunds.amount_sign', CreditNoteIssuer::SIGN_POSITIVE) === CreditNoteIssuer::SIGN_NEGATIVE ? -1 : 1;
+    }
+}
