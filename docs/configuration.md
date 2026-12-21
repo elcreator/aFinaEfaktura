@@ -130,15 +130,15 @@ See [Issuing, sending and payments](invoicing.md#issuing-sending-and-payments) a
 | Option | Type, default | Meaning |
 |---|---|---|
 | `invoice.trigger` | string, `on_payment` | What creates the invoice: payment, or (`on_status`) an order reaching one of `invoice.supply_statuses` |
-| `invoice.scope` | string, `peppol_only` | `peppol_only` issues only documents that must go through Peppol; `all` also issues the others, without Peppol |
+| `invoice.scope` | string, `peppol_only` | `peppol_only` issues only documents that must go through Peppol; `all` also issues the others, without Peppol. Beside other invoicing services see [One invoicing service per order](invoicing.md#one-invoicing-service-per-order) |
 | `invoice.delivery_date` | string, `payment_date` | Which date is the delivery date, for example `payment_date`; refused with `DELIVERY_DATE_UNKNOWN` when that date is not known |
 | `invoice.supply_statuses` | list, `[]` | With `on_status`, the shop statuses that issue the invoice |
 | `invoice.due_days` | int, `14` | Days from issue to the due date; not used with `on_payment`, where it is 0 |
 | `invoice.note` | map by language, `[]` | Note text on the invoice |
 | `invoice.dry_run_first` | bool, `false` | Validate the invoice with `dry_run=true` before the create; a refusal issues nothing. It costs one call of the 30 per minute limit |
-| `peppol.supplier_sk_vat_payer` | bool or null, `null` | Whether the seller is a Slovak VAT payer, for Peppol eligibility; null: not stated |
-| `peppol.excluded_scenarios` | list, `[]` | Peppol scenarios treated as not expected |
-| `peppol.block_on_unknown` | bool, `true` | An unknown eligibility is held for a person; false issues nothing for it |
+| `peppol.supplier_sk_vat_payer` | bool or null, `null` | Whether the seller is a Slovak VAT payer, for Peppol eligibility. `true`: registered under § 4, 4b or 4c; `false`: not registered, or only under § 5, so without the e-invoice duty; null: not stated |
+| `peppol.excluded_scenarios` | list, `[]` | Peppol scenarios treated as not expected. They also take the order out of the e-invoice duty from 2027, so list only what your accountant confirmed |
+| `peppol.block_on_unknown` | bool, `true` | An unknown eligibility is held for a person; false treats it as not expected. No effect from 2027-01-01: it is always held |
 | `peppol.alternative_until` | date, `2030-06-30` | The alternative path for a held invoice is offered until this date |
 | `peppol.preflight` | bool, `true` | Check the recipient before sending |
 | `peppol.lookup_retry_minutes` | int, `60` | Wait before a recipient lookup is repeated |

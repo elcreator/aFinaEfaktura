@@ -8,14 +8,15 @@ use Illuminate\Contracts\Container\Container;
 
 /**
  * Whether the installed aFina has the kernel APIs aFinaEfaktura calls: validating connection sources (K43), legal
- * documents (K44), OAuth connect (K47) and review actions with fields (K71, aFina 0.1.78). An older aFina is found here
+ * documents (K44), OAuth connect (K47), review actions with fields (K71) and one issuing service per order with legal
+ * duties (K82, K84, aFina 0.1.81). An older aFina is found here
  * and said so in the log, instead of failing on the first missing call; the package then registers nothing (not even its
  * connection kind, which implements a K47 interface) and the site keeps working.
  */
 final class KernelSupport
 {
     /** The oldest aFina the package works with. */
-    public const MINIMUM = 'aFina 0.1.78 (K43 validating connection sources, K44 legal documents, K47 OAuth connect, K71 review action fields)';
+    public const MINIMUM = 'aFina 0.1.81 (K43 validating connection sources, K44 legal documents, K47 OAuth connect, K71 review action fields, K84 document issuers with legal duties)';
 
     /** Class or interface, and a method it must have (null: the type alone). Strings, so nothing loads early. */
     public const REQUIRED = [
@@ -36,6 +37,10 @@ final class KernelSupport
         ['Elcreator\\aFina\\Checkpoints\\CheckpointRepository', 'locked'],
         // Without it the reviews would vanish from the Reviews tab, digest and health while invoicing went on.
         ['Elcreator\\aFina\\Review\\ResolvesWithActionInputs', 'resolveWithInputs'],
+        ['Elcreator\\aFina\\Documents\\Issuers\\DocumentIssuers', 'claim'],
+        ['Elcreator\\aFina\\Documents\\Issuers\\IssuerRegistry', 'register'],
+        // Without the duties an order could go to a service that must not issue it.
+        ['Elcreator\\aFina\\Documents\\Issuers\\IssuerAnswer', 'required'],
     ];
 
     /** @param list<array{0: string, 1: ?string}> $required */

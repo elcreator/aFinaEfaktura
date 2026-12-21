@@ -73,7 +73,7 @@ final class CreditNoteIssuer
      * The reasons that rule out an invoice here for good. Any other may change (cancelled, outside Peppol, routed
      * elsewhere) or race a worker that read the order before (cancelled, deleted, gone from the shop).
      */
-    public const NEVER_INVOICED = ['other_environment', 'other_connection'];
+    public const NEVER_INVOICED = ['other_environment', 'other_connection', 'other_issuer'];
     public const REVIEW_DAYS = 30;
 
     public function __construct(

@@ -605,3 +605,12 @@ it('computes exact amounts and refuses bad ones', function () {
         expect(efakturaCatch($bad)->errorCode)->toBe(OrderRefused::LINE_AMOUNT_INVALID);
     }
 });
+
+it('decides about Peppol from the same facts of the order as the answer to aFina', function () {
+    $context = new InvoiceContext(new DateTimeImmutable('2027-01-15T10:00:00Z'), new DateTimeImmutable('2027-01-15T10:00:00Z'));
+    $reasons = fn (array $order) => ($this->build)(efakturaOrder($order), context: $context)->peppol->reasons;
+
+    expect($reasons([]))->toBe(['domestic_b2b'])
+        ->and($reasons(['shipping' => []]))->toBe(['delivery_country_unknown'])
+        ->and($reasons(['lines' => [efakturaLine(['taxRate' => '0'])], 'total' => 10000]))->toBe(['supply_vat_unknown']);
+});

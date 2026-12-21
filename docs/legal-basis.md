@@ -29,7 +29,7 @@ read no more, the 30 days a report is awaited, the evidence retry window, `deadl
 - **EU-2025-516:** Council Directive (EU) 2025/516 (VAT in the digital age), EUR-Lex:
   https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=OJ%3AL_202500516
 
-All entries were checked on 2026-12-08 against these sources. The research was done by the owner's legal check
+All entries were checked on 2026-12-08 against these sources unless they name another date. The research was done by the owner's legal check
 (Codex), and the quotes are taken from it.
 
 ## LB-SK-EINV-START: mandatory e-invoicing from 2027-01-01
@@ -57,6 +57,59 @@ All entries were checked on 2026-12-08 against these sources. The research was d
   - `poll.events_from` (config `aFinaEfaktura.php`, default `2027-01-01`);
   - `Inbound\Poller`: the event-list backup starts on that date. efaktura.sk's own docs (A.17) also date the
     `fs_report.*` events from then.
+
+## LB-SK-EINV-DUTY: for which orders the e-invoice is mandatory
+
+- **Jurisdiction:** Slovakia.
+- **Act:** SK-222-2004 as amended by SK-385-2025, read on 2026-12-19 in the consolidated text from 2027-01-01.
+- **Provision and quote:**
+  - § 85o ods. 2, the seller: „Platiteľ podľa § 4, 4b alebo § 4c, ktorý počnúc 1. januárom 2027 dodal osobe podľa odseku 3
+    tovar s miestom dodania podľa § 13 v tuzemsku alebo ktorý dodal osobe podľa odseku 3 službu s miestom dodania podľa
+    § 15, § 16 alebo § 65 ods. 1 v tuzemsku alebo prijal platbu pred týmto dodaním tovaru alebo služby, je povinný
+    vyhotoviť elektronickú faktúru podľa odseku 4“;
+  - § 85o ods. 2, the exceptions: „to neplatí, ak je dodanie tovaru alebo služby oslobodené od dane podľa § 28 až 43 a 47
+    alebo ak platiteľ vyhotovil pri dodaní tovaru alebo služby zjednodušenú faktúru podľa § 74 ods. 3 písm. a) alebo
+    písm. b)“;
+  - § 85o ods. 3, the buyer: „a) zdaniteľná osoba, ktorá má v tuzemsku sídlo, miesto podnikania, prevádzkareň, bydlisko
+    alebo sa v tuzemsku obvykle zdržiava, …“, „b) nezdaniteľná právnická osoba, ktorá má v tuzemsku sídlo alebo miesto
+    charakterizované dostatočným stupňom stálosti …“;
+  - § 85o ods. 8: the deadline is kept when the invoice is issued within 15 days „odo dňa dodatočného oznámenia
+    odberateľa, že je osobou, ktorej bol tento platiteľ povinný vyhotoviť faktúru“;
+  - § 85o ods. 9 písm. c): the data reported of an e-invoice „ak je osobou povinnou platiť daň v tuzemsku príjemca
+    plnenia podľa § 69 ods. 10 až 12“, so domestic reverse charge is among the mandatory e-invoices;
+  - § 4 ods. 1: a person with „sídlo, miesto podnikania alebo prevádzkareň v tuzemsku“ becomes a payer under § 4;
+    § 5 ods. 1: one that has none of them („zahraničná osoba“);
+  - § 13 ods. 1 písm. a): goods that are sent are supplied where the dispatch begins; § 15 ods. 1: a service to a business
+    is supplied at its seat, or at the establishment it is supplied to;
+  - § 43 ods. 1: goods sent from Slovakia to another member state are exempt when the buyer is identified for VAT there.
+- **What the package makes of it** (`Peppol\Eligibility`, `Issuer\EfakturaIssuer`):
+  - **Holds:** a Slovak VAT payer, a company billed in Slovakia with a DIČ of 10 digits, goods that stay in Slovakia or are
+    mapped as taxed there (`delivery:<ISO>`), VAT on at least one line, no reverse charge, no exemption.
+  - **May hold, a person decides:** a company billed in Slovakia without a valid DIČ; a company without a country; a person
+    with a DIČ or IČ DPH; a payer billed abroad with Slovak signs (a Slovak IČ DPH, DIČ or IČO, or goods delivered to
+    Slovakia), as it may have its seat or an establishment there; goods of a Slovak company delivered abroad, as the supply
+    is still Slovak under § 13 and only an exemption (§ 43, § 47) ends the duty; goods that are shipped without a known
+    delivery country, for either buyer; reverse charge with a Slovak buyer; a seller with
+    its seat abroad, as with an establishment in Slovakia it is registered under § 4; a supply without VAT on any line and
+    without a mapped exemption; facts that contradict each other, such as a foreign VAT id at a Slovak address.
+  - **Does not hold:** the seller is no VAT payer, or is registered only under § 5 (`peppol.supplier_sk_vat_payer = false`);
+    a consumer without a DIČ or IČ DPH (one who turns out to be a business is ods. 8); a company billed abroad without
+    Slovak signs; an exempt supply; a treatment the seller lists in `peppol.excluded_scenarios`.
+- **What the order does not say, so the package cannot see it:**
+  - the day of supply. The package takes the day it is asked, in Bratislava. An order invoiced in December 2026 and supplied in
+    January 2027 is treated as before the duty: **unverified** whether a payment taken in 2026 for a supply in 2027 needs the
+    e-invoice;
+  - whether the seller also made out a simplified invoice (§ 74 ods. 3 písm. a): a price of at most 100 EUR with VAT;
+    písm. b): e-kasa, at most 400 EUR). Small orders are treated as covered;
+  - the recipients that must not get an e-invoice (§ 85o ods. 2, last sentence: intelligence services, defence, classified
+    matters) and the landlord's tenant of § 71 ods. 5: the operator gives such an order to another service;
+  - whether an IČO is Slovak or Czech: both have 8 digits. At a Czech address it is taken for a Czech one.
+- **Unverified:** § 65 ods. 1 (travel services) and the texts of §§ 28 to 42 and 47 were not read; the package relies on the
+  operator's mapping to say that a supply is exempt. Exemptions outside §§ 28 to 43 and 47 (such as § 48) do not end
+  the duty: do not map them as `exempt` without your accountant.
+- **Version relied on:** SK-222-2004 consolidated from 2027-01-01; checked on 2026-12-19 on the official text.
+- **Used in:** `Peppol\Eligibility::DUTY_FROM` and its reasons, `Issuer\EfakturaIssuer::accepts()`, the mapping key
+  `delivery:<ISO>` (`Mappings\MappingDomains`, `Tax\TaxResolver`).
 
 ## LB-SK-EINV-REPORT: reporting the invoice data to the Finančná správa
 

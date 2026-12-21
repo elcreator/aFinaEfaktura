@@ -10,6 +10,7 @@ use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
+use Elcreator\aFinaEfaktura\Exceptions\NotTheIssuer;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Exceptions\WaitingFor;
@@ -33,6 +34,7 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *   nothing and posts nothing back;
  * - the order is read through the order port, never from the event, and only an order of the configured
  *   `orders.commerce_source` (when set) is handled;
+ * - an order aFina gave to another service, or to none yet, ends with aFina's own outcome (NotTheIssuer);
  * - a review is raised and the delivery acknowledged; every other error goes through OutcomeMapper.
  */
 final class InvoiceDelivery
@@ -138,6 +140,15 @@ final class InvoiceDelivery
             } catch (WaitingFor $e) {
                 $waits[] = $e;
                 $receipts[] = ['order_local_id' => $localId, 'waiting' => $e->errorCode];
+            } catch (NotTheIssuer $e) {
+                if ($e->other()) {
+                    $receipts[] = ['order_local_id' => $localId] + (array) $e->outcome()->receipt;
+
+                    continue;
+                }
+
+                $waits[] = new WaitingFor($e->errorCode, $e->getMessage(), $e->decision->wakeOn(), $e->remedy());
+                $receipts[] = ['order_local_id' => $localId, 'waiting' => $e->errorCode];
             } catch (ReviewRequired $e) {
                 $settled = $this->reviews->settle($e, $connection);
 
@@ -176,7 +187,7 @@ final class InvoiceDelivery
         if ($waits !== []) {
             $wakeOn = array_values(array_unique(array_merge(...array_map(static fn (WaitingFor $w) => $w->wakeOn, $waits)), SORT_REGULAR));
 
-            return $this->mapper->map(new WaitingFor($waits[0]->errorCode, implode(' ', array_map(static fn (WaitingFor $w) => $w->getMessage(), $waits)), $wakeOn));
+            return $this->mapper->map(new WaitingFor($waits[0]->errorCode, implode(' ', array_map(static fn (WaitingFor $w) => $w->getMessage(), $waits)), $wakeOn, $waits[0]->remedy()));
         }
 
         return $permanent ?? DeliveryOutcome::succeeded(['orders' => $receipts]);
@@ -360,6 +371,10 @@ final class InvoiceDelivery
 
     private function fail(Connection $connection, \Throwable $e): DeliveryOutcome
     {
+        if ($e instanceof NotTheIssuer) {
+            return $e->outcome();
+        }
+
         if ($e instanceof ReviewRequired) {
             return $this->reviews->settle($e, $connection);
         }

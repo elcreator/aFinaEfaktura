@@ -41,10 +41,14 @@ final class HoldDeadlines
     {
     }
 
-    /** Opens the deadline unless the order has one (its first due date stands). */
+    /**
+     * Opens the deadline unless the order has one (its first due date stands); one closed when another service got the
+     * order counts again.
+     */
     public function open(Connection $connection, OrderSnapshot $order, string $dueOn): void
     {
         $this->insert($connection, $order->source, $order->localId, self::ISSUE_BY, $dueOn);
+        $this->query($connection, $order->source, $order->localId, self::ISSUE_BY)->where('status', self::VOID)->update(['status' => self::OPEN, 'updated_at' => Carbon::now()]);
     }
 
     /**

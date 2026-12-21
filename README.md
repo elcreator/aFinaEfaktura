@@ -19,13 +19,14 @@ follows its status through webhooks. It talks to the shop only through aFina.
 - [Plans, calls and Peppol credits](docs/connection.md#plans-calls-and-peppol-credits).
 - [Routing](docs/routing-and-mappings.md#routing), [buyer](docs/routing-and-mappings.md#buyer), [lines](docs/routing-and-mappings.md#lines) and [mappings](docs/routing-and-mappings.md#mappings).
 - [Tax and the invoice](docs/invoicing.md#tax-and-the-invoice) and [Peppol eligibility](docs/invoicing.md#peppol-eligibility-and-the-recipient).
+- [One invoicing service per order](docs/invoicing.md#one-invoicing-service-per-order), beside other invoicing packages.
 - [Issuing, sending and payments](docs/invoicing.md#issuing-sending-and-payments).
 - [Refunds and cancelled orders](docs/invoicing.md#refunds-and-cancelled-orders).
 - [Webhooks and statuses](docs/webhooks-and-review.md#webhooks-and-statuses) and the [review queue](docs/webhooks-and-review.md#review-queue).
 
 ## Requirements
 
-- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.78 or newer (review action fields, K71).
+- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.81 or newer (one invoicing service per order, with legal duties).
   On an older aFina the package registers nothing and says so in the log.
 - An efaktura.sk account.
 

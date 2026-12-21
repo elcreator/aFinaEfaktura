@@ -15,6 +15,8 @@ use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
+use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
@@ -64,6 +66,8 @@ use Elcreator\aFinaEfaktura\Inbound\WebhookVerifier;
 use Elcreator\aFinaEfaktura\Invoice\CreateIntents;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceBuilder;
 use Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer;
+use Elcreator\aFinaEfaktura\Issuer\AnswerWatch;
+use Elcreator\aFinaEfaktura\Issuer\EfakturaIssuer;
 use Elcreator\aFinaEfaktura\Items\LineItems;
 use Elcreator\aFinaEfaktura\Mappings\EfakturaMappings;
 use Elcreator\aFinaEfaktura\Mappings\EfakturaMappingValidator;
@@ -187,6 +191,12 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $this->whenResolved(ConnectionSources::class, static function (ConnectionSources $sources, Container $app): void {
                 if (KernelSupport::of($app)->supported()) {
                     $sources->add(new EfakturaConnectionSource(static fn () => $app->make(EfakturaClients::class), static fn (): string => self::siteName()));
+                }
+            });
+            // One of the services aFina chooses from for each order.
+            $this->whenResolved(IssuerRegistry::class, static function (IssuerRegistry $issuers, Container $app): void {
+                if (KernelSupport::of($app)->supported()) {
+                    $issuers->register($app->make(EfakturaIssuer::class));
                 }
             });
             // Open reviews in aFina's Reviews tab, digest and health (kernel K52, review actions K62: KernelSupport needs both).
@@ -368,6 +378,27 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             // Finance pages by limit and offset; without Finance the query answers no records.
             OrderPayments::fromQueries(static fn (): PaymentQueries => $app->make(PaymentQueries::class))(...),
             $app->make(CancellationStart::class),
+            $app->make(DocumentIssuers::class),
+            $app->make(ReviewQueue::class),
+        ));
+        $this->app->singleton(EfakturaIssuer::class, static fn ($app) => new EfakturaIssuer(
+            $app->make(EfakturaConnections::class),
+            $app->make(Router::class),
+            $app->make(Eligibility::class),
+            $app->make(OrderReferences::class),
+            $app->make(InvoiceIssuer::class),
+            $app->make(DocumentQueries::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(AnswerWatch::class, static fn ($app) => new AnswerWatch(
+            $app->make(DocumentIssuers::class),
+            $app->make(EfakturaConnections::class),
+            $app->make(Eligibility::class),
+            $app->make(MappingRepository::class),
+            $app->make(CheckpointRepository::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ConnectionRepository::class),

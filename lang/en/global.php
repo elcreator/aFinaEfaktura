@@ -207,6 +207,8 @@ return [
     'remedy_line_amount_invalid' => 'Correct the amounts of the order (one currency, at most the minor units of the currency), then redeliver.',
     'remedy_payload_hook_invalid' => 'Fix the listener of aFinaEfaktura.InvoicePayload: it may add fields, but not change the tax, the buyer ids or the total. Then redeliver.',
     'remedy_total_mismatch' => 'Compare the order total with its lines, discounts and shipping and correct the order, or issue this invoice by hand.',
+    'error_chosen_not_peppol' => 'The order was given to efaktura.sk, which issues only invoices that go through Peppol here.',
+    'remedy_chosen_not_peppol' => 'Choose another service for this order in the document issuers of aFina (afina:documents:issuer), complete or correct the order, or set invoice.scope to all.',
     'remedy_peppol_eligibility_unknown' => "Complete the buyer's country and DIČ, or the seller's VAT payer status and country, then redeliver; or decide by hand.",
     'remedy_peppol_lookup_unavailable' => 'Check again later, or decide by hand whether the invoice goes through Peppol.',
     'remedy_prices_include_vat_unsupported' => 'Set tax.price_mode to net and store net prices with the orders, then redeliver.',

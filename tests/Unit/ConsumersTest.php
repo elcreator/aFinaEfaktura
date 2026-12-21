@@ -89,10 +89,17 @@ it('wires the package\'s consumers, the original job and the invoice command thr
     $app->instance(\Illuminate\Http\Client\Factory::class, $s['http']);
     $app->singleton(\Elcreator\aFina\Events\SubscriptionRegistry::class);
     $app->singleton(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+    $app->singleton(\Elcreator\aFina\Documents\Issuers\IssuerRegistry::class);
+    $app->singleton(\Elcreator\aFina\Documents\Issuers\DocumentIssuers::class, static fn ($app) => new \Elcreator\aFina\Documents\Issuers\DocumentIssuers(
+        $app->make(\Elcreator\aFina\Documents\Issuers\IssuerRegistry::class), static fn () => [], $s['queries'], new \Elcreator\aFina\Delivery\DeliveryOperations(),
+        new \Elcreator\aFina\Checkpoints\CheckpointRepository()));
 
     (new aFinaEfakturaServiceProvider($app))->register();
 
-    foreach ([\Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery::class, \Elcreator\aFinaEfaktura\Export\InvoiceExporter::class,
+    expect($app->make(\Elcreator\aFina\Documents\Issuers\IssuerRegistry::class)->get('efaktura'))->toBeInstanceOf(\Elcreator\aFinaEfaktura\Issuer\EfakturaIssuer::class);
+
+    foreach ([\Elcreator\aFinaEfaktura\Issuer\AnswerWatch::class,
+        \Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery::class, \Elcreator\aFinaEfaktura\Export\InvoiceExporter::class,
         \Elcreator\aFinaEfaktura\Documents\OriginalFetchJob::class, \Elcreator\aFinaEfaktura\Peppol\PeppolSender::class,
         \Elcreator\aFinaEfaktura\Payments\PaymentPoster::class, \Elcreator\aFinaEfaktura\Peppol\Transport::class,
         \Elcreator\aFinaEfaktura\Refunds\InvoiceVoider::class, \Elcreator\aFinaEfaktura\Refunds\OrderCancellations::class,

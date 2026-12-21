@@ -21,10 +21,18 @@ final class WaitingFor extends EfakturaException
     public const AWAITING_SENT = 'AWAITING_SENT';
     public const AWAITING_ORIGINAL = 'AWAITING_ORIGINAL';
 
-    /** @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn */
-    public function __construct(string $errorCode, string $message, public readonly array $wakeOn = [])
+    /**
+     * @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn
+     * @param string|null $remedyKey the translation key of the remedy, for a code of aFina's own
+     */
+    public function __construct(string $errorCode, string $message, public readonly array $wakeOn = [], private readonly ?string $remedyKey = null)
     {
         parent::__construct($errorCode, $message);
+    }
+
+    public function remedy(): ?string
+    {
+        return $this->remedyKey ?? parent::remedy();
     }
 
     public function retryable(): bool

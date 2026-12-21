@@ -28,10 +28,13 @@ final class MappingDomains
 
     public const ALL = [self::VAT_RATE, self::TAX_TREATMENT, self::PAYMENT_METHOD, self::LANGUAGE, self::UNIT];
 
+    /** Key prefix of a treatment for orders of Slovak buyers whose goods go to another country. */
+    public const DELIVERY = 'delivery:';
+
     /** Source keys by domain. */
     public const KEYS = [
         self::VAT_RATE => '~^(?:rate:\d{1,3}(?:\.\d{1,4})?|code:[A-Za-z0-9_.\-]{1,64}|shipping|\*)$~',
-        self::TAX_TREATMENT => '~^(?:country:[A-Z]{2}|\*)$~',
+        self::TAX_TREATMENT => '~^(?:(?:country|delivery):[A-Z]{2}|\*)$~',
         self::PAYMENT_METHOD => '~^(?:kind:[a-z_]{2,32}|\*|[A-Za-z0-9_.:\-]{1,64})$~',
         // Canonical only (`sk`, `en-us`): lookups lower-case the order's language and write `_` as `-`.
         self::LANGUAGE => '~^(?:[a-z]{2}(?:-[a-z]{2})?|\*)$~',

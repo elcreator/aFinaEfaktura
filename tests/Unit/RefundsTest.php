@@ -371,7 +371,7 @@ it('skips a refund before any invoice only for an order pinned to another connec
 
     expect($pinned->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001', 'reason' => 'other_connection'])
         ->and($other->receipt)->toMatchArray(['skipped' => 'no_invoice', 'reason' => 'other_environment'])
-        ->and(CreditNoteIssuer::NEVER_INVOICED)->toBe(['other_environment', 'other_connection']);
+        ->and(CreditNoteIssuer::NEVER_INVOICED)->toBe(['other_environment', 'other_connection', 'other_issuer']);
 });
 
 it('parks a refund before any invoice on an unknown Peppol decision, whether it would be held or issue nothing', function () {
