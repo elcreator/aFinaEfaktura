@@ -16,6 +16,7 @@ use Elcreator\aFina\Documents\Corrections\CorrectionPosition;
 use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
 use Elcreator\aFinaEfaktura\Refunds\CreditCorrections;
 use Elcreator\aFinaEfaktura\Refunds\CreditNote;
 use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
@@ -129,6 +130,65 @@ it('records a credit note whose answer was lost once it is found again', functio
         ->and($recovered->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->credits)())->toHaveCount(1)
         ->and(array_map(static fn (CorrectionRecord $r) => [$r->status, $r->documentId], $position->corrections))->toBe([[CorrectionRecord::ISSUED, $recovered->receipt['document_id']]]);
+});
+
+it('takes back a reservation a crash left behind before it reserves the next attempt', function () {
+    ($this->paid)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->refund)();
+    // The request was proven not sent and the row failed, but the worker stopped before the reservation was taken back.
+    DB::table(CreditNotes::TABLE)->update(['status' => CreditNotes::FAILED]);
+    efakturaTravel($this->fake, 600);
+
+    $again = ($this->refund)();
+    $position = ($this->position)();
+
+    expect($again->receipt)->toHaveKey('correction_id')
+        ->and(array_map(static fn (CorrectionRecord $r) => [$r->status, $r->reasonCode], $position->corrections))
+        ->toBe([[CorrectionRecord::ABANDONED, 'not_sent'], [CorrectionRecord::ISSUED, 'refund']]);
+});
+
+it('records a credit note whose request was sent before the update, without a reservation', function () {
+    ($this->paid)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->refund)();
+    DB::table('afina_document_correction_lines')->delete();
+    DB::table('afina_document_corrections')->delete();
+    efakturaTravel($this->fake, 600);
+
+    $recovered = ($this->refund)();
+    $position = ($this->position)();
+
+    expect($recovered->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(array_map(static fn (CorrectionRecord $r) => [$r->status, $r->netMinor, $r->documentId], $position->corrections))
+        ->toBe([[CorrectionRecord::ISSUED, -12300, $recovered->receipt['document_id']]]);
+});
+
+it('takes back the reservation of a refund\'s credit note issued with another total, which aFina counts from its own', function () {
+    ($this->paid)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->refund)();
+    $row = correctionsRow('refund-fact-1');
+    $credit = new IssuedInvoice('cn-1', '1', 'DOB', 'issued', 'credit_note', 'EUR', 12000, 9756, 2244, '2026-12-08', '2026-12-08', null, null, null, null);
+
+    $receipt = (new CreditCorrections())->record($this->s['connection'], $row, ($this->original)(), 'not-recorded', $credit, 'refund');
+
+    expect($receipt)->toBe(['correction' => 'total_mismatch'])
+        ->and(array_map(static fn (CorrectionRecord $r) => [$r->status, $r->reasonCode], ($this->position)()->corrections))->toBe([[CorrectionRecord::ABANDONED, 'total_mismatch']]);
+});
+
+it('takes back the reservation when aFina refuses to record the issued credit note', function () {
+    ($this->paid)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->refund)();
+    $row = correctionsRow('refund-fact-1');
+    $credit = new IssuedInvoice('cn-1', '1', 'DOB', 'issued', 'credit_note', 'EUR', 12300, 10000, 2300, '2026-12-08', '2026-12-08', null, null, null, null);
+
+    // A document aFina does not hold as correcting the invoice.
+    $receipt = (new CreditCorrections())->record($this->s['connection'], $row, ($this->original)(), ($this->original)(), $credit, 'refund');
+
+    expect($receipt)->toHaveKey('correction')
+        ->and(array_map(static fn (CorrectionRecord $r) => [$r->status, $r->reasonCode], ($this->position)()->corrections))->toBe([[CorrectionRecord::ABANDONED, 'not_recorded']]);
 });
 
 it('sends nothing when aFina refuses the correction, as another source credited the invoice already', function () {

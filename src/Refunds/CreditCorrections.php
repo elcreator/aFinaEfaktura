@@ -35,9 +35,9 @@ final class CreditCorrections
     {
     }
 
-    public static function key(Connection $connection, CreditNote $row): string
+    public static function key(Connection $connection, CreditNote $row, ?int $attempt = null): string
     {
-        return Keys::bounded('credit/' . $connection->id() . '/' . $row->refundRef . '/' . $row->attempt);
+        return Keys::bounded('credit/' . $connection->id() . '/' . $row->refundRef . '/' . ($attempt ?? $row->attempt));
     }
 
     /**
@@ -52,7 +52,16 @@ final class CreditCorrections
     {
         $correction = $this->correction($connection, $row, $originalId, $reasonCode);
 
-        return $correction === null ? null : $this->ledger->reserve($correction);
+        if ($correction === null) {
+            return null;
+        }
+
+        // An earlier attempt was proven not sent; a crash may have left its reservation behind.
+        for ($attempt = 1; $attempt < $row->attempt; $attempt++) {
+            $this->move($connection, $row, $originalId, fn (string $id) => $this->ledger->abandon($id, 'not_sent'), $attempt);
+        }
+
+        return $this->ledger->reserve($correction);
     }
 
     /**
@@ -79,7 +88,9 @@ final class CreditCorrections
         try {
             return ['correction_id' => $this->ledger->record($correction)->id];
         } catch (CorrectionException $e) {
-            // Issued already: aFina shows the credit note among its duties, nothing is issued again.
+            // Issued already: aFina counts the credit note from its own totals and shows it among its duties; nothing is issued again.
+            $this->abandon($connection, $row, $originalId, 'not_recorded');
+
             return ['correction' => $e->reason];
         }
     }
@@ -100,9 +111,9 @@ final class CreditCorrections
     }
 
     /** The row's correction as aFina holds it. */
-    public function find(Connection $connection, CreditNote $row, string $originalId): ?CorrectionRecord
+    public function find(Connection $connection, CreditNote $row, string $originalId, ?int $attempt = null): ?CorrectionRecord
     {
-        $key = self::key($connection, $row);
+        $key = self::key($connection, $row, $attempt);
 
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $record) {
             if ($record->source === self::SOURCE && $record->key === $key) {
@@ -173,9 +184,9 @@ final class CreditCorrections
     }
 
     /** @param \Closure(string): CorrectionRecord $move */
-    private function move(Connection $connection, CreditNote $row, string $originalId, \Closure $move): ?string
+    private function move(Connection $connection, CreditNote $row, string $originalId, \Closure $move, ?int $attempt = null): ?string
     {
-        $record = $this->find($connection, $row, $originalId);
+        $record = $this->find($connection, $row, $originalId, $attempt);
 
         if ($record === null || $record->status !== CorrectionRecord::PENDING) {
             return null;
