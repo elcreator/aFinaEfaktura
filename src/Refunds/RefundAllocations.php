@@ -49,9 +49,9 @@ final class RefundAllocations
      * @param list<array<string, mixed>> $lines as LineAllocation::lines() gives them
      * @param list<string> $credits the invoice's credit notes in efaktura.sk the package did not issue
      */
-    public function open(Connection $connection, RefundPart $part, string $invoiceId, bool $gross, array $lines, array $credits, string $reason, string $subject): object
+    public function open(Connection $connection, RefundPart $part, string $refundedOn, string $invoiceId, bool $gross, array $lines, array $credits, string $reason, string $subject): object
     {
-        return $this->db()->transaction(function () use ($connection, $part, $invoiceId, $gross, $lines, $credits, $reason, $subject): object {
+        return $this->db()->transaction(function () use ($connection, $part, $refundedOn, $invoiceId, $gross, $lines, $credits, $reason, $subject): object {
             $this->lock($connection->id(), $invoiceId);
             $row = $this->find($connection->id(), $part->ref);
             $now = Carbon::now();
@@ -62,7 +62,7 @@ final class RefundAllocations
                 $this->db()->table(self::TABLE)->insert($values + [
                     'connection_id' => $connection->id(), 'environment' => $connection->environment(), 'refund_ref' => $part->ref,
                     'commerce_source' => $part->commerceSource, 'order_local_id' => $part->orderLocalId,
-                    'amount_minor' => $part->money->amount_minor, 'currency' => $part->money->currency, 'status' => self::OPEN, 'created_at' => $now,
+                    'amount_minor' => $part->money->amount_minor, 'currency' => $part->money->currency, 'refunded_on' => $refundedOn, 'status' => self::OPEN, 'created_at' => $now,
                 ]);
             } else {
                 $same = array_column($row->lines, 'fingerprint') === array_column($lines, 'fingerprint') && $row->invoice_id === $invoiceId;
@@ -163,6 +163,17 @@ final class RefundAllocations
 
         return $this->db()->table(CreditNotes::TABLE)->where('connection_id', $connectionId)->where('invoice_id', $invoiceId)->where('status', '!=', CreditNotes::FAILED)
             ->where('refund_ref', '!=', $exceptRef)->whereNotIn('refund_ref', $allocated)->exists();
+    }
+
+    /**
+     * The last day to issue the refund's credit note: 15 days after the end of the month of the refund, the fact that
+     * changes the tax base (LB-SK-VAT-CREDIT, § 73 ods. 1 písm. e), § 85o ods. 6 písm. c)).
+     */
+    public static function deadline(object $row): ?string
+    {
+        $day = \DateTimeImmutable::createFromFormat('!Y-m-d', substr((string) ($row->refunded_on ?? ''), 0, 10));
+
+        return $day === false ? null : $day->modify('last day of this month')->modify('+15 days')->format('Y-m-d');
     }
 
     /** Holds the invoice's credit-note lock (CreditNotes::reserve()) in the caller's transaction. */

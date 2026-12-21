@@ -490,7 +490,8 @@ final class CreditNoteIssuer
         $subject = self::reviewSubject($part);
 
         if ($lines !== null) {
-            $this->allocations->open($connection, $part, $invoice->id, ($original['prices_include_vat'] ?? false) === true, $lines, $credits, $reason, $subject);
+            $this->allocations->open($connection, $part, $part->refundedAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d'), $invoice->id,
+                ($original['prices_include_vat'] ?? false) === true, $lines, $credits, $reason, $subject);
         }
 
         return new ReviewRequired(ReviewRequired::REFUND_MIXED_RATES, "Invoice {$invoice->label()} has several VAT rates or treatments; the refund of order {$part->orderLocalId} waits until a person "

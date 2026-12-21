@@ -155,6 +155,14 @@ final class RefundReviewActions
         return $details;
     }
 
+    /** The last day to issue the credit note of a refund being allocated (RefundAllocations::deadline()). */
+    public function deadline(ReviewItem $item): ?string
+    {
+        $row = $item->code === ReviewRequired::REFUND_MIXED_RATES ? $this->allocations->forSubject($item->connectionId, $item->subjectKey) : null;
+
+        return $row === null ? null : RefundAllocations::deadline($row);
+    }
+
     /** @return array<string, string|int> */
     private function allocate(ReviewItem $item, string $actor, string $lines): array
     {

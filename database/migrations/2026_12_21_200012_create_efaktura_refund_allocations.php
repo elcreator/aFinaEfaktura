@@ -30,6 +30,7 @@ return new class () extends Migration {
             $table->string('invoice_id', 64);
             $table->bigInteger('amount_minor');
             $table->char('currency', 3);
+            $table->date('refunded_on'); // in the shop's time zone: the correction's deadline counts from its month
             $table->boolean('prices_include_vat');
             $table->json('lines');
             $table->json('credits')->nullable();

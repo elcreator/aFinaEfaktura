@@ -192,6 +192,7 @@ final class EfakturaReviewSource implements ResolvesWithActionInputs
             $details,
             array_map(self::action(...), $offered),
             $row->code === ReviewRequired::PEPPOL_NO_RECIPIENT || RefundReviewActions::actionsOnly($row) ? AfinaReviewItem::CLOSABLE_ACTIONS_ONLY : AfinaReviewItem::CLOSABLE_ANY,
+            deadline: $refunds?->deadline($row),
         );
     }
 

@@ -146,7 +146,9 @@ it('shows the invoice\'s lines, proposes the credit note, and issues it at the l
         ->and($item->details)->toMatchArray(['reason' => 'no_lines', 'amount_minor' => 2100])
         ->and($item->details['line_1'])->toContain('VAT 23 · 123.00 · left 123.00')
         ->and($item->details['line_2'])->toContain('VAT 5 · 21.00 · left 21.00')
-        ->and($item->remedy)->toContain('Allocate the refund');
+        ->and($item->remedy)->toContain('Allocate the refund')
+        // Refunded on 2026-12-08: 15 days after the end of December (LB-SK-VAT-CREDIT).
+        ->and($item->deadline)->toBe('2027-01-15');
 
     ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00']);
     $proposed = ($this->item)();
