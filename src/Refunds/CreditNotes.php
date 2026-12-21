@@ -64,7 +64,7 @@ final class CreditNotes
 
             $now = Carbon::now();
             $values = ['invoice_id' => $invoiceId, 'amount_minor' => $part->money->amount_minor, 'currency' => $part->money->currency,
-                'draft' => json_encode($draft(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 'status' => self::PENDING, 'updated_at' => $now];
+                'draft' => json_encode($draft(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 'status' => self::PENDING, 'ledger' => true, 'updated_at' => $now];
 
             if ($existing !== null) {
                 $this->db()->table(self::TABLE)->where('id', $existing->id)->update($values + ['attempt' => $existing->attempt + 1]);

@@ -500,8 +500,9 @@ final class CreditNoteIssuer
                     throw new OperationNotSentException($refused->getMessage());
                 }
 
-                // Only before a first send: a later attempt may have landed, and was reserved before its first.
-                if ($context->attempt === 1 && $originalId !== null) {
+                // A later attempt may have landed: it was reserved before, unless the first one stopped short of its
+                // reservation (nothing sent then), or the row predates the ledger (sent without one; recorded once issued).
+                if ($originalId !== null && ($context->attempt === 1 || ($row->ledger && $this->corrections->find($connection, $row, $originalId) === null))) {
                     try {
                         $this->corrections->reserve($connection, $row, $originalId, self::reasonCode($part));
                     } catch (CorrectionException $e) {

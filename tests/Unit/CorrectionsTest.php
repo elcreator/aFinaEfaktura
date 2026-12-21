@@ -154,6 +154,7 @@ it('records a credit note whose request was sent before the update, without a re
     ($this->refund)();
     DB::table('afina_document_correction_lines')->delete();
     DB::table('afina_document_corrections')->delete();
+    DB::table(CreditNotes::TABLE)->update(['ledger' => false]);
     efakturaTravel($this->fake, 600);
 
     $recovered = ($this->refund)();
@@ -162,6 +163,26 @@ it('records a credit note whose request was sent before the update, without a re
     expect($recovered->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(array_map(static fn (CorrectionRecord $r) => [$r->status, $r->netMinor, $r->documentId], $position->corrections))
         ->toBe([[CorrectionRecord::ISSUED, -12300, $recovered->receipt['document_id']]]);
+});
+
+it('reserves on the next attempt when the first one stopped before its reservation, and sends nothing aFina refuses', function () {
+    ($this->paid)();
+    // The worker stops inside the first attempt, before the reservation: the ledger cannot be written.
+    DB::statement('ALTER TABLE afina_document_corrections RENAME TO afina_document_corrections_away');
+    $stopped = ($this->refund)();
+    DB::statement('ALTER TABLE afina_document_corrections_away RENAME TO afina_document_corrections');
+    (new CorrectionLedger())->record(new Correction(($this->original)(), 'manager', 'by-hand-1', 'EUR', [new CorrectionLine('23', -2000, -460)],
+        issuedOn: '2026-12-08', route: Correction::EXTERNAL, evidence: 'DOB-2026-7', actor: 'manager:1'));
+    efakturaTravel($this->fake, 600);
+
+    $again = ($this->refund)();
+
+    expect($stopped->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($this->fake->calls('POST', 'invoices'))->toHaveCount(1) // the invoice only
+        ->and($again->receipt)->toMatchArray(['review' => 'REFUND_CORRECTION_REFUSED'])
+        ->and(correctionsRow('refund-fact-1')->status)->toBe(CreditNotes::FAILED)
+        ->and(($this->credits)())->toBe([])
+        ->and(array_map(static fn (CorrectionRecord $r) => $r->source, ($this->position)()->corrections))->toBe(['manager']);
 });
 
 it('takes back the reservation of a refund\'s credit note issued with another total, which aFina counts from its own', function () {
