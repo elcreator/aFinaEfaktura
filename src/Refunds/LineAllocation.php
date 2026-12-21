@@ -22,7 +22,7 @@ use Elcreator\aFinaEfaktura\Support\Lang;
  */
 final class LineAllocation
 {
-    /** The longest line description kept for the operator. */
+    /** The longest line description shown to the operator; the credit note carries it whole. */
     public const DESCRIPTION_MAX = 60;
     public const MAX_PAIRS = 50;
 
@@ -58,7 +58,7 @@ final class LineAllocation
                 $unit = self::text($item['unit'] ?? null);
                 $lines[] = [
                     'line' => $i + 1,
-                    'description' => mb_substr($description, 0, self::DESCRIPTION_MAX),
+                    'description' => $description,
                     'quantity' => $quantity,
                     'unit' => $unit,
                     'price_minor' => $price,

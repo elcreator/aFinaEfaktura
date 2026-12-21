@@ -309,6 +309,26 @@ it('opens a confirmed refund again when two lines alike change places, even if t
         ->and(($this->credits)())->toBe([]);
 });
 
+it('credits a line under its whole name and shortens it only in the review', function () {
+    ($this->mixed)();
+    ($this->refund)();
+    $name = 'Water filter cartridge, replacement pack for the kitchen tap, model WF-2000-XL';
+    $id = ($this->invoice)()['id'];
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => [
+        ['description' => $name, 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => '5'],
+        ['description' => 'Water filter', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '100.00', 'vat_rate' => '23'],
+    ]]))->call($this->fake);
+    ($this->refund)();
+
+    expect(($this->item)()->details['line_1'])->toStartWith(mb_substr($name, 0, LineAllocation::DESCRIPTION_MAX) . ' · ');
+
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '1=21.00']);
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)()]);
+
+    expect(($this->refund)()->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->credits)()[0]['items'][0]['description'])->toBe($name);
+});
+
 // ---- A credit note efaktura.sk did not take ---------------------------------------------------------------------
 
 it('keeps a credit note efaktura.sk refused open until it is recorded by the external route from the review', function () {

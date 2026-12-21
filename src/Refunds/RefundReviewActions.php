@@ -146,7 +146,7 @@ final class RefundReviewActions
         foreach ($shown as $line) {
             $left = $line['gross_minor'] - ($consumed[$line['line']] ?? 0);
             $details['line_' . $line['line']] = Lang::get('allocation_line', [
-                'description' => $line['description'] !== '' ? $line['description'] : '-',
+                'description' => $line['description'] !== '' ? mb_substr($line['description'], 0, LineAllocation::DESCRIPTION_MAX) : '-',
                 'quantity' => $line['quantity'],
                 'rate' => $line['rate'] . ($line['treatment'] !== null ? ' ' . $line['treatment'] : ''),
                 'amount' => LineAllocation::decimal($line['gross_minor'], $row->currency),
