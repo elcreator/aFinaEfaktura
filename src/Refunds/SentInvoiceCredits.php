@@ -94,7 +94,13 @@ final class SentInvoiceCredits
         }
 
         if ($row->creditNote === null && $row->status === CreditNotes::BLOCKED) {
-            return ['skipped' => 'blocked']; // its review is raised; a person issues it in efaktura.sk
+            if ($row->blockedCode === null) {
+                return ['skipped' => 'blocked']; // its review is raised; a person issues it in efaktura.sk
+            }
+
+            // The worker stopped before the ledger block, the invoice or the review: done now.
+            throw $this->blocked($connection, $source, $localId, $invoice, $row,
+                $this->issuer->blockedReview($connection, $this->part($source, $localId, $invoice, new Money($row->amountMinor, $row->currency)), $row));
         }
 
         $credit = $row->creditNote ?? $this->issue($connection, $source, $localId, $invoice, $client, $row, $fresh, $token);
@@ -284,12 +290,12 @@ final class SentInvoiceCredits
                 throw $this->review($source, $localId, $invoice, 'correction_refused', ['correction_reason' => $e->details['correction_reason'] ?? null]);
             }
 
-            // It may be there and nothing more can be found out, or a person issues it in efaktura.sk: the invoice stays closed.
-            $this->references->credited($connection, $source, $localId, $this->clock->now(), ['settled' => true]);
-
             if ($e->errorCode === ReviewRequired::CREDIT_NOTE_BLOCKED) {
-                throw $this->review($source, $localId, $invoice, 'blocked', array_diff_key($e->details, ['order_id' => true, 'invoice_id' => true]));
+                throw $this->blocked($connection, $source, $localId, $invoice, $row, $e);
             }
+
+            // It may be there and nothing more can be found out: the invoice stays closed.
+            $this->references->credited($connection, $source, $localId, $this->clock->now(), ['settled' => true]);
 
             throw $this->review($source, $localId, $invoice, 'credit_unclear', ['invoice_ids' => $e->details['invoice_ids'] ?? []]);
         } catch (EfakturaException $e) {
@@ -365,6 +371,18 @@ final class SentInvoiceCredits
     }
 
     /** @param array<string, mixed> $details */
+    /**
+     * A person issues the credit note in efaktura.sk: the invoice stays closed. The row's code is cleared once the invoice
+     * is settled, as its cancellation is not credited again after that.
+     */
+    private function blocked(Connection $connection, string $source, string $localId, IssuedInvoice $invoice, CreditNote $row, ReviewRequired $e): ReviewRequired
+    {
+        $this->references->credited($connection, $source, $localId, $this->clock->now(), ['settled' => true]);
+        $this->notes->told($row);
+
+        return $this->review($source, $localId, $invoice, 'blocked', array_diff_key($e->details, ['order_id' => true, 'invoice_id' => true]));
+    }
+
     private function review(string $source, string $localId, IssuedInvoice $invoice, string $reason, array $details = []): ReviewRequired
     {
         return new ReviewRequired(ReviewRequired::CANCEL_SENT_INVOICE, "The sent invoice {$invoice->label()} of the cancelled order {$localId} was not credited automatically ({$reason}).",

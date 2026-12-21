@@ -182,10 +182,16 @@ final class CreditNoteIssuer
         }
 
         if ($row->creditNote === null && $row->status === CreditNotes::BLOCKED) {
-            return ['skipped' => 'blocked', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
+            // A code still kept: the worker stopped before the ledger block or the review, done now.
+            return $row->blockedCode === null ? ['skipped' => 'blocked', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id]
+                : $this->tellBlocked($connection, $row, $this->blockedReview($connection, $part, $row));
         }
 
-        $credit = $row->creditNote ?? $this->create($connection, $part, $row, $client);
+        try {
+            $credit = $row->creditNote ?? $this->create($connection, $part, $row, $client);
+        } catch (ReviewRequired $e) {
+            return $e->errorCode === ReviewRequired::CREDIT_NOTE_BLOCKED ? $this->tellBlocked($connection, $row, $e) : throw $e;
+        }
         $receipt = ['order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id, 'credit_note_id' => $credit->id, 'number' => $credit->label()];
 
         if ($credit->totalMinor === null || abs($credit->totalMinor) !== $part->money->amount_minor) {
@@ -534,9 +540,8 @@ final class CreditNoteIssuer
                 } catch (EfakturaException $e) {
                     $code = $this->blockedCode($connection, $e);
 
-                    if ($code !== null && $this->notes->blocked($row)) {
-                        $refused = $this->blocked($connection, $part, $row, $originalId, $code, $e);
-
+                    // Only kept here: the ledger block and the review follow the run (blockedReview()).
+                    if ($code !== null && $this->notes->blocked($row, $code)) {
                         throw new OperationNotSentException($e->getMessage());
                     }
 
@@ -560,8 +565,14 @@ final class CreditNoteIssuer
             },
         );
 
-        if ($originalId !== null && $this->notes->reload($row)->status === CreditNotes::FAILED) {
+        $now = $this->notes->reload($row);
+
+        if ($originalId !== null && $now->status === CreditNotes::FAILED) {
             $this->corrections->abandon($connection, $row, $originalId, $abandon); // what it held is free for the next attempt
+        }
+
+        if ($now->status === CreditNotes::BLOCKED && $now->creditNote === null) {
+            throw $this->blockedReview($connection, $part, $now);
         }
 
         if ($result->succeeded() && (string) ($result->result['id'] ?? '') !== '') {
@@ -625,33 +636,51 @@ final class CreditNoteIssuer
             ['order_id' => $part->orderLocalId, 'invoice_id' => $row->invoiceId, 'amount_minor' => $row->amountMinor, 'correction_reason' => $e->reason]);
     }
 
-    /** The code of a refusal that `refunds.blocked_codes` names, as aFina keeps it on the reservation; else null. */
+    /** The code of a refusal that `refunds.blocked_codes` names, as configured; else null. */
     private function blockedCode(Connection $connection, EfakturaException $e): ?string
     {
         $codes = $this->settings->get($connection, 'refunds.blocked_codes', []);
         $codes = is_array($codes) ? array_filter($codes, 'is_string') : [];
-        $code = array_values(array_intersect(array_filter([$e->apiCode, $e->errorCode], 'is_string'), $codes))[0] ?? null;
 
-        if ($code === null) {
-            return null;
-        }
+        return array_values(array_intersect(array_filter([$e->apiCode, $e->errorCode], 'is_string'), $codes))[0] ?? null;
+    }
 
+    /** A blocked code as aFina keeps it on the reservation. */
+    private static function ledgerCode(string $code): string
+    {
         $code = trim(strtolower((string) preg_replace('/[^A-Za-z0-9]+/', '_', $code)), '_');
 
         return substr(preg_match('/^[a-z]/', $code) === 1 ? $code : 'code_' . $code, 0, 64);
     }
 
     /**
-     * efaktura.sk takes no more credit notes of the invoice through its API: the reservation stays with the code, and a
-     * person issues the credit note in efaktura.sk and records it in aFina by the external route under the same key.
+     * efaktura.sk takes no more credit notes of the invoice through its API (the row is blocked with the code): the
+     * reservation stays with the code, and a person issues the credit note in efaktura.sk and records it in aFina by the
+     * external route under the same key. Safe to run again: a redelivery does it while the row keeps its code.
      */
-    private function blocked(Connection $connection, RefundPart $part, CreditNote $row, ?string $originalId, string $code, EfakturaException $e): ReviewRequired
+    public function blockedReview(Connection $connection, RefundPart $part, CreditNote $row): ReviewRequired
     {
-        $correctionId = $originalId === null ? null : $this->corrections->block($connection, $row, $originalId, $code);
+        $code = (string) $row->blockedCode;
+        $originalId = $this->originalDocument($connection, $part);
+        $correctionId = $originalId === null ? null : $this->corrections->block($connection, $row, $originalId, self::ledgerCode($code));
 
         return new ReviewRequired(ReviewRequired::CREDIT_NOTE_BLOCKED, "efaktura.sk took no credit note of invoice {$row->invoiceId} for order {$part->orderLocalId} through its API ({$code}).",
             BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId), array_filter(['order_id' => $part->orderLocalId, 'invoice_id' => $row->invoiceId,
-                'amount_minor' => $row->amountMinor, 'code' => $e->apiCode ?? $e->errorCode, 'correction_id' => $correctionId], static fn ($v) => $v !== null));
+                'amount_minor' => $row->amountMinor, 'code' => $code, 'correction_id' => $correctionId], static fn ($v) => $v !== null));
+    }
+
+    /**
+     * Raises the blocked row's review here rather than through the delivery, so the row's code is cleared only once it
+     * exists; the receipt is the one the delivery gives a review.
+     *
+     * @return array{review: string, review_id: int}
+     */
+    private function tellBlocked(Connection $connection, CreditNote $row, ReviewRequired $review): array
+    {
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), $review->errorCode, $review->subjectKey, $review->details);
+        $this->notes->told($row);
+
+        return ['review' => $review->errorCode, 'review_id' => $item->id];
     }
 
     /**

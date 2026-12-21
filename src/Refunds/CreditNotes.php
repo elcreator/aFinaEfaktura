@@ -95,11 +95,20 @@ final class CreditNotes
         $this->db()->table(self::TABLE)->where('id', $row->id)->where('attempt', $row->attempt)->where('status', self::PENDING)->update(['status' => self::FAILED, 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]);
     }
 
-    /** A refusal that `refunds.blocked_codes` names: never tried again, its amount stays held. */
-    public function blocked(CreditNote $row): bool
+    /**
+     * A refusal that `refunds.blocked_codes` names: never tried again, its amount stays held. The code is kept until
+     * told() so a redelivery finishes what a stop left undone.
+     */
+    public function blocked(CreditNote $row, string $code): bool
     {
         return $this->db()->table(self::TABLE)->where('id', $row->id)->where('attempt', $row->attempt)->where('status', self::PENDING)
-            ->update(['status' => self::BLOCKED, 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]) > 0;
+            ->update(['status' => self::BLOCKED, 'blocked_code' => mb_substr($code, 0, 191), 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]) > 0;
+    }
+
+    /** The blocked row's ledger block and review are done. */
+    public function told(CreditNote $row): void
+    {
+        $this->update($row, ['blocked_code' => null]);
     }
 
     public function documented(CreditNote $row, string $documentId): void

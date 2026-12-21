@@ -107,6 +107,12 @@ final class CreditCorrections
      */
     public function block(Connection $connection, CreditNote $row, string $originalId, string $code): ?string
     {
+        $record = $this->find($connection, $row, $originalId);
+
+        if ($record?->status === CorrectionRecord::PENDING && $record->blockedCode === $code) {
+            return $record->id; // blocked already, told again on redelivery
+        }
+
         return $this->move($connection, $row, $originalId, fn (string $id) => $this->ledger->block($id, $code));
     }
 

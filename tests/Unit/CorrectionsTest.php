@@ -23,6 +23,7 @@ use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
 use Elcreator\aFinaEfaktura\Refunds\SentInvoiceCredits;
 use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
 use Elcreator\aFinaEfaktura\Testing\Fault;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -262,6 +263,47 @@ it('keeps the reservation with the code when efaktura.sk takes no more credit no
         ->and(count($this->fake->calls('POST', 'invoices')))->toBe($posts);
 });
 
+it('keeps the reservation and tells a person on redelivery when the worker stopped after the refusal was kept', function () {
+    ($this->setUp)(['refunds' => ['blocked_codes' => ['CREDIT_NOTE_LIMIT']]]);
+    ($this->paid)();
+    $this->fake->inject(Fault::error(422, 'CREDIT_NOTE_LIMIT'), 'POST', 'invoices');
+    // The ledger cannot be written once the refusal is kept: the worker stops there.
+    DB::statement("CREATE TRIGGER stop_block BEFORE UPDATE ON afina_document_corrections WHEN NEW.blocked_code IS NOT NULL BEGIN SELECT RAISE(ABORT, 'stopped'); END");
+    $stopped = ($this->refund)();
+    DB::statement('DROP TRIGGER stop_block');
+
+    $again = ($this->refund)();
+    $third = ($this->refund)();
+    $correction = ($this->position)()->corrections[0];
+
+    expect($stopped->receipt)->not->toHaveKey('review')
+        ->and($again->receipt)->toMatchArray(['review' => 'CREDIT_NOTE_BLOCKED'])
+        ->and([$correction->status, $correction->blockedCode])->toBe([CorrectionRecord::PENDING, 'credit_note_limit'])
+        ->and(($this->review)('CREDIT_NOTE_BLOCKED'))->toMatchArray(['code' => 'CREDIT_NOTE_LIMIT', 'correction_id' => $correction->id])
+        ->and($third->receipt)->toMatchArray(['skipped' => 'blocked'])
+        ->and(DB::table('efaktura_reviews')->where('code', 'CREDIT_NOTE_BLOCKED')->value('count'))->toBe(1)
+        ->and(count($this->fake->calls('POST', 'invoices')))->toBe(2); // the invoice and the one refused credit note
+});
+
+it('raises the blocked credit note\'s review on redelivery when it could not be raised the first time', function () {
+    ($this->setUp)(['refunds' => ['blocked_codes' => ['CREDIT_NOTE_LIMIT']]]);
+    ($this->paid)();
+    $this->fake->inject(Fault::error(422, 'CREDIT_NOTE_LIMIT'), 'POST', 'invoices');
+    DB::statement("CREATE TRIGGER stop_review BEFORE INSERT ON efaktura_reviews WHEN NEW.code = 'CREDIT_NOTE_BLOCKED' BEGIN SELECT RAISE(ABORT, 'stopped'); END");
+    try {
+        ($this->refund)();
+    } catch (QueryException) {
+        // the worker stops
+    }
+    DB::statement('DROP TRIGGER stop_review');
+
+    $again = ($this->refund)();
+
+    expect($again->receipt)->toMatchArray(['review' => 'CREDIT_NOTE_BLOCKED'])
+        ->and(($this->review)('CREDIT_NOTE_BLOCKED'))->toMatchArray(['code' => 'CREDIT_NOTE_LIMIT'])
+        ->and(($this->refund)()->receipt)->toMatchArray(['skipped' => 'blocked']);
+});
+
 it('treats any other refusal as before when no blocked code is set', function () {
     ($this->paid)();
     $this->fake->inject(Fault::error(422, 'CREDIT_NOTE_LIMIT'), 'POST', 'invoices');
@@ -342,6 +384,25 @@ it('keeps the cancelled order\'s invoice closed when efaktura.sk takes no credit
     $correction = ($this->position)()->corrections[0];
 
     expect($outcome->receipt)->toMatchArray(['review' => 'CANCEL_SENT_INVOICE', 'reason' => 'blocked'])
+        ->and(($this->review)('CANCEL_SENT_INVOICE'))->toMatchArray(['code' => 'CREDIT_NOTE_LIMIT', 'correction_id' => $correction->id])
+        ->and([$correction->status, $correction->blockedCode])->toBe([CorrectionRecord::PENDING, 'credit_note_limit'])
+        ->and(($this->event)()->receipt)->toMatchArray(['skipped' => 'invoice_credited']);
+});
+
+it('keeps the cancelled order\'s invoice closed on redelivery when the worker stopped after the refusal was kept', function () {
+    ($this->sentCancel)();
+    $this->s = efakturaExport($this->fake, ['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'delivery_date' => 'trigger_date'],
+        'orders' => ['cancelled_statuses' => ['5']], 'refunds' => ['blocked_codes' => ['CREDIT_NOTE_LIMIT']]]);
+    $this->fake->inject(Fault::error(422, 'CREDIT_NOTE_LIMIT'), 'POST', 'invoices');
+    DB::statement("CREATE TRIGGER stop_block BEFORE UPDATE ON afina_document_corrections WHEN NEW.blocked_code IS NOT NULL BEGIN SELECT RAISE(ABORT, 'stopped'); END");
+    $stopped = ($this->cancel)();
+    DB::statement('DROP TRIGGER stop_block');
+
+    $again = ($this->event)();
+    $correction = ($this->position)()->corrections[0];
+
+    expect($stopped->receipt ?? [])->not->toHaveKey('review')
+        ->and($again->receipt)->toMatchArray(['review' => 'CANCEL_SENT_INVOICE', 'reason' => 'blocked'])
         ->and(($this->review)('CANCEL_SENT_INVOICE'))->toMatchArray(['code' => 'CREDIT_NOTE_LIMIT', 'correction_id' => $correction->id])
         ->and([$correction->status, $correction->blockedCode])->toBe([CorrectionRecord::PENDING, 'credit_note_limit'])
         ->and(($this->event)()->receipt)->toMatchArray(['skipped' => 'invoice_credited']);
