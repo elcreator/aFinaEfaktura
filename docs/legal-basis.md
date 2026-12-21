@@ -400,7 +400,11 @@ The entry keeps its id from the time it was bill NRSR-1454.
     skutočnosť rozhodná pre vykonanie opravy základu dane podľa § 25 ods. 1.“
 - **Effect in the package:** the credit note is issued when the refund arrives, so no deadline is stamped on it in
   K44; a refund held on a review (`REFUND_MIXED_RATES`, `REFUND_EXCEEDS_INVOICE`, `REFUND_CURRENCY_MISMATCH`) is
-  for a person to credit within that period. The automatic storno of a cancelled order's invoice (`orders.cancel_mode =
+  for a person to credit within that period. A refund being allocated to an invoice's lines (`REFUND_MIXED_RATES`, ACC-13)
+  shows that period's last day as the review's deadline, counted from the month of the refund (the day it is dated in
+  the shop's time zone); its credit note lines keep the VAT rate and treatment of the invoice lines they correct, as the
+  correction changes the tax base of that supply (§ 25 ods. 1). **Unverified** with an accountant: that the refund is
+  the decisive fact when the goods came back earlier. The automatic storno of a cancelled order's invoice (`orders.cancel_mode =
   auto`) is an owner decision (2026-12-19) within what efaktura.sk allows (A.10: unpaid and not sent through Peppol), not a
   rule derived from the provisions above; **unverified** with an accountant. An invoice whose buyer may have it (sent, refused
   for the buyer, the alternative way) is never cancelled automatically. The unpaid invoice Peppol delivered (`SENT`) is

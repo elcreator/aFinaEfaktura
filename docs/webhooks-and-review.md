@@ -104,3 +104,19 @@ An agent passes the fields as `inputs` of `afina.review.act`, with `confirm=true
 and never makes one up or fills in today's date. The reason is optional for an agent (none is kept as NULL) and
 required in the Reviews tab. `efaktura:hold <review> alternative --channel= --basis= --consent-on= --reason=` on the
 console records the same decision.
+
+A refund's credit note has actions of its own ([Refunds and cancelled orders](invoicing.md#refunds-and-cancelled-orders)),
+which need aFina's refund permission (`afina_refund`) besides managing aFina:
+
+| Review | Action | Fields |
+|---|---|---|
+| `REFUND_MIXED_RATES` | `allocate` | `lines`: `line=amount` pairs, such as `1=40.00; 3=-4.00` |
+| `REFUND_MIXED_RATES` | `confirm_credit` (asks for a confirmation) | `proposal`: the code shown before the proposed lines |
+| `CREDIT_NOTE_BLOCKED` | `record_external` (asks for a confirmation) | `evidence`: the credit note's number in efaktura.sk; `issued_on`: `YYYY-MM-DD` |
+| `CREDIT_NOTE_BLOCKED` | `check_again` | none |
+
+The details of a refund being allocated show `line_<n>` for each line of the invoice (up to what aFina shows of the
+details; `lines_more` counts the rest) and `proposal` while one waits for its confirmation. These are the goods' own
+descriptions, never the buyer's. A blocked credit note is never resolved or dismissed: it closes through
+`record_external`, or `check_again` once its correction has an outcome in aFina. An agent passes the fields as `inputs`
+and takes each value from the owner.
