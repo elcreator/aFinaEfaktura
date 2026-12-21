@@ -285,6 +285,30 @@ it('ends a refund whose review a person closed without an allocation, and leaves
         ->and([$listed->actions, $listed->closableBy])->toBe([[], AfinaReviewItem::CLOSABLE_ANY]);
 });
 
+it('opens a confirmed refund again when two lines alike change places, even if their names differ only past the first 60 characters', function () {
+    ($this->mixed)();
+    ($this->refund)();
+    $name = str_repeat('Water filter cartridge, replacement pack for the kitchen tap, ', 2);
+    $items = [
+        ['description' => $name . 'red', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => '5'],
+        ['description' => $name . 'blue', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => '5'],
+        ['description' => 'Water filter', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '100.00', 'vat_rate' => '23'],
+    ];
+    $id = ($this->invoice)()['id'];
+    $change = fn (array $items) => (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => $items]))->call($this->fake);
+    $change($items);
+    ($this->refund)();
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '1=21.00']);
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)()]);
+    $change([$items[1], $items[0], $items[2]]);
+
+    $parked = ($this->refund)();
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES'])
+        ->and(($this->item)()->details['reason'])->toBe('lines_changed')
+        ->and(($this->credits)())->toBe([]);
+});
+
 // ---- A credit note efaktura.sk did not take ---------------------------------------------------------------------
 
 it('keeps a credit note efaktura.sk refused open until it is recorded by the external route from the review', function () {

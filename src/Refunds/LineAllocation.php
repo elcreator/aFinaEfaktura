@@ -54,17 +54,19 @@ final class LineAllocation
                 $price = Amounts::minor(self::text($item[$key]), $currency);
                 $amount = Amounts::times($price, $quantity);
                 $treatment = self::text($item['tax_treatment'] ?? null);
+                $description = self::text($item['description'] ?? null);
+                $unit = self::text($item['unit'] ?? null);
                 $lines[] = [
                     'line' => $i + 1,
-                    'description' => mb_substr(self::text($item['description'] ?? null), 0, self::DESCRIPTION_MAX),
+                    'description' => mb_substr($description, 0, self::DESCRIPTION_MAX),
                     'quantity' => $quantity,
-                    'unit' => self::text($item['unit'] ?? null),
+                    'unit' => $unit,
                     'price_minor' => $price,
                     'rate' => $rate,
                     'treatment' => $treatment === '' ? null : $treatment,
                     'gross_minor' => $gross ? $amount : $amount + Amounts::vat($amount, $rate),
-                    // What the line is, apart from its name: a line that changes in any of these is another line.
-                    'fingerprint' => substr(hash('sha256', implode('|', [$i + 1, $key, $price, $quantity, $rate, $treatment])), 0, 16),
+                    // What the line is, its whole name included: a line that changes in any of these is another line.
+                    'fingerprint' => substr(hash('sha256', json_encode([$i + 1, $key, $price, $quantity, $rate, $treatment, $description, $unit], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)), 0, 16),
                 ];
             }
         } catch (OrderRefused) {
