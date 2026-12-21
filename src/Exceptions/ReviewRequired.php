@@ -56,6 +56,9 @@ final class ReviewRequired extends EfakturaException
     public const REFUND_EXCEEDS_INVOICE = 'REFUND_EXCEEDS_INVOICE';
     public const REFUND_CURRENCY_MISMATCH = 'REFUND_CURRENCY_MISMATCH';
     public const REFUND_TOTAL_MISMATCH = 'REFUND_TOTAL_MISMATCH';
+    // ACC-12: aFina's correction ledger refused a credit note before it was sent; efaktura.sk refused one with a code of `refunds.blocked_codes`.
+    public const REFUND_CORRECTION_REFUSED = 'REFUND_CORRECTION_REFUSED';
+    public const CREDIT_NOTE_BLOCKED = 'CREDIT_NOTE_BLOCKED';
     // EF08c: a refund that waited for its invoice up to `refunds.no_invoice_review_days`.
     public const REFUND_NO_INVOICE = 'REFUND_NO_INVOICE';
     // EF09: the invoice of such a refund appeared later; it still gets no automatic credit note, the operator is told once.

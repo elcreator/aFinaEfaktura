@@ -279,6 +279,30 @@ money of:
 - When the invoice went through Peppol, the credit note goes too (a send of its own, one credit from 2027), after
   the same send window as invoices; otherwise it is only issued, like the invoice.
 
+**Corrections in aFina.** Every credit note of the package, a refund's or a cancelled order's, is also told to aFina's
+correction ledger (`Documents\Corrections\CorrectionLedger`, aFina's
+[Corrections](https://github.com/elcreator/aFina/blob/main/docs/legal-documents.md#corrections)), as a correction of the
+invoice's K44 document under the source `efaktura`, one per attempt of the credit note:
+
+- **Reserved** right before its request is first sent, with one line per VAT rate of the request (`reason_code` `refund` or
+  `order_cancelled`). aFina checks it against what is left of the invoice after every correction it knows, also those of
+  other sources (a credit note a manager recorded by hand, another package's). When aFina refuses it, nothing is sent: the
+  refund ends with the review `REFUND_CORRECTION_REFUSED` (`correction_reason`: aFina's code, such as `exceeds_correctable`),
+  a cancelled order with `CANCEL_SENT_INVOICE` (`correction_refused`) and its invoice free again.
+- **Recorded** with its K44 document and issue date once issued, also when its answer was lost and it was found again.
+  One issued with another total than requested is taken back instead (`total_mismatch`): aFina counts it from its own
+  totals and shows it as recorded without a correction.
+- **Taken back** (`abandon`) when the request was proven not sent: refused by efaktura.sk (`refused`) or stopped before the
+  send (`not_sent`). The next attempt is reserved under a new key.
+- **Blocked** when efaktura.sk refuses it with a code of `refunds.blocked_codes` (none by default, as none is known): the
+  reservation keeps the amount and the code, the package never sends it again (`skipped: blocked`), and the review
+  `CREDIT_NOTE_BLOCKED` (for a cancelled order `CANCEL_SENT_INVOICE` with `blocked`, the invoice staying closed) names the
+  `correction_id`. Issue the credit note in efaktura.sk by hand and record it in aFina by the external route under that
+  correction's source and key, with its number as evidence; aFina's `issue_due` duty closes then.
+
+A credit note never starts a refund, and the package names no settlement: a refund's credit note shows as
+`settlement_due` in aFina until a manager names the refund that settled it.
+
 A cancelled or deleted order that has an invoice is decided on the invoice as efaktura.sk shows it now.
 `orders.cancelled_statuses` says which shop statuses mean cancelled: status 9 of sCommerce by default, none of any
 other shop; a published `[]` stays "none". With `orders.cancel_mode = auto` (the default, owner decision of
@@ -353,6 +377,8 @@ one credit note:
 | `sent_elsewhere` | The invoice was sent by hand in efaktura.sk, not by the package |
 | `total_mismatch` | efaktura.sk issued the credit note with another total, tax base or VAT (`credit_note_id`): it is recorded but **not sent** |
 | `credit_unclear` | The answer to the credit note was lost and it was not found, or not for certain, after `operations.idempotency_trust_hours`. The invoice stays closed |
+| `correction_refused` | aFina's correction ledger refused the credit note before it was sent (`correction_reason`), see Corrections in aFina above. Nothing was sent; the invoice is free again |
+| `blocked` | efaktura.sk refused it with a code of `refunds.blocked_codes` (`code`, `correction_id`): issue it by hand. The invoice stays closed |
 
 - **Against a payment or a refund.** The credit note takes the storno's claim on the order's reference before the payments
   are read, so a payment or a refund at that moment waits, or is seen and stops the credit note. It reserves the
@@ -385,6 +411,14 @@ Two settings changed later act on newer cancellations too: with `cancel_mode` se
 credited at its next order event, unless a review was raised for it already.
 
 ### Known limits
+
+- Between the K44 record of a credit note and its correction, aFina counts it twice (the reservation and the document):
+  a credit reserved by another worker at that moment may be refused (`REFUND_CORRECTION_REFUSED`) though it would fit.
+  A credit note issued before this update has no correction and is counted from its own totals.
+- A blocked credit note stays blocked in the package, holding its amount, also when a person decides in aFina not to
+  issue it.
+- The package issues no debit notes, and corrections carry no VAT category and no invoice line: K44 holds the invoice by
+  its totals only, so aFina checks the credits of an invoice in total.
 
 - The refund's order lines are not used yet: aFina sends none (KR-50), and efaktura.sk's invoice items do not carry
   the order line they came from. An invoice of several VAT rates or treatments therefore opens `REFUND_MIXED_RATES`,

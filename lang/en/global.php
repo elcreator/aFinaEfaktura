@@ -385,6 +385,10 @@ return [
     'remedy_refund_currency_mismatch' => 'Issue the credit note in efaktura.sk by hand in the invoice currency, then resolve the review.',
     'remedy_refund_total_mismatch' => 'Compare the credit note with the refund in efaktura.sk and correct it with your accountant, then resolve the review.',
     'remedy_refund_no_invoice' => 'Issue the credit note in efaktura.sk by hand (the package issues none for this refund) if the order was invoiced, or settle the refund otherwise. Then resolve the review.',
+    'error_refund_correction_refused' => 'aFina refused the credit note before it was sent: its corrections of the invoice would not add up.',
+    'remedy_refund_correction_refused' => 'See the reason in the details and the corrections of the invoice in aFina: another source may have credited it already. Credit any rest in efaktura.sk by hand and record it in aFina, then resolve the review.',
+    'error_credit_note_blocked' => 'efaktura.sk takes no more credit notes of this invoice through its API; the correction stays reserved in aFina.',
+    'remedy_credit_note_blocked' => 'Issue the credit note in efaktura.sk by hand, then record it in aFina by the external route under the correction named in the details, with its number as evidence. Then resolve the review.',
     'error_refund_invoice_appeared' => 'An invoice appeared for a refund that was reviewed because it had none; no credit note is issued automatically.',
     'remedy_refund_invoice_appeared' => 'Check whether the refund is credited: issue the credit note in efaktura.sk by hand if it is not, then resolve the review.',
 

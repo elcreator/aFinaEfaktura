@@ -152,7 +152,10 @@ return [
     // note's prices, `positive` or `negative` (not published by efaktura.sk; docs/efaktura-api-notes.md).
     // `no_invoice_review_days` (package policy): a refund waiting that long for its order's invoice opens
     // REFUND_NO_INVOICE, never later than a day before the kernel's park limit (`delivery.park.max_days`).
-    'refunds' => ['mode' => 'lines', 'line_name' => ['en' => 'Refund'], 'amount_sign' => 'positive', 'no_invoice_review_days' => 30],
+    // `blocked_codes`: efaktura.sk answers to a credit note that mean the invoice takes no more credit notes through the
+    // API (not published; none known, so none by default): the correction stays reserved in aFina and CREDIT_NOTE_BLOCKED
+    // asks a person to issue it by hand. Any other refusal frees the amount until the refund is tried again.
+    'refunds' => ['mode' => 'lines', 'line_name' => ['en' => 'Refund'], 'amount_sign' => 'positive', 'no_invoice_review_days' => 30, 'blocked_codes' => []],
 
     // Sent invoices are read by the send's age (every `minutes` for 2 hours, then hourly, then daily up to 14 days).
     // From `events_from` (local date; LB-SK-EINV-START, docs/legal-basis.md) the Peppol event list backs up the report webhooks every `events_minutes`

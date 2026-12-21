@@ -23,6 +23,8 @@ final class CreditNotes
     public const PENDING = 'pending';
     public const CREATED = 'created';
     public const FAILED = 'failed';
+    /** efaktura.sk takes no more credit notes of the invoice through its API: the amount stays held, a person issues it. */
+    public const BLOCKED = 'blocked';
 
     public function __construct(private readonly ?string $db = null)
     {
@@ -91,6 +93,13 @@ final class CreditNotes
     public function failed(CreditNote $row): void
     {
         $this->db()->table(self::TABLE)->where('id', $row->id)->where('attempt', $row->attempt)->where('status', self::PENDING)->update(['status' => self::FAILED, 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]);
+    }
+
+    /** A refusal that `refunds.blocked_codes` names: never tried again, its amount stays held. */
+    public function blocked(CreditNote $row): bool
+    {
+        return $this->db()->table(self::TABLE)->where('id', $row->id)->where('attempt', $row->attempt)->where('status', self::PENDING)
+            ->update(['status' => self::BLOCKED, 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]) > 0;
     }
 
     public function documented(CreditNote $row, string $documentId): void

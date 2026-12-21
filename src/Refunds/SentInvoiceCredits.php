@@ -93,6 +93,10 @@ final class SentInvoiceCredits
             $token = $this->references->metadataFor($connection, $source, $localId)['void']['token'] ?? null;
         }
 
+        if ($row->creditNote === null && $row->status === CreditNotes::BLOCKED) {
+            return ['skipped' => 'blocked']; // its review is raised; a person issues it in efaktura.sk
+        }
+
         $credit = $row->creditNote ?? $this->issue($connection, $source, $localId, $invoice, $client, $row, $fresh, $token);
 
         return $this->finish($connection, $source, $localId, $invoice, $row, $credit);
@@ -274,8 +278,18 @@ final class SentInvoiceCredits
         try {
             return $this->issuer->create($connection, $this->part($source, $localId, $invoice, new Money($row->amountMinor, $row->currency)), $row, $client, $guard);
         } catch (ReviewRequired $e) {
-            // It may be there and nothing more can be found out: a person decides, and the invoice stays closed.
+            if ($e->errorCode === ReviewRequired::REFUND_CORRECTION_REFUSED) {
+                $this->references->releaseVoid($connection, $source, $localId, $token);
+
+                throw $this->review($source, $localId, $invoice, 'correction_refused', ['correction_reason' => $e->details['correction_reason'] ?? null]);
+            }
+
+            // It may be there and nothing more can be found out, or a person issues it in efaktura.sk: the invoice stays closed.
             $this->references->credited($connection, $source, $localId, $this->clock->now(), ['settled' => true]);
+
+            if ($e->errorCode === ReviewRequired::CREDIT_NOTE_BLOCKED) {
+                throw $this->review($source, $localId, $invoice, 'blocked', array_diff_key($e->details, ['order_id' => true, 'invoice_id' => true]));
+            }
 
             throw $this->review($source, $localId, $invoice, 'credit_unclear', ['invoice_ids' => $e->details['invoice_ids'] ?? []]);
         } catch (EfakturaException $e) {
@@ -311,7 +325,8 @@ final class SentInvoiceCredits
                 $this->notes->documented($row, $documentId);
             }
 
-            $receipt = ['credit_note_id' => $credit->id, 'number' => $credit->label(), 'document_id' => $documentId];
+            $receipt = ['credit_note_id' => $credit->id, 'number' => $credit->label(), 'document_id' => $documentId]
+                + $this->issuer->recordCorrection($connection, $this->part($source, $localId, $invoice, new Money($row->amountMinor, $row->currency)), $row, $documentId, $credit);
 
             if (!self::reverses($credit, $invoice, $row->amountMinor)) {
                 throw $this->review($source, $localId, $invoice, 'total_mismatch', ['credit_note_id' => $credit->id, 'document_id' => $documentId]);

@@ -7,6 +7,9 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-12: nothing to run. Credit notes are now told to aFina's correction ledger (needs aFina 0.1.81 and its migrations,
+  as before). Credit notes issued before the update have no correction there and are counted from their own totals.
+  Optional: `refunds.blocked_codes`.
 - EF18: nothing to run or set. With `deadlines.report_days` set, open `report_by` rows of invoices without Peppol or on
   the alternative path are closed as void at the next run of `efaktura:deadlines`; a `REPORT_STATUS_UNKNOWN` review already
   raised for one can be resolved. aFina's own `report_by` deadline stays on documents recorded before and on those of the
@@ -64,6 +67,11 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- ACC-12: every credit note is reserved in aFina's correction ledger before it is sent, recorded with its K44 document once
+  issued, taken back when proven not sent, and blocked with a code of `refunds.blocked_codes`. New reviews
+  `REFUND_CORRECTION_REFUSED` (aFina refused it; nothing sent) and `CREDIT_NOTE_BLOCKED` (efaktura.sk takes no more credit
+  notes of the invoice: issue it by hand and record it by aFina's external route); new `CANCEL_SENT_INVOICE` reasons
+  `correction_refused` and `blocked`.
 - One invoicing service per order (EF17): the package asks aFina before it issues, at every attempt and by hand. Another
   service's order ends with `skipped: other_issuer` and nothing is sent to efaktura.sk; an undecided one waits with aFina's
   code. From 2027-01-01 efaktura.sk claims the orders the Slovak e-invoice duty covers, whatever the rules say. A refund of

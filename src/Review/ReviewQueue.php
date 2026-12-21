@@ -64,6 +64,9 @@ final class ReviewQueue
         'recheck' => 'token',
         'recheck_at' => 'datetime',
         'recheck_by' => 'id',
+        // ACC-12: the correction in aFina a credit note stands for, and why aFina refused it.
+        'correction_id' => 'id',
+        'correction_reason' => 'token',
     ];
 
     /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
