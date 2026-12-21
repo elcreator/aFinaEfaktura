@@ -79,7 +79,7 @@ final class RefundReviewActions
 
         $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey);
 
-        return match ($row?->status) {
+        return match ($row?->lines === [] ? null : $row?->status) {
             RefundAllocations::OPEN => [self::ALLOCATE],
             RefundAllocations::PROPOSED => [self::ALLOCATE, self::CONFIRM],
             default => [],

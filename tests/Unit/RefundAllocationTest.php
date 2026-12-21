@@ -329,6 +329,36 @@ it('credits a line under its whole name and shortens it only in the review', fun
         ->and(($this->credits)()[0]['items'][0]['description'])->toBe($name);
 });
 
+it('drops a confirmed allocation whose invoice lines can no longer be read, so closing the review ends the refund', function () {
+    ($this->mixed)();
+    ($this->refund)();
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00']);
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)()]);
+    $id = ($this->invoice)()['id'];
+    // A line without a price: nothing can be allocated to the lines any more.
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => [
+        ['description' => 'Water filter', 'quantity' => '1', 'unit' => 'ks', 'vat_rate' => '5'],
+        ['description' => 'Water filter', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '100.00', 'vat_rate' => '23'],
+    ]]))->call($this->fake);
+
+    $parked = ($this->refund)();
+    $item = ($this->item)();
+    $row = (new RefundAllocations())->find($this->s['connection']->id(), DB::table(RefundAllocations::TABLE)->value('refund_ref'));
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES'])
+        ->and($item->details['reason'])->toBe('lines_unknown')
+        ->and($item->actions)->toBe([])
+        ->and([$row->status, $row->lines, $row->allocation, $row->proposal, $row->confirmed_by])->toBe([RefundAllocations::OPEN, [], null, null, null])
+        ->and((new RefundAllocations())->consumed($this->s['connection']->id(), $id, 'another'))->toBe([]);
+
+    $this->source->resolve($item->id, 'manager:4', 'Credited by hand.');
+    $outcome = ($this->refund)();
+
+    expect($outcome->receipt)->toMatchArray(['skipped' => 'reviewed'])
+        ->and(DB::table('efaktura_reviews')->where('code', 'REFUND_MIXED_RATES')->where('status', 'open')->exists())->toBeFalse()
+        ->and(($this->credits)())->toBe([]);
+});
+
 // ---- A credit note efaktura.sk did not take ---------------------------------------------------------------------
 
 it('keeps a credit note efaktura.sk refused open until it is recorded by the external route from the review', function () {

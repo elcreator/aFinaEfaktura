@@ -81,6 +81,22 @@ final class RefundAllocations
     }
 
     /**
+     * The invoice's lines can no longer be read: an allocation of the refund, proposed or confirmed, is dropped with
+     * them and nothing can be allocated until they can be, so a person closing the review ends the refund.
+     *
+     * @param list<string> $credits
+     */
+    public function unreadable(string $connectionId, string $refundRef, string $invoiceId, array $credits, string $reason): void
+    {
+        $this->db()->transaction(function () use ($connectionId, $refundRef, $invoiceId, $credits, $reason): void {
+            $this->lock($connectionId, $invoiceId);
+            $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('refund_ref', $refundRef)->update(['invoice_id' => $invoiceId,
+                'lines' => self::json([]), 'credits' => self::json($credits), 'reason' => $reason, 'status' => self::OPEN, 'allocation' => null, 'items' => null,
+                'proposal' => null, 'proposed_by' => null, 'confirmed_by' => null, 'confirmed_at' => null, 'updated_at' => Carbon::now()]);
+        });
+    }
+
+    /**
      * Proposes the credit note's lines for `$input`, checked against what the package's confirmed refunds of the invoice
      * take of each line. The refund stays open for a confirmation.
      *

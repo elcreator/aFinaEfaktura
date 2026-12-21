@@ -461,7 +461,8 @@ credited at its next order event, unless a review was raised for it already.
 - The refund's order lines are not used yet: aFina sends none (KR-50), and efaktura.sk's invoice items do not carry
   the order line they came from. An invoice of several VAT rates or treatments is therefore allocated by a person, with
   or without lines in the refund. Lines whose prices are no exact amount (more decimals than the currency) cannot be
-  allocated: the review then has no actions (`lines_unknown`).
+  allocated: the review then has no actions (`lines_unknown`), and an allocation proposed or confirmed before the lines
+  changed so is dropped, so closing the review ends the refund.
 - What a credit note made in efaktura.sk by hand took of each line is not known: the person allocating takes it into
   account, and aFina checks the total. A credit note of the package without lines (a cancelled order's) stops further
   allocations of the invoice. The corrections told to aFina stay one line per VAT rate, without the invoice's line.
