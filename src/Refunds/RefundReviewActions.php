@@ -320,9 +320,16 @@ final class RefundReviewActions
         $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::RECORD]);
         $refundId = $item->details['refund_id'] ?? null;
         $amount = $item->details['amount_minor'] ?? null;
-        // Only a refund the review names settles it; aFina's refusal leaves its `settlement_due` duty, the record stands.
-        $settled = is_string($refundId) && is_int($amount) && $recorded->status === CorrectionRecord::ISSUED
-            ? $this->corrections->settle($recorded->id, $refundId, $amount, $recorded->currency, $item->details['refunded_on'] ?? null, $actor) : [];
+        $settled = [];
+
+        // Only a refund the review names settles it; a failure leaves aFina's `settlement_due` duty, the record stands.
+        if (is_string($refundId) && is_int($amount) && $recorded->status === CorrectionRecord::ISSUED) {
+            try {
+                $settled = $this->corrections->settle($recorded->id, $refundId, $amount, $recorded->currency, $item->details['refunded_on'] ?? null, $actor);
+            } catch (\Throwable) {
+                $settled = ['settlement' => 'error'];
+            }
+        }
 
         return ['action' => self::RECORD, 'outcome' => $recorded->status, 'correction_id' => $recorded->id, 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id] + $settled;
     }

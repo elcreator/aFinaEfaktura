@@ -417,3 +417,32 @@ it('does not raise a REFUND_NO_INVOICE review again, or reopen a resolved one, w
         ->and($refunds()->status)->toBe('parked')
         ->and(DB::table('efaktura_reviews')->where('code', 'REFUND_NO_INVOICE')->get()->map(fn ($r) => $r->status)->all())->toBe(['resolved']);
 });
+
+it('settles a refund\'s credit note through the outbox with the refund id the default view keeps, and not with a site view without it', function (bool $sitePolicy) {
+    $this->s['orders']->put(efakturaOrder());
+    $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured());
+    efakturaRunOriginalJob($this->s);
+    $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured());
+    $this->s['orders']->put(efakturaOrder(['status' => 5]));
+    $refundId = efakturaFinanceRefund('0192a4f0-7c1e-7d3a-9b1e-0000000r00e1');
+    $id = RefundsSubscriber::consumerId($this->s['connection']->id());
+
+    if ($sitePolicy) {
+        // A site policy written before refund_id was allowed.
+        $old = array_values(array_diff(Consumers::REFUNDS_ALLOW, ['/refund_id']));
+        $this->config->set('cms.settings.aFina.minimisation.recipients', [$id => ['mode' => Minimiser::ALLOWLIST, 'allow' => $old, 'mask' => []]]);
+    }
+
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $entity = '0192a4f0-7c1e-7d3a-9b1e-00000000beef';
+    $this->s['publisher']->publish(\Elcreator\aFina\Events\Payments\PaymentEvents::refunded('afina', $entity, '2026-12-08T09:45:00.000Z',
+        new \Elcreator\aFina\Events\Money(12300, 'EUR'), 'final', 'card', 're_1', 'test', new \Elcreator\aFina\Events\Payments\PaymentReference('fact-capture-1', 'ch_1'),
+        [new \Elcreator\aFina\Events\Payments\PaymentAllocation(EFAKTURA_TEST_SOURCE, '1001', 12300)], [], [], 'card', 'refund-fact-e1', [], false,
+        ['refunded_at' => '2026-12-08T09:45:00.000Z', 'payment_id' => $entity, 'refund_id' => $refundId]));
+    (new \Elcreator\aFina\Delivery\DeliveryWorker($this->s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+        new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+
+    expect(DB::table('afina_deliveries')->where('consumer_id', $id)->value('status'))->toBe('succeeded')
+        ->and(DB::table('afina_document_correction_settlements')->pluck('ref')->all())->toBe($sitePolicy ? [] : [$refundId]);
+})->with(['default view' => false, 'site view without refund_id' => true]);

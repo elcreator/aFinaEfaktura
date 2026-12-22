@@ -184,3 +184,20 @@ it('records a blocked credit note by hand even when aFina refuses the refund its
         ->and($this->s['reviews']->find((int) $id)->status)->toBe('resolved')
         ->and(($this->duties)())->toContain(CorrectionDuty::SETTLE);
 });
+
+it('keeps a blocked credit note recorded by hand when the settlement fails for another reason', function () {
+    ($this->setUp)(['refunds' => ['blocked_codes' => ['CREDIT_NOTE_LIMIT']]]);
+    ($this->paid)();
+    efakturaFinanceRefund(ACC12B_REFUND);
+    $this->fake->inject(Fault::error(422, 'CREDIT_NOTE_LIMIT'), 'POST', 'invoices');
+    ($this->refund)(['amount' => 12300, 'refundId' => ACC12B_REFUND]);
+    $id = (string) DB::table('efaktura_reviews')->where('code', 'CREDIT_NOTE_BLOCKED')->value('id');
+    DB::statement("CREATE TRIGGER acc12b_fail BEFORE INSERT ON afina_document_correction_settlements BEGIN SELECT RAISE(ABORT, 'database down'); END");
+
+    $this->source->resolveWithInputs($id, RefundReviewActions::RECORD, 'manager:4', 'Issued by hand.', ['evidence' => 'DOB-2026-8', 'issued_on' => '2026-12-08']);
+    $correction = ($this->position)()->corrections[0];
+
+    expect([$correction->status, $correction->settlements])->toBe([CorrectionRecord::ISSUED, []])
+        ->and($this->s['reviews']->find((int) $id)->status)->toBe('resolved')
+        ->and(($this->duties)())->toContain(CorrectionDuty::SETTLE);
+});
