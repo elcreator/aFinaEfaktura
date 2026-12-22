@@ -364,8 +364,9 @@ final class CreditNoteIssuer
                 $subjectKey, $details);
         }
 
-        // A refund allocated to lines once keeps that path when the invoice becomes single-rate: only the operator's lines are credited.
-        $allocation = count($this->taxes($connection, $original, $part->money->currency)) === 1 && $this->allocations->find($connection->id(), $part->ref) === null ? null
+        // A refund once on its allocation review keeps that path when the invoice becomes single-rate: only the operator's lines are credited.
+        $allocation = count($this->taxes($connection, $original, $part->money->currency)) === 1 && $this->allocations->find($connection->id(), $part->ref) === null
+            && !$this->reviews->raised($connection->id(), ReviewRequired::REFUND_MIXED_RATES, self::reviewSubject($part)) ? null
             : $this->allocation($connection, $part, $invoice, $original, $client, $details);
 
         if (is_array($allocation)) {

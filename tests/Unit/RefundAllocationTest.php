@@ -406,6 +406,31 @@ it('keeps a refund on its review when the invoice becomes single-rate before the
         ->and(($this->credits)())->toBe([]);
 });
 
+it('keeps a refund on its review when its unreadable invoice becomes single-rate, and ends it once a person closed the review', function () {
+    ($this->mixed)();
+    $id = ($this->invoice)()['id'];
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => [
+        ['description' => 'Water filter', 'quantity' => '1', 'unit' => 'ks', 'vat_rate' => '5'],
+        ['description' => 'Water filter', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '100.00', 'vat_rate' => '23'],
+    ]]))->call($this->fake);
+    ($this->refund)();
+    $single = [
+        ['description' => 'Water filter', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '100.00', 'vat_rate' => '23'],
+        ['description' => 'Filter cartridge', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => '23'],
+    ];
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => $single]))->call($this->fake);
+
+    $parked = ($this->refund)();
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES'])
+        ->and(($this->credits)())->toBe([]);
+
+    $this->source->resolve(($this->item)()->id, 'manager:4', 'Credited by hand.');
+
+    expect(($this->refund)()->receipt)->toMatchArray(['skipped' => 'reviewed'])
+        ->and(($this->credits)())->toBe([]);
+});
+
 it('opens a confirmed allocation again when the invoice becomes single-rate, and credits the lines confirmed then', function () {
     ($this->mixed)();
     ($this->refund)();
