@@ -167,8 +167,8 @@ final class RefundReviewActions
         }
 
         $lines = $row->lines;
-        // A page asked for by SHOW_LINES, from a line the invoice may no longer have.
-        $from = min(max(1, (int) ($item->details['lines_from'] ?? 1)), max(1, count($lines)));
+        // A page asked for by SHOW_LINES, from a line the invoice may no longer have; none once all lines fit.
+        $from = count($lines) <= self::LINES_FIT ? 1 : min(max(1, (int) ($item->details['lines_from'] ?? 1)), count($lines));
         $shown = array_slice($lines, $from - 1, max(0, $room - count($details) - 1));
 
         foreach ($shown as $line) {

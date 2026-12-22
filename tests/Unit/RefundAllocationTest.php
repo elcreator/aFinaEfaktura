@@ -495,6 +495,22 @@ it('pages through an invoice of more lines than the details hold, and allocates 
         ->and(($this->credits)()[0]['items'][0]['description'])->toBe('Part 20');
 });
 
+it('shows an invoice that shrank to lines that all fit from its first line, whatever page was asked before', function () {
+    ($this->mixed)();
+    ($this->refund)();
+    $id = ($this->invoice)()['id'];
+    $items = array_map(static fn (int $n) => ['description' => "Part {$n}", 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => $n === 1 ? '23' : '5'], range(1, 30));
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => $items]))->call($this->fake);
+    ($this->refund)();
+    ($this->act)(RefundReviewActions::SHOW_LINES, ['from' => '25']);
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => array_slice($items, 0, RefundReviewActions::LINES_FIT)]))->call($this->fake);
+    ($this->refund)();
+    $item = ($this->item)();
+
+    expect(array_values(preg_grep('/^line_\d+$/', array_keys($item->details))))->toBe(array_map(static fn (int $n) => 'line_' . $n, range(1, RefundReviewActions::LINES_FIT)))
+        ->and(array_column($item->actions, 'key'))->toBe([RefundReviewActions::ALLOCATE]);
+});
+
 it('pages through more credit notes made in efaktura.sk than one detail holds before a confirmation', function () {
     ($this->mixed)();
     $invoiceId = ($this->invoice)()['id'];
