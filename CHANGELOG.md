@@ -7,6 +7,9 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-07ef: nothing to run. With aFina's money ledger tables (`afina_finance_external_origins`) present, posted
+  payments are recorded as aFina's exports, and a Finance payment adopted from the same connection is no longer posted
+  (`payment_skipped: adopted_from_connection`). Without them nothing changes.
 - ACC-13ef-remap: run the package's migrations (new table `efaktura_refund_line_maps`). Nothing else changes until an
   invoice's lines are edited after a confirmed refund allocation; the new action needs aFina's refund permission.
 - ACC-12ef-b: nothing to run. The refunds consumer's default minimisation allowlist gains `/refund_id`; a site with its
@@ -82,6 +85,9 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- ACC-07ef: export origins of efaktura.sk payments (`PaymentOrigins`): recorded before the POST, confirmed with the
+  payment id (also after recovery or adoption), failed on a refusal; `mayExport()` checked before posting. The
+  answer of `GET /invoices/{id}` for payments is written down in docs/efaktura-api-notes.md (unverified).
 - ACC-13ef-remap: an earlier refund allocated to an invoice's lines that were edited or reordered in efaktura.sk since
   no longer forces every later refund of the invoice to be credited by hand. The review offers `remap_lines` when each
   allocated line has exactly one line of the same content now (and had none alike then): the mapping is shown under a
