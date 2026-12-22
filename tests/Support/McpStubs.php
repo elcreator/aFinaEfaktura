@@ -309,6 +309,9 @@ namespace EfakturaTests\Mcp {
     /** Records the schema a tool declares: type, description, required and enum per field. */
     final class SchemaField
     {
+        /** What Illuminate\JsonSchema's types have; anything else is a fatal error in eMCP's tools/list. */
+        private const METHODS = ['required', 'nullable', 'title', 'description', 'enum', 'default', 'min', 'max', 'pattern', 'format', 'items'];
+
         public array $spec;
 
         public function __construct(string $type)
@@ -318,6 +321,10 @@ namespace EfakturaTests\Mcp {
 
         public function __call(string $method, array $args): self
         {
+            if (!in_array($method, self::METHODS, true)) {
+                throw new \BadMethodCallException("The JSON schema types have no {$method}().");
+            }
+
             $this->spec[$method] = match ($method) {
                 'required' => $args[0] ?? true,
                 'items' => $args[0] instanceof self ? $args[0]->spec : null,

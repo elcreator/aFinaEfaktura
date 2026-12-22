@@ -248,6 +248,7 @@ it('lists four tools named efaktura.*, with the permission, the write marker and
         ->and(StatusTool::permission())->toBe(Permissions::VIEW)
         ->and([InvoiceIssueTool::permission(), PollTool::permission(), PeppolRecordTool::permission()])->toBe([Permissions::MANAGE, Permissions::MANAGE, Permissions::MANAGE])
         ->and((new StatusTool())->annotations())->toBe(['readOnlyHint' => true])
+        ->and((new InvoiceIssueTool())->annotations())->toBe(['destructiveHint' => false, 'idempotentHint' => true])
         ->and((new StatusTool()) instanceof \EvolutionCMS\eMCP\Contracts\WritesSite)->toBeFalse()
         ->and(array_map(static fn (string $c) => is_subclass_of($c, \EvolutionCMS\eMCP\Contracts\WritesSite::class), [InvoiceIssueTool::class, PollTool::class, PeppolRecordTool::class]))->toBe([true, true, true])
         ->and((new PollTool())->definitionRevision())->toBe('afinaefaktura-' . aFinaEfakturaServiceProvider::VERSION);
@@ -261,6 +262,7 @@ it('asks for a real reason but never requires one, and requires the confirmation
         $reason = $fields($tool)['reason'];
 
         expect($reason['required'])->toBeFalse()
+            ->and($reason['max'])->toBe(500)
             ->and($reason['description'])->toContain('real reason');
     }
 

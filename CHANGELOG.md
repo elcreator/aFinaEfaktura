@@ -50,6 +50,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- With the package installed, eMCP's `tools/list` answered with an error for every chat, on all tools of the site: three
+  `efaktura.*` tools limited `reason` with a schema method that does not exist.
 - EF18: with `deadlines.report_days` set, an invoice without Peppol or on the alternative path is no longer watched
   for a tax report, and raises no `REPORT_STATUS_UNKNOWN` for a report nobody makes: the law has only an e-invoice sent through the delivery
   service reported (§ 85o ods. 9).
@@ -64,6 +66,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
+- The MCP tool `efaktura.invoice.issue` tells chats that it destroys nothing and is safe to repeat, as
+  `fakturoid.invoice.issue` does. It stays a write tool and still needs `confirm=true`.
 - The legal basis follows zákon č. 335/2026 Z. z., published on 2026-12-19 (EF18): the recipient's report is dropped and
   § 85o ods. 11–24 are now ods. 10–23 (the report through the delivery service is ods. 10, fines are ods. 11–13); no
   fines for a late e-invoice or report from 2027-01-01 to 2027-06-30 (§ 85q), while the duties and deadlines stand. The
