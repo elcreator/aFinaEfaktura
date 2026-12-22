@@ -323,14 +323,28 @@ need aFina's refund permission (`afina_refund`):
 - `confirm_credit` takes that code and asks for a confirmation. The proposal is checked again against the other
   refunds of the invoice; one that changed meanwhile gets a new code and is refused. Confirmed, the review is resolved
   in the same transaction (a confirmation that cannot close the review is not kept) and the refund issues the credit note. A second confirmation finds the review closed.
+- `remap_lines` (ACC-13ef-remap) is offered when another confirmed refund of the invoice was allocated to lines that
+  were edited or reordered in efaktura.sk since. The details (`remap`) show where each of its lines is now, under a
+  code: `line 2 → line 1 Water filter (10.50 taken)`. A line is mapped only to the single line of the invoice now
+  with the same content (description, quantity, unit, price, VAT rate, treatment and price mode, without its place),
+  and only when it had no line alike among the lines its refund was confirmed on; several refunds of one line show
+  together. Zero or several lines alike, or a line alike then, offer nothing: the details say which line and why, and
+  the refund is credited by hand. The first match is never taken. Without a code the action only shows the code; with
+  it, and a confirmation, the mapping is computed again under the invoice's lock and stored in
+  `efaktura_refund_line_maps` (the earlier refund, both lines, both fingerprints, the content fingerprint, the
+  operator, the optional reason and the time). A mapping of lines that changed again since gets a new code and is
+  refused; a second confirmation finds nothing to map. The earlier allocation, its credit note and their history
+  stay as they were. The review stays open for `allocate`.
 
 Right before the request the confirmed allocation is checked once more under the invoice's lock: the invoice's lines as
 efaktura.sk shows them then, what the other confirmed refunds take of each line, no credit note of the package without
-lines (a cancelled order's), no other confirmed refund allocated to lines that changed since, and no credit note in
+lines (a cancelled order's), no other confirmed refund allocated to lines that changed since and not mapped to the
+lines now, and no credit note in
 efaktura.sk that the person did not see when confirming. Any change opens the review again (`lines_changed`,
 `exceeds_line`, `proposal_stale`, `credited_otherwise`, `lines_edited`, `external_credit`, or `credit_notes_unread` when
 efaktura.sk's list cannot be read) and sends nothing; the last allocation is kept to start from. With
-`credited_otherwise` or `lines_edited` nothing more can be allocated: credit the refund in efaktura.sk by hand. A review closed without a confirmation ends the refund (`skipped: reviewed`): its credit note is then issued in
+`credited_otherwise` nothing more can be allocated: credit the refund in efaktura.sk by hand; with `lines_edited`,
+map the earlier refund's lines again (`remap_lines`) where it is offered, else credit by hand. A review closed without a confirmation ends the refund (`skipped: reviewed`): its credit note is then issued in
 efaktura.sk by hand. Reviews raised before this update (on the order) offer no actions.
 
 **A credit note efaktura.sk did not take** (`CREDIT_NOTE_BLOCKED`, or `CANCEL_SENT_INVOICE` with the reason `blocked`
@@ -485,6 +499,13 @@ credited at its next order event, unless a review was raised for it already.
 - `check_again` on a blocked credit note does not look into efaktura.sk: a credit note issued there by hand is recorded
   from the review with its number, never adopted as the package's own. It is therefore listed among the invoice's
   credit notes the package did not issue when a later refund of the invoice is allocated.
+- After an edit of the invoice's lines in efaktura.sk, an earlier refund's allocation counts again only through a
+  mapping a person confirms (`remap_lines`), and only to a single line of the same content. Lines alike (two identical
+  lines then or now), a line whose quantity, price, VAT rate, treatment or the invoice's price mode changed, a deleted
+  line, and a mapping too long for one detail of the review (300 characters) leave the refund to be credited by hand.
+  A line at its own place with the same content counts there, as before, without a mapping. The law asks that the
+  credit note names the invoice it corrects (§ 71 ods. 2 and § 25 ods. 1, LB-SK-VAT-CREDIT); it prescribes no way of
+  matching the lines, so the mapping is the package's own rule.
 - An operator has no command for a storno: cancel in efaktura.sk and resolve the review. The K44 document of an invoice
   cancelled there is marked cancelled only under `orders.cancel_mode = auto`, at an order event without an earlier review.
 - The invoice of an order paid in the shop by hand is left to a person: without a `PaymentCaptured` nothing is posted.

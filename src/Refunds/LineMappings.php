@@ -106,7 +106,7 @@ final class LineMappings
 
             if ($why !== null) {
                 return ['code' => null, 'entries' => [], 'blocked' => ['why' => $why, 'line' => $old, 'order' => (string) $row->order_local_id,
-                    'description' => (string) ($line['description'] ?? ''), 'count' => $why === self::MANY ? count($candidates) : $alike]];
+                    'description' => (string) ($line['description'] ?? ''), 'count' => match ($why) { self::MANY => count($candidates), self::OLD_ALIKE => $alike, default => 0 }]];
             }
 
             $new = $candidates[0];
