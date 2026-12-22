@@ -518,8 +518,12 @@ credited at its next order event, unless a review was raised for it already.
   `invoice.paid` webhook is no money. Such money is reported in aFina with the evidence basis (`ExternalMoneyLedger`,
   aFina's docs/external-money.md), never from the invoice's status.
 - Payments posted before this update have no export origin; aFina's ledger does not see them as the package's own.
-- One Finance payment split over several orders of the same connection is recorded as one export per order, under the
-  capture's ref instead of the payment's uuid, as aFina keeps one export per local movement.
+- One Finance payment that funds several efaktura.sk payments of a connection (captured in parts, or split over several
+  orders) is recorded as one export each, as aFina keeps one export per local movement: the first under the payment's
+  uuid, the others under their capture's ref. aFina's check whether a shop receipt already crossed to the connection
+  sees only the first.
+- A payment whose outcome stays in doubt (`IN_DOUBT_AMBIGUOUS`) keeps its export open: aFina's ledger holds an equal
+  payment of the order until it is decided, also when a person closes the review without binding one.
 - Whether efaktura.sk still shows a sent, unpaid invoice as `issued`, and takes a negative discount line in a credit note, is
   not published. Another status ends in `status_unknown`, a refused line in `refused`; nothing is issued then.
 - A cancellation that waits for the invoice's Peppol send (`AWAITING_SENT`) has no review of its own: the send has one

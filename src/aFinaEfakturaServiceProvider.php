@@ -363,7 +363,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             $app->make(OrderReferences::class),
-            new PaymentOrigins(),
+            new PaymentOrigins($app->make(PaymentIntents::class)),
         ));
         $this->app->singleton(CancellationStart::class, static fn ($app) => new CancellationStart(
             $app->make(OrderReferences::class),

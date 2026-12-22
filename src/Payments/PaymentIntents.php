@@ -178,6 +178,14 @@ final class PaymentIntents
     }
 
     /** Whether a payment of the invoice was posted, or may still be. */
+    /** The first intent of the connection that the Finance payment funds (ids only grow, so it stays the first). */
+    public function firstOfPayment(string $connectionId, string $financePaymentId): ?int
+    {
+        $id = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('finance_payment_id', $financePaymentId)->min('id');
+
+        return $id === null ? null : (int) $id;
+    }
+
     public function live(string $connectionId, string $invoiceId): bool
     {
         return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('invoice_id', $invoiceId)

@@ -20,12 +20,16 @@ use Illuminate\Support\Facades\Schema;
  * connection is not posted there again. With an aFina that has no ledger (no class or no table) every call does nothing
  * and every payment may be posted, as before.
  *
- * The origin is recorded under the Finance payment's uuid when the capture is the whole payment; a payment split over
- * several orders (one efaktura.sk payment each) and a capture without a Finance payment use the capture's ref, because
- * the kernel keeps one export per local movement.
+ * The kernel keeps one export per local movement, while one Finance payment may fund several efaktura.sk payments (one
+ * per capture and order). The first intent of the connection the payment funds is recorded under the payment's uuid,
+ * so aFina's `crossed()` sees it; every other one, and a capture without a Finance payment, under its capture's ref.
  */
 final class PaymentOrigins
 {
+    public function __construct(private readonly PaymentIntents $intents)
+    {
+    }
+
     public const LOCAL_KIND = 'payment';
     public const REMOTE_KIND = 'payment';
 
@@ -40,32 +44,34 @@ final class PaymentOrigins
         return $capture->financePaymentId === null || !$this->available() || $this->origins()->mayExport($connection->id(), $capture->financePaymentId);
     }
 
-    public function exporting(Connection $connection, OrderSnapshot $order, Capture $capture, Money $money): void
+    public function exporting(Connection $connection, OrderSnapshot $order, Capture $capture, PaymentIntent $intent, Money $money): void
     {
         if ($this->available()) {
-            $this->origins()->exporting($connection->environment(), $connection->id(), self::organization($connection), self::LOCAL_KIND, self::localRef($capture),
+            $this->origins()->exporting($connection->environment(), $connection->id(), self::organization($connection), self::LOCAL_KIND, $this->localRef($capture, $intent),
                 self::REMOTE_KIND, OrderIdentity::of($order), $money);
         }
     }
 
-    public function exported(Connection $connection, Capture $capture, string $paymentId): void
+    public function exported(Connection $connection, Capture $capture, PaymentIntent $intent, string $paymentId): void
     {
         if ($this->available()) {
-            $this->origins()->exported($connection->environment(), $connection->id(), self::organization($connection), self::LOCAL_KIND, self::localRef($capture), self::REMOTE_KIND, $paymentId);
+            $this->origins()->exported($connection->environment(), $connection->id(), self::organization($connection), self::LOCAL_KIND, $this->localRef($capture, $intent),
+                self::REMOTE_KIND, $paymentId);
         }
     }
 
     /** efaktura.sk made nothing for the attempt. */
-    public function failed(Connection $connection, Capture $capture): void
+    public function failed(Connection $connection, Capture $capture, PaymentIntent $intent): void
     {
         if ($this->available()) {
-            $this->origins()->failed($connection->environment(), $connection->id(), self::LOCAL_KIND, self::localRef($capture));
+            $this->origins()->failed($connection->environment(), $connection->id(), self::LOCAL_KIND, $this->localRef($capture, $intent));
         }
     }
 
-    public static function localRef(Capture $capture): string
+    public function localRef(Capture $capture, PaymentIntent $intent): string
     {
-        return $capture->financePaymentId !== null && !$capture->split ? $capture->financePaymentId : Keys::bounded('capture/' . $capture->factRef);
+        return $capture->financePaymentId !== null && $this->intents->firstOfPayment($intent->connectionId, $capture->financePaymentId) === $intent->id
+            ? $capture->financePaymentId : Keys::bounded('capture/' . $capture->factRef);
     }
 
     private static function organization(Connection $connection): string

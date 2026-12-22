@@ -70,6 +70,8 @@ final class PaymentPoster
     /** The receipt's `payment_skipped` when the Finance payment came from this connection. */
     public const SKIPPED_ADOPTED = 'adopted_from_connection';
 
+    private readonly PaymentOrigins $origins;
+
     public function __construct(
         private readonly OperationRunner $runner,
         private readonly PaymentIntents $intents,
@@ -77,8 +79,9 @@ final class PaymentPoster
         private readonly Settings $settings,
         private readonly Clock $clock,
         private readonly OrderReferences $orders,
-        private readonly PaymentOrigins $origins = new PaymentOrigins(),
+        ?PaymentOrigins $origins = null,
     ) {
+        $this->origins = $origins ?? new PaymentOrigins($intents);
     }
 
     /**
@@ -121,7 +124,7 @@ final class PaymentPoster
 
         // The inbound side met the payment first and bound it to this intent.
         if ($intent->paymentId !== null) {
-            return $this->finish($connection, $capture, $intent->paymentId, true);
+            return $this->finish($connection, $capture, $intent, $intent->paymentId, true);
         }
 
         $body = ['amount' => (new Money($amount, $currency))->toDecimalString(), self::DATE_FIELD => $paidOn];
@@ -163,7 +166,7 @@ final class PaymentPoster
                     throw new OperationNotSentException($refused->getMessage());
                 }
 
-                $this->origins->exporting($connection, $order, $capture, new Money($amount, $currency));
+                $this->origins->exporting($connection, $order, $capture, $intent, new Money($amount, $currency));
                 $posted = true;
 
                 try {
@@ -221,12 +224,12 @@ final class PaymentPoster
                     BuyerPayload::subjectKey($order), ['invoice_id' => $invoice->id, 'payment_ids' => [$id]]);
             }
 
-            return $this->finish($connection, $capture, $id, (bool) ($result->result['adopted'] ?? false));
+            return $this->finish($connection, $capture, $intent, $id, (bool) ($result->result['adopted'] ?? false));
         }
 
         // The send ran, so an earlier attempt at the old amount is known to be absent; the next records the new one.
         if ($lowered !== null) {
-            $this->origins->failed($connection, $capture);
+            $this->origins->failed($connection, $capture, $intent);
         }
 
         if ($lowered === 0) {
@@ -240,7 +243,7 @@ final class PaymentPoster
 
         if ($refused !== null && $result->state === OperationState::PENDING) {
             if ($posted) {
-                $this->origins->failed($connection, $capture);
+                $this->origins->failed($connection, $capture, $intent);
             }
 
             if (!$refused->retryable()) {
@@ -269,10 +272,10 @@ final class PaymentPoster
     }
 
     /** @return array{payment_id: string, adopted: bool} */
-    private function finish(Connection $connection, Capture $capture, string $paymentId, bool $adopted): array
+    private function finish(Connection $connection, Capture $capture, PaymentIntent $intent, string $paymentId, bool $adopted): array
     {
         // Before the reference: once it exists, a redelivery returns early and would leave the origin open.
-        $this->origins->exported($connection, $capture, $paymentId);
+        $this->origins->exported($connection, $capture, $intent, $paymentId);
         $this->references->attach(new ReferenceBinding($this->query($connection, $capture->factRef), $paymentId, ['event_id' => $capture->eventId]));
 
         return ['payment_id' => $paymentId, 'adopted' => $adopted];

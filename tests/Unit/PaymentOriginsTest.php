@@ -138,7 +138,7 @@ it('posts as before with an aFina that has no ledger tables', function () {
 
     $outcome = ($this->deliver)();
 
-    expect((new PaymentOrigins())->available())->toBeFalse()
+    expect((new PaymentOrigins(new PaymentIntents()))->available())->toBeFalse()
         ->and($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and($outcome->receipt['payment_id'] ?? null)->toBe(($this->payments)()[0]['id']);
 });
@@ -155,28 +155,55 @@ it('records the new amount of an attempt lowered by a refund before it was sent'
         ->and(($this->origins)())->toBe([['afina', 'confirmed', 'payment', $this->finance, 'payment', $outcome->receipt['payment_id'], 2000]]);
 });
 
-it('keeps one origin per capture when a Finance payment pays several orders', function () {
-    $capture = fn (string $order, bool $split) => new Capture(EFAKTURA_TEST_SOURCE, $order, new Money(5000, 'EUR'), 'final', 'card', 'card', new \DateTimeImmutable('2026-12-08'),
-        Capture::ref('fact-9:' . $order), $this->finance, 'event-1', $this->finance, $split);
-    $origins = new PaymentOrigins();
-    $connection = $this->s['connection'];
+it('keeps one origin per capture when one Finance payment is captured twice', function () {
+    ($this->issue)();
 
-    foreach (['1001' => 'pay-a', '1002' => 'pay-b'] as $order => $paymentId) {
-        $origins->exporting($connection, efakturaOrder(['id' => $order]), $capture($order, true), new Money(5000, 'EUR'));
-        $origins->exported($connection, $capture($order, true), $paymentId);
-    }
+    $first = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $second = ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+    $again = ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
 
-    expect(PaymentOrigins::localRef($capture('1001', false)))->toBe($this->finance)
-        ->and(array_map(fn (array $r) => [$r[1], $r[3], $r[5]], ($this->origins)()))->toBe([
-            ['confirmed', 'capture/fact-9:1001', 'pay-a'],
-            ['confirmed', 'capture/fact-9:1002', 'pay-b'],
+    expect([$first->kind, $second->kind, $again->kind])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and($first->receipt['payment_id'])->not->toBe($second->receipt['payment_id'])
+        ->and(($this->origins)())->toBe([
+            ['afina', 'confirmed', 'payment', $this->finance, 'payment', $first->receipt['payment_id'], 6050],
+            ['afina', 'confirmed', 'payment', 'capture/fact-2', 'payment', $second->receipt['payment_id'], 6050],
         ]);
 });
 
-it('splits the captures of a payment of several orders and marks each as such', function () {
-    $captures = Capture::fromEvent(efakturaCaptured(['amount' => 10000, 'allocations' => [[EFAKTURA_TEST_SOURCE, '1001', 6000], [EFAKTURA_TEST_SOURCE, '1002', 4000]]]));
-    $single = Capture::fromEvent(efakturaCaptured(['amount' => 10000]));
+it('does not let a refusal of one capture close the open export of another of the same Finance payment', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices/*/payments');
+    $lost = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $this->fake->inject(Fault::error(422, 'VALIDATION_ERROR'), 'POST', 'invoices/*/payments');
 
-    expect(array_map(fn (Capture $c) => $c->split, $captures))->toBe([true, true])
-        ->and($single[0]->split)->toBeFalse();
+    $refused = ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($refused->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->origins)())->toBe([
+            ['afina', 'attempt', 'payment', $this->finance, 'payment', '', 6050],
+            ['afina', 'failed', 'payment', 'capture/fact-2', 'payment', '', 6050],
+        ]);
+});
+
+it('confirms the payment the inbound side bound to the intent first as aFina\'s export', function () {
+    $receipt = ($this->issue)();
+    $invoiceId = $receipt['invoice_id'];
+    $byHand = (string) efakturaFake($this->fake, 'POST', "invoices/{$invoiceId}/payments", ['amount' => '121.00', 'payment_date' => '2026-12-08'])->data()['data']['id'];
+    $key = \Elcreator\aFinaEfaktura\Support\Keys::bounded('afinaefaktura/' . $this->s['connection']->id() . '/invoice.payment/' . $invoiceId . '/fact-fact-1');
+    $this->s['intents']->claim($this->s['connection'], $invoiceId, 12100, null, $this->finance, 'EUR', '2026-12-08', 'fact-1', $key);
+    $this->s['intents']->own($this->s['connection']->id(), $invoiceId, $byHand, 12100, 'EUR', '2026-12-08');
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt['payment_id'])->toBe($byHand)
+        ->and(array_map(fn (array $r) => [$r[1], $r[3], $r[5]], ($this->origins)()))->toBe([['confirmed', $this->finance, $byHand]]);
+});
+
+it('records a capture without a Finance payment under its capture ref', function () {
+    ($this->issue)();
+
+    $outcome = ($this->deliver)(['source' => 'shop', 'entityId' => 'ch_1']);
+
+    expect(array_map(fn (array $r) => [$r[1], $r[3], $r[5]], ($this->origins)()))->toBe([['confirmed', 'capture/fact-1', $outcome->receipt['payment_id']]]);
 });

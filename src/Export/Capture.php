@@ -38,8 +38,6 @@ final readonly class Capture
         public string $paymentId,
         public string $eventId,
         public ?string $financePaymentId = null,
-        /** One of several orders the payment pays. */
-        public bool $split = false,
     ) {
     }
 
@@ -102,7 +100,6 @@ final readonly class Capture
                 $paymentId,
                 $event->event_id,
                 $finance,
-                $count > 1,
             );
         }
 
