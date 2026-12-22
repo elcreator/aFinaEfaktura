@@ -447,6 +447,66 @@ it('pages through an invoice of more lines than the details hold, and allocates 
         ->and(($this->credits)()[0]['items'][0]['description'])->toBe('Part 20');
 });
 
+it('pages through more credit notes made in efaktura.sk than one detail holds before a confirmation', function () {
+    ($this->mixed)();
+    $invoiceId = ($this->invoice)()['id'];
+    $external = [];
+
+    foreach (range(1, 25) as $n) {
+        $external[] = (string) efakturaFake($this->fake, 'POST', 'invoices', efakturaInvoiceBody(['type' => 'credit_note', 'original_invoice_id' => $invoiceId,
+            'items' => [['description' => "Goodwill {$n}", 'quantity' => '1', 'unit_price' => '0.01', 'vat_rate' => '23']]]))->data()['data']['id'];
+    }
+
+    sort($external);
+    ($this->refund)();
+    $first = ($this->item)();
+
+    expect(array_map(static fn ($a) => [$a->key, $a->permission], $first->actions))->toBe([[RefundReviewActions::ALLOCATE, Permissions::REFUND], [RefundReviewActions::SHOW_CREDITS, null]])
+        ->and($first->details['invoice_ids'])->toBe(implode(',', array_slice($external, 0, 20)))
+        ->and($first->details['credits_more'])->toBe('5')
+        ->and($first->details)->toHaveKeys(['line_1', 'line_2']);
+
+    ($this->act)(RefundReviewActions::SHOW_CREDITS, ['first_credit' => '21']);
+    $page = ($this->item)();
+
+    expect($page->details)->toMatchArray(['credits_from' => 21, 'invoice_ids' => implode(',', array_slice($external, 20))])
+        ->and($page->details)->not->toHaveKey('credits_more');
+
+    foreach (['0', '26', 'x'] as $from) {
+        expect(fn () => ($this->act)(RefundReviewActions::SHOW_CREDITS, ['first_credit' => $from]))->toThrow(ReviewException::class, 'from 1 to 25');
+    }
+
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00']);
+    expect(array_column(($this->item)()->actions, 'key'))->toBe([RefundReviewActions::ALLOCATE, RefundReviewActions::CONFIRM, RefundReviewActions::SHOW_CREDITS])
+        ->and(count(($this->item)()->details))->toBeLessThanOrEqual(20);
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)()]);
+
+    expect(($this->refund)()->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+});
+
+it('keeps an invoice of more lines than always fit pageable when the review shows many credit notes and a proposal', function () {
+    ($this->mixed)();
+    $id = ($this->invoice)()['id'];
+    $items = array_map(static fn (int $n) => ['description' => "Part {$n}", 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => $n === 1 ? '23' : '5'],
+        range(1, RefundReviewActions::LINES_FIT));
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => $items]))->call($this->fake);
+
+    foreach (range(1, 25) as $n) {
+        efakturaFake($this->fake, 'POST', 'invoices', efakturaInvoiceBody(['type' => 'credit_note', 'original_invoice_id' => $id,
+            'items' => [['description' => "Goodwill {$n}", 'quantity' => '1', 'unit_price' => '0.01', 'vat_rate' => '23']]]));
+    }
+
+    ($this->refund)();
+    ($this->act)(RefundReviewActions::SHOW_CREDITS, ['first_credit' => '2']);
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00']);
+    $item = ($this->item)();
+
+    expect(array_column($item->actions, 'key'))->not->toContain(RefundReviewActions::SHOW_LINES)
+        ->and($item->details)->not->toHaveKey('lines_more')
+        ->and($item->details)->toHaveKey('line_' . RefundReviewActions::LINES_FIT)
+        ->and(count($item->details))->toBeLessThanOrEqual(20);
+});
+
 // ---- A credit note efaktura.sk did not take ---------------------------------------------------------------------
 
 it('keeps a credit note efaktura.sk refused open until it is recorded by the external route from the review', function () {

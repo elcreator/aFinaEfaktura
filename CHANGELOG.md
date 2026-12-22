@@ -78,7 +78,7 @@ All notable changes to this package are recorded here. The format follows
   (shipping, discounts and rounding included) from its review `REFUND_MIXED_RATES`: the review shows each line with what
   is left of it, the credit notes of the invoice the package did not issue and the last day to credit it; the proposed
   credit note, at the lines' own VAT rates and treatments, is confirmed by its code and checked again right before the
-  request; `show_lines` pages through an invoice of more lines than the details hold. `CREDIT_NOTE_BLOCKED` (and `CANCEL_SENT_INVOICE` with `blocked`) gets the actions `record_external` (the credit note issued by hand, recorded by aFina's
+  request; `show_lines` pages through an invoice of more lines than the details hold, and `show_credits` through more than 20 credit notes made in efaktura.sk. `CREDIT_NOTE_BLOCKED` (and `CANCEL_SENT_INVOICE` with `blocked`) gets the actions `record_external` (the credit note issued by hand, recorded by aFina's
   external route with its number) and `check_again`.
 - ACC-12: every credit note is reserved in aFina's correction ledger before it is sent, recorded with its K44 document once
   issued, taken back when proven not sent, and blocked with a code of `refunds.blocked_codes`. New reviews

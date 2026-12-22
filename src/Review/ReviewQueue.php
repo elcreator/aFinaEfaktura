@@ -69,6 +69,8 @@ final class ReviewQueue
         'correction_reason' => 'token',
         // ACC-13: the first invoice line a refund's review shows (RefundReviewActions::SHOW_LINES).
         'lines_from' => 'int',
+        // ACC-13: the first external credit note a refund's review shows (RefundReviewActions::SHOW_CREDITS).
+        'credits_from' => 'int',
     ];
 
     /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
@@ -97,7 +99,7 @@ final class ReviewQueue
     private const FORMAT = 'Y-m-d H:i:s';
 
     /** Details a repeat raise() keeps on an open item: the last recheck that left it open. */
-    private const KEPT_ON_RAISE = ['recheck', 'recheck_at', 'recheck_by', 'lines_from'];
+    private const KEPT_ON_RAISE = ['recheck', 'recheck_at', 'recheck_by', 'lines_from', 'credits_from'];
 
     /** Entity type of the subject a delivery parked on a review waits on (`afinaefaktura/review/<id>`). */
     public const SUBJECT_TYPE = 'review';

@@ -181,7 +181,7 @@ final class EfakturaReviewSource implements ResolvesWithActionInputs
         }
 
         // aFina shows 20 details.
-        $details += $refunds?->details($row, 20 - count($details)) ?? [];
+        $details = array_replace($details, $refunds?->details($row, 20 - count($details)) ?? []);
 
         return new AfinaReviewItem(
             (string) $row->id,
@@ -211,10 +211,11 @@ final class EfakturaReviewSource implements ResolvesWithActionInputs
             RefundReviewActions::RECORD => [self::input('evidence', 'text', [], RefundReviewActions::EVIDENCE_MAX), self::input('issued_on', 'date')],
             RefundReviewActions::CHECK => [],
             RefundReviewActions::SHOW_LINES => [self::input('from', 'text', [], 4)],
+            RefundReviewActions::SHOW_CREDITS => [self::input('first_credit', 'text', [], 4)],
             default => null,
         };
 
-        if ($key === RefundReviewActions::SHOW_LINES) {
+        if ($key === RefundReviewActions::SHOW_LINES || $key === RefundReviewActions::SHOW_CREDITS) {
             // Only reads what the details show: no refund permission.
             return new ReviewAction($key, Lang::key('review_action_' . $key), inputs: $refund);
         }

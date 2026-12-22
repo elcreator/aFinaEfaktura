@@ -44,11 +44,14 @@ final class RefundReviewActions
     public const RECORD = 'record_external';
     public const CHECK = 'check_again';
     public const SHOW_LINES = 'show_lines';
+    public const SHOW_CREDITS = 'show_credits';
 
     public const CODES = [ReviewRequired::REFUND_MIXED_RATES, ReviewRequired::CREDIT_NOTE_BLOCKED, ReviewRequired::CANCEL_SENT_INVOICE];
     public const EVIDENCE_MAX = 120;
     /** Invoice lines that always fit the 20 details aFina shows next to a refund's own facts; more are paged by SHOW_LINES. */
-    public const LINES_FIT = 8;
+    public const LINES_FIT = 7;
+    /** External credit notes one detail shows (`invoice_ids`, as ReviewQueue keeps at most 20); more are paged by SHOW_CREDITS. */
+    public const CREDITS_PAGE = 20;
 
     public function __construct(
         private readonly ReviewQueue $reviews,
@@ -88,7 +91,12 @@ final class RefundReviewActions
             default => [],
         };
 
-        return $actions !== [] && count($row->lines) > self::LINES_FIT ? [...$actions, self::SHOW_LINES] : $actions;
+        if ($actions !== [] && count($row->lines) > self::LINES_FIT) {
+            $actions[] = self::SHOW_LINES;
+        }
+
+        // A confirmation counts every credit note stored as seen: each must be reachable before it.
+        return $actions !== [] && count($row->credits) > self::CREDITS_PAGE ? [...$actions, self::SHOW_CREDITS] : $actions;
     }
 
     /**
@@ -122,6 +130,7 @@ final class RefundReviewActions
             self::RECORD => $this->record($item, $actor, $reason, $text('evidence'), $text('issued_on')),
             self::CHECK => $this->check($item, $actor, $reason),
             self::SHOW_LINES => $this->showLines($item, $text('from')),
+            self::SHOW_CREDITS => $this->showCredits($item, $text('first_credit')),
         };
     }
 
@@ -144,6 +153,17 @@ final class RefundReviewActions
 
         if ($row->proposal !== null && $row->status === RefundAllocations::PROPOSED) {
             $details += self::proposal($row);
+        }
+
+        if (count($row->credits) > self::CREDITS_PAGE) {
+            // Replaces the first page the review was raised with (EfakturaReviewSource).
+            $at = min(max(1, (int) ($item->details['credits_from'] ?? 1)), count($row->credits));
+            $page = array_slice($row->credits, $at - 1, self::CREDITS_PAGE);
+            $details['invoice_ids'] = implode(',', $page);
+
+            if ($at - 1 + count($page) < count($row->credits)) {
+                $details['credits_more'] = (string) (count($row->credits) - $at + 1 - count($page));
+            }
         }
 
         $lines = $row->lines;
@@ -241,6 +261,25 @@ final class RefundReviewActions
         $this->reviews->note($item->id, ['lines_from' => (int) $from]);
 
         return ['action' => self::SHOW_LINES, 'outcome' => 'shown', 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
+    }
+
+    /**
+     * Shows the invoice's external credit notes from the `$from`th in the details. Nothing else changes.
+     *
+     * @return array<string, string|int>
+     */
+    private function showCredits(ReviewItem $item, string $from): array
+    {
+        $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey) ?? throw new \LogicException(Lang::get('allocation_none'));
+        $count = count($row->credits);
+
+        if (preg_match('/^[1-9]\d{0,3}$/D', $from) !== 1 || (int) $from > $count) {
+            throw new \InvalidArgumentException(Lang::get('allocation_first_credit_invalid', ['count' => $count]));
+        }
+
+        $this->reviews->note($item->id, ['credits_from' => (int) $from]);
+
+        return ['action' => self::SHOW_CREDITS, 'outcome' => 'shown', 'review' => ReviewItem::OPEN, 'review_id' => $item->id];
     }
 
     /** @return array<string, string|int> */
