@@ -359,6 +359,55 @@ it('drops a confirmed allocation whose invoice lines can no longer be read, so c
         ->and(($this->credits)())->toBe([]);
 });
 
+it('keeps a refund on its review when the invoice becomes single-rate before the confirmation, and issues only what is confirmed', function () {
+    ($this->mixed)();
+    ($this->refund)();
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00']);
+    $id = ($this->invoice)()['id'];
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => [
+        ['description' => 'Water filter', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '100.00', 'vat_rate' => '23'],
+        ['description' => 'Filter cartridge', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => '23'],
+    ]]))->call($this->fake);
+
+    $parked = ($this->refund)();
+    $item = ($this->item)();
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES'])
+        ->and(array_column($item->actions, 'key'))->toBe([RefundReviewActions::ALLOCATE])
+        ->and($item->details['line_2'])->toContain('VAT 23 · 24.60')
+        ->and(($this->credits)())->toBe([]);
+
+    $this->source->resolve($item->id, 'manager:4', 'Credited by hand.');
+
+    expect(($this->refund)()->receipt)->toMatchArray(['skipped' => 'reviewed'])
+        ->and(($this->credits)())->toBe([]);
+});
+
+it('opens a confirmed allocation again when the invoice becomes single-rate, and credits the lines confirmed then', function () {
+    ($this->mixed)();
+    ($this->refund)();
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00']);
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)()]);
+    $id = ($this->invoice)()['id'];
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => [
+        ['description' => 'Water filter', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '100.00', 'vat_rate' => '23'],
+        ['description' => 'Filter cartridge', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => '23'],
+    ]]))->call($this->fake);
+
+    $parked = ($this->refund)();
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES'])
+        ->and(($this->item)()->details['reason'])->toBe('lines_changed')
+        ->and(($this->credits)())->toBe([]);
+
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '1=21.00']);
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)()]);
+
+    expect(($this->refund)()->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(array_column(($this->credits)(), 'items'))->toHaveCount(1)
+        ->and(($this->credits)()[0]['items'][0]['description'])->toBe('Water filter');
+});
+
 it('pages through an invoice of more lines than the details hold, and allocates to any of them', function () {
     ($this->mixed)();
     ($this->refund)();

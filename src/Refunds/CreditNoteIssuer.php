@@ -364,7 +364,8 @@ final class CreditNoteIssuer
                 $subjectKey, $details);
         }
 
-        $allocation = count($this->taxes($connection, $original, $part->money->currency)) === 1 ? null
+        // A refund allocated to lines once keeps that path when the invoice becomes single-rate: only the operator's lines are credited.
+        $allocation = count($this->taxes($connection, $original, $part->money->currency)) === 1 && $this->allocations->find($connection->id(), $part->ref) === null ? null
             : $this->allocation($connection, $part, $invoice, $original, $client, $details);
 
         if (is_array($allocation)) {
