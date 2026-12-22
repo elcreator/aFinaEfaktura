@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-13ef-remap: run the package's migrations (new table `efaktura_refund_line_maps`). Nothing else changes until an
+  invoice's lines are edited after a confirmed refund allocation; the new action needs aFina's refund permission.
 - ACC-12ef-b: nothing to run. The refunds consumer's default minimisation allowlist gains `/refund_id`; a site with its
   own policy for that consumer adds it to get settlements. Needs aFina 0.1.81 as before.
 - ACC-13: run the package's migrations (new table `efaktura_refund_allocations`). A refund of an invoice of several VAT
@@ -80,6 +82,13 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- ACC-13ef-remap: an earlier refund allocated to an invoice's lines that were edited or reordered in efaktura.sk since
+  no longer forces every later refund of the invoice to be credited by hand. The review offers `remap_lines` when each
+  allocated line has exactly one line of the same content now (and had none alike then): the mapping is shown under a
+  code, confirmed with it under the invoice's lock and stored apart, with the operator and an optional reason; the
+  earlier allocation and its credit note never change. Zero or several lines alike leave the refund by hand, with the
+  reason in the review. What is left of each line is shown only once every earlier refund and the package's credit
+  notes are accounted for.
 - ACC-12ef-b: a refund's credit note is settled in aFina's correction ledger by the aFina refund the event names
   (`Settlement::REFUND`, the order's share, on the refund's day), once whatever the redeliveries; aFina's refusals
   (`refund_not_related`, `refund_exhausted`, ...) leave its `settlement_due` duty and the receipt names them. A blocked
