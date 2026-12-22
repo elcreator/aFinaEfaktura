@@ -56,8 +56,8 @@ final class RefundReviewActions
 
     public const CODES = [ReviewRequired::REFUND_MIXED_RATES, ReviewRequired::CREDIT_NOTE_BLOCKED, ReviewRequired::CANCEL_SENT_INVOICE];
     public const EVIDENCE_MAX = 120;
-    /** Invoice lines that always fit the 20 details aFina shows next to a refund's own facts; more are paged by SHOW_LINES. */
-    public const LINES_FIT = 7;
+    /** Invoice lines that always fit the 20 details aFina shows next to a refund's own facts and its delivery; more are paged by SHOW_LINES. */
+    public const LINES_FIT = 6;
     /** External credit notes one detail shows (`invoice_ids`, as ReviewQueue keeps at most 20); more are paged by SHOW_CREDITS. */
     public const CREDITS_PAGE = 20;
     /** aFina shows a detail up to this many bytes: a mapping is offered only when it shows whole. */

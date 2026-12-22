@@ -183,3 +183,11 @@ it('counts a parked or due delivery as waiting, and an ended or missing one not'
     'parked' => ['parked', true], 'queued' => ['queued', true], 'retry' => ['retry', true], 'running' => ['running', true],
     'dead' => ['dead', false], 'cancelled' => ['cancelled', false], 'ignored' => ['ignored', false], 'succeeded' => ['succeeded', false], 'none' => [null, false],
 ]);
+
+it('stores no event for a part made without one, so its confirmation is not refused as missing', function () {
+    $part = new \Elcreator\aFinaEfaktura\Refunds\RefundPart(EFAKTURA_TEST_SOURCE, '1001', new \Elcreator\aFina\Events\Money(100, 'EUR'), new DateTimeImmutable('2026-12-08'),
+        'cancel-ref', null, '', cancellation: true);
+    $row = (new RefundAllocations())->open($this->s['connection'], $part, '2026-12-08', 'inv-x', false, [], [], 'no_lines', 'order:x:refund:cancel-ref');
+
+    expect($row->event_id)->toBeNull();
+});

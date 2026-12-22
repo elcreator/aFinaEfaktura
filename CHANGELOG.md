@@ -59,7 +59,8 @@ All notable changes to this package are recorded here. The format follows
 
 - ACC-13c: confirming a refund allocation (`confirm_credit`) whose delivery the kernel ended as `PARKED_EXPIRED`, or
   that is cancelled or missing, is refused with a message naming the delivery to run again in aFina, instead of
-  closing the review and issuing nothing. The review details show the refund delivery's state.
+  closing the review and issuing nothing. The review details show the refund delivery's state, so an invoice of 7
+  lines is now paged by `show_lines` too (6 always fit).
 - With the package installed, eMCP's `tools/list` answered with an error for every chat, on all tools of the site: three
   `efaktura.*` tools limited `reason` with a schema method that does not exist.
 - EF18: with `deadlines.report_days` set, an invoice without Peppol or on the alternative path is no longer watched

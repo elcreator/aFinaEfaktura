@@ -59,8 +59,10 @@ final class RefundAllocations
             $this->lock($connection->id(), $invoiceId);
             $row = $this->find($connection->id(), $part->ref);
             $now = Carbon::now();
+            // A part made without a kernel event (a cancelled order's) has none to check.
+            $eventId = $part->eventId !== '' ? $part->eventId : null;
             $values = ['invoice_id' => $invoiceId, 'prices_include_vat' => $gross, 'lines' => self::json($lines), 'credits' => self::json($credits), 'reason' => $reason,
-                'review_subject' => $subject, 'event_id' => $part->eventId, 'updated_at' => $now];
+                'review_subject' => $subject, 'event_id' => $eventId, 'updated_at' => $now];
 
             if ($row === null) {
                 $this->db()->table(self::TABLE)->insert($values + [
@@ -72,12 +74,12 @@ final class RefundAllocations
                 $same = array_column($row->lines, 'fingerprint') === array_column($lines, 'fingerprint') && $row->invoice_id === $invoiceId;
 
                 if ($same && $row->status === self::PROPOSED && $row->credits === $credits) {
-                    if (($row->event_id ?? null) === $part->eventId) {
+                    if (($row->event_id ?? null) === $eventId) {
                         return $row;
                     }
 
                     // A row opened before ACC-13c, or by an earlier event of the refund: only the event it runs under now.
-                    $this->db()->table(self::TABLE)->where('id', $row->id)->update(['event_id' => $part->eventId]);
+                    $this->db()->table(self::TABLE)->where('id', $row->id)->update(['event_id' => $eventId]);
 
                     return $this->find($connection->id(), $part->ref);
                 }

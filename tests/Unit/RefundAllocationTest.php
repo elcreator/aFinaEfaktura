@@ -629,9 +629,12 @@ it('keeps an invoice of more lines than always fit pageable when the review show
     ($this->refund)();
     ($this->act)(RefundReviewActions::SHOW_CREDITS, ['first_credit' => '2']);
     ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00']);
+    // As wired in production, the refund's delivery (ACC-13c) takes one more detail.
+    $this->actions = new RefundReviewActions($this->s['reviews'], new RefundAllocations(), $this->s['repo'], $this->s['settings'], $this->s['clock'], parks: new \Elcreator\aFinaEfaktura\Refunds\RefundParks());
     $item = ($this->item)();
 
-    expect(array_column($item->actions, 'key'))->not->toContain(RefundReviewActions::SHOW_LINES)
+    expect($item->details)->toHaveKey('delivery')
+        ->and(array_column($item->actions, 'key'))->not->toContain(RefundReviewActions::SHOW_LINES)
         ->and($item->details)->not->toHaveKey('lines_more')
         ->and($item->details)->toHaveKey('line_' . RefundReviewActions::LINES_FIT)
         ->and(count($item->details))->toBeLessThanOrEqual(20);
