@@ -114,7 +114,7 @@ which need aFina's refund permission (`afina_refund`) besides managing aFina:
 | `REFUND_MIXED_RATES` | `confirm_credit` (asks for a confirmation) | `proposal`: the code shown before the proposed lines |
 | `REFUND_MIXED_RATES`, an invoice of more than 7 lines | `show_lines` (no refund permission; changes nothing else) | `from`: the first line the details show |
 | `REFUND_MIXED_RATES`, more than 20 credit notes made in efaktura.sk | `show_credits` (no refund permission; changes nothing else) | `first_credit`: the first of them `invoice_ids` shows |
-| `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `record_external` (asks for a confirmation) | `evidence`: the credit note's number in efaktura.sk; `issued_on`: `YYYY-MM-DD` |
+| `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `record_external` (asks for a confirmation; settles the correction by the refund the details name, `refund_id` and `refunded_on`, when they do) | `evidence`: the credit note's number in efaktura.sk; `issued_on`: `YYYY-MM-DD` |
 | `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `check_again` | none |
 
 The details of a refund being allocated show `line_<n>` for each line of the invoice (up to what aFina shows of the

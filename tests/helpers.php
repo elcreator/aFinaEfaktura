@@ -765,10 +765,31 @@ function efakturaRefunded(array $o = []): \Elcreator\aFina\Events\IntegrationEve
         'refund_of' => ['fact_id' => 'fact-capture-1', 'provider_ref' => 'ch_1'],
         'lines' => $o['lines'] ?? [],
         'refunded_at' => $o['refundedAt'] ?? '2026-12-08T09:45:00.000Z',
-    ];
+    ] + (isset($o['refundId']) ? ['refund_id' => $o['refundId']] : []);
 
     return new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'PaymentRefunded', 1, 'afina', 'payment', '0192a4f0-7c1e-7d3a-9b1e-00000000beef', null,
         '2026-12-08T09:45:00.000Z', '2026-12-08T09:45:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, $o['payload'] ?? $payload);
+}
+
+/**
+ * An aFina refund row (`afina_refunds`) of the Finance payment of the suite's order, the payment written first when it
+ * is missing; returns the refund's uuid.
+ */
+function efakturaFinanceRefund(string $refundId, int $amount = 12300, string $status = 'confirmed', string $orderId = '1001', string $currency = 'EUR',
+    string $paymentId = '0192a4f0-7c1e-7d3a-9b1e-00000000beef', string $environment = 'test'): string
+{
+    $payments = \Illuminate\Support\Facades\DB::table('afina_payments');
+    $payment = $payments->where('uuid', $paymentId)->value('id') ?? $payments->insertGetId([
+        'uuid' => $paymentId, 'connection_id' => '', 'provider' => 'card', 'environment' => $environment, 'commerce_source' => EFAKTURA_TEST_SOURCE,
+        'order_local_type' => 'order', 'order_local_id' => $orderId, 'context' => '{}', 'amount_minor' => 12300, 'currency' => $currency, 'ledger_kind' => 'final',
+        'status' => 'captured', 'captured_minor' => 12300, 'create_operation_key' => 'op-' . $paymentId,
+    ]);
+    \Illuminate\Support\Facades\DB::table('afina_refunds')->insert([
+        'uuid' => $refundId, 'payment_id' => $payment, 'parent_fact_id' => 'fact-capture-1', 'amount_minor' => $amount, 'currency' => $currency, 'status' => $status,
+        'reason' => '', 'created_at' => '2026-12-08 09:45:00', 'updated_at' => '2026-12-08 09:45:00',
+    ]);
+
+    return $refundId;
 }
 
 /** A Finance payment record of the suite's order. */

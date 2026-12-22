@@ -67,6 +67,9 @@ final class ReviewQueue
         // ACC-12: the correction in aFina a credit note stands for, and why aFina refused it.
         'correction_id' => 'id',
         'correction_reason' => 'token',
+        // ACC-12ef-b: the aFina refund that settles a blocked credit note once it is recorded by hand, and its day.
+        'refund_id' => 'id',
+        'refunded_on' => 'date',
         // ACC-13: the first invoice line a refund's review shows (RefundReviewActions::SHOW_LINES).
         'lines_from' => 'int',
         // ACC-13: the first external credit note a refund's review shows (RefundReviewActions::SHOW_CREDITS).
