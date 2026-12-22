@@ -298,7 +298,7 @@ final class RefundReviewActions
     /** @return array<string, string|int> */
     private function record(ReviewItem $item, string $actor, ?string $reason, string $evidence, string $issuedOn): array
     {
-        $correction = $this->pending($item);
+        $correction = $this->blockedOrRecorded($item);
 
         if ($evidence === '' || mb_strlen($evidence) > self::EVIDENCE_MAX || preg_match('/[\x00-\x1F\x7F]/', $evidence) === 1) {
             throw new \InvalidArgumentException(Lang::get('blocked_evidence_invalid', ['max' => self::EVIDENCE_MAX]));
@@ -310,14 +310,20 @@ final class RefundReviewActions
             throw new \InvalidArgumentException(Lang::get('blocked_issued_on_invalid'));
         }
 
-        try {
-            $recorded = $this->ledger->record(new Correction($correction->originalId, $correction->source, $correction->key, $correction->currency, $correction->lines,
-                issuedOn: $issuedOn, route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: $correction->reasonCode));
-        } catch (CorrectionException $e) {
-            throw new \InvalidArgumentException(Lang::get('blocked_record_refused', ['reason' => $e->reason]));
+        // A retry after an interruption finds the same hand record stored: it only completes the settlement.
+        $recorded = $correction;
+
+        if ($correction->status === CorrectionRecord::PENDING) {
+            try {
+                $recorded = $this->ledger->record(new Correction($correction->originalId, $correction->source, $correction->key, $correction->currency, $correction->lines,
+                    issuedOn: $issuedOn, route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: $correction->reasonCode));
+            } catch (CorrectionException $e) {
+                throw new \InvalidArgumentException(Lang::get('blocked_record_refused', ['reason' => $e->reason]));
+            }
+        } elseif ($correction->issuedOn !== $issuedOn || $correction->evidence !== $evidence) {
+            throw new \LogicException(Lang::get('blocked_correction_settled'));
         }
 
-        $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::RECORD]);
         $refundId = $item->details['refund_id'] ?? null;
         $amount = $item->details['amount_minor'] ?? null;
         $settled = [];
@@ -330,6 +336,9 @@ final class RefundReviewActions
                 $settled = ['settlement' => 'error'];
             }
         }
+
+        // Resolved last: an interruption before this leaves the review open, and record_external can be run again.
+        $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::RECORD]);
 
         return ['action' => self::RECORD, 'outcome' => $recorded->status, 'correction_id' => $recorded->id, 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id] + $settled;
     }
@@ -349,6 +358,19 @@ final class RefundReviewActions
         $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::CHECK]);
 
         return ['action' => self::CHECK, 'outcome' => $correction->status, 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
+    }
+
+    /** The item's correction: waiting to be issued, or already recorded by hand (an interrupted record_external). */
+    private function blockedOrRecorded(ReviewItem $item): CorrectionRecord
+    {
+        $id = self::blockedCorrection($item) ?? throw new \LogicException(Lang::get('blocked_correction_missing'));
+        $correction = $this->queries->find($id);
+
+        if ($correction !== null && $correction->status === CorrectionRecord::ISSUED && $correction->route === Correction::EXTERNAL) {
+            return $correction;
+        }
+
+        return $this->pending($item);
     }
 
     /** The blocked correction of the item, still waiting to be issued. */

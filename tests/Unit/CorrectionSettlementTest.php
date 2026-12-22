@@ -14,6 +14,7 @@ use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFina\Documents\Corrections\SettlementRecord;
+use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFinaEfaktura\Refunds\CreditCorrections;
 use Elcreator\aFinaEfaktura\Refunds\RefundAllocations;
 use Elcreator\aFinaEfaktura\Refunds\RefundPart;
@@ -200,4 +201,45 @@ it('keeps a blocked credit note recorded by hand when the settlement fails for a
     expect([$correction->status, $correction->settlements])->toBe([CorrectionRecord::ISSUED, []])
         ->and($this->s['reviews']->find((int) $id)->status)->toBe('resolved')
         ->and(($this->duties)())->toContain(CorrectionDuty::SETTLE);
+});
+
+it('settles before it resolves the review, so an interrupted record_external can be run again', function () {
+    ($this->setUp)(['refunds' => ['blocked_codes' => ['CREDIT_NOTE_LIMIT']]]);
+    ($this->paid)();
+    efakturaFinanceRefund(ACC12B_REFUND);
+    $this->fake->inject(Fault::error(422, 'CREDIT_NOTE_LIMIT'), 'POST', 'invoices');
+    ($this->refund)(['amount' => 12300, 'refundId' => ACC12B_REFUND]);
+    $id = (string) DB::table('efaktura_reviews')->where('code', 'CREDIT_NOTE_BLOCKED')->value('id');
+    $inputs = ['evidence' => 'DOB-2026-8', 'issued_on' => '2026-12-08'];
+    // The process stops when the review is about to be closed.
+    DB::statement("CREATE TRIGGER acc12b_stop BEFORE UPDATE ON efaktura_reviews WHEN NEW.status = 'resolved' BEGIN SELECT RAISE(ABORT, 'stopped'); END");
+
+    expect(fn () => $this->source->resolveWithInputs($id, RefundReviewActions::RECORD, 'manager:4', 'Issued by hand.', $inputs))->toThrow(ReviewException::class);
+    $interrupted = ($this->position)()->corrections[0];
+
+    expect([$interrupted->status, count($interrupted->settlements), $this->s['reviews']->find((int) $id)->status])->toBe([CorrectionRecord::ISSUED, 1, 'open']);
+
+    DB::statement('DROP TRIGGER acc12b_stop');
+    $this->source->resolveWithInputs($id, RefundReviewActions::RECORD, 'manager:4', 'Issued by hand.', $inputs);
+    $again = ($this->position)()->corrections[0];
+
+    expect($this->s['reviews']->find((int) $id)->status)->toBe('resolved')
+        ->and(array_map(static fn (SettlementRecord $s) => [$s->ref, $s->amountMinor], $again->settlements))->toBe([[ACC12B_REFUND, 12300]])
+        ->and(count(($this->position)()->corrections))->toBe(1);
+});
+
+it('refuses to run record_external again with another evidence than the one stored', function () {
+    ($this->setUp)(['refunds' => ['blocked_codes' => ['CREDIT_NOTE_LIMIT']]]);
+    ($this->paid)();
+    $this->fake->inject(Fault::error(422, 'CREDIT_NOTE_LIMIT'), 'POST', 'invoices');
+    ($this->refund)(['amount' => 12300]);
+    $id = (string) DB::table('efaktura_reviews')->where('code', 'CREDIT_NOTE_BLOCKED')->value('id');
+    DB::statement("CREATE TRIGGER acc12b_stop BEFORE UPDATE ON efaktura_reviews WHEN NEW.status = 'resolved' BEGIN SELECT RAISE(ABORT, 'stopped'); END");
+    try {
+        $this->source->resolveWithInputs($id, RefundReviewActions::RECORD, 'manager:4', 'Issued by hand.', ['evidence' => 'DOB-2026-8', 'issued_on' => '2026-12-08']);
+    } catch (\Throwable) {
+    }
+    DB::statement('DROP TRIGGER acc12b_stop');
+
+    expect(fn () => $this->source->resolveWithInputs($id, RefundReviewActions::RECORD, 'manager:4', 'Other.', ['evidence' => 'OTHER-1', 'issued_on' => '2026-12-08']))->toThrow(ReviewException::class);
 });
