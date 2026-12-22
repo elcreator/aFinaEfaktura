@@ -188,6 +188,30 @@ final class RefundAllocations
     }
 
     /**
+     * Another confirmed refund of the invoice was allocated to lines that are no longer the same at their place (the
+     * invoice was edited or its lines reordered since): what it took of each line now is not known.
+     *
+     * @param list<array<string, mixed>> $lines the invoice's lines now, as LineAllocation::lines() gives them
+     */
+    public function allocatedToOtherLines(string $connectionId, string $invoiceId, string $exceptRef, array $lines): bool
+    {
+        $now = array_column($lines, 'fingerprint', 'line');
+
+        foreach ($this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('invoice_id', $invoiceId)->where('status', self::CONFIRMED)
+            ->where('refund_ref', '!=', $exceptRef)->get(['lines', 'allocation']) as $other) {
+            $then = array_column((array) json_decode((string) $other->lines, true), 'fingerprint', 'line');
+
+            foreach (array_keys((array) json_decode((string) $other->allocation, true)) as $line) {
+                if (!isset($then[$line]) || $then[$line] !== ($now[$line] ?? null)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * The last day to issue the refund's credit note: 15 days after the end of the month of the refund, the fact that
      * changes the tax base (LB-SK-VAT-CREDIT, § 73 ods. 1 písm. e), § 85o ods. 6 písm. c)).
      */
@@ -208,6 +232,10 @@ final class RefundAllocations
     {
         if ($this->creditedOtherwise($row->connection_id, $row->invoice_id, $row->refund_ref)) {
             throw new \InvalidArgumentException(Lang::get('allocation_credited_otherwise'));
+        }
+
+        if ($this->allocatedToOtherLines($row->connection_id, $row->invoice_id, $row->refund_ref, $row->lines)) {
+            throw new \InvalidArgumentException(Lang::get('allocation_lines_edited'));
         }
     }
 

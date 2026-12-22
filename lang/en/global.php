@@ -451,6 +451,7 @@ return [
     'allocation_code_differs' => 'The code does not match the proposal shown; look at the review again.',
     'allocation_changed' => 'Another refund of the invoice changed what is left of its lines; a new proposal is shown, confirm that one.',
     'allocation_credited_otherwise' => 'The package issued a credit note of this invoice without lines (a cancelled order\'s, or one from before line allocation), so what is left of each line is not known: credit this refund in efaktura.sk by hand.',
+    'allocation_lines_edited' => 'Another refund of this invoice was allocated to its lines before they changed in efaktura.sk, so what is left of each line is not known: credit this refund in efaktura.sk by hand.',
     'allocation_none' => 'The lines of this invoice are not known; credit the refund in efaktura.sk by hand.',
     'blocked_evidence_invalid' => 'Give the number of the credit note in efaktura.sk, on one line and at most :max characters.',
     'blocked_issued_on_invalid' => 'Give the day the credit note was issued as YYYY-MM-DD, not in the future.',

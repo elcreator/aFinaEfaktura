@@ -309,6 +309,47 @@ it('opens a confirmed refund again when two lines alike change places, even if t
         ->and(($this->credits)())->toBe([]);
 });
 
+it('refuses to allocate a refund by the lines of another refund confirmed before the invoice\'s lines changed places', function () {
+    ($this->mixed)();
+    ($this->refund)(['factId' => 'refund-a']);
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00'], 'refund-a');
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)('refund-a')], 'refund-a');
+    ($this->refund)(['factId' => 'refund-a']);
+    $id = ($this->invoice)()['id'];
+    $items = ($this->invoice)()['items'];
+    // The 5 % line refund-a credited is line 1 now.
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => [$items[1], $items[0]]]))->call($this->fake);
+
+    $parked = ($this->refund)(['factId' => 'refund-b']);
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES'])
+        ->and(($this->item)('refund-b')->details['line_1'])->toContain('VAT 5 · 21.00 · left ?')
+        ->and(fn () => ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '1=21.00'], 'refund-b'))->toThrow(ReviewException::class, 'before they changed in efaktura.sk')
+        ->and(($this->credits)())->toHaveCount(1);
+});
+
+it('opens a confirmed refund again when another refund of the invoice was confirmed on lines that changed since', function () {
+    ($this->mixed)();
+    ($this->refund)(['factId' => 'refund-a']);
+    ($this->refund)(['factId' => 'refund-b']);
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00'], 'refund-a');
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)('refund-a')], 'refund-a');
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '1=21.00'], 'refund-b');
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)('refund-b')], 'refund-b');
+    ($this->refund)(['factId' => 'refund-a']);
+    // As if refund-a had been confirmed on another line 2, in a race with an edit of the invoice.
+    $row = DB::table(RefundAllocations::TABLE)->where('refund_ref', 'like', '%refund-a')->first();
+    $lines = json_decode($row->lines, true);
+    $lines[1]['fingerprint'] = str_repeat('0', 16);
+    DB::table(RefundAllocations::TABLE)->where('id', $row->id)->update(['lines' => json_encode($lines)]);
+
+    $parked = ($this->refund)(['factId' => 'refund-b']);
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES'])
+        ->and(($this->item)('refund-b')->details['reason'])->toBe('lines_edited')
+        ->and(($this->credits)())->toHaveCount(1);
+});
+
 it('shows the start and the end of a long line name, so two lines that differ only at the end look different', function () {
     $name = str_repeat('Water filter cartridge, replacement pack for the kitchen tap, ', 2);
 

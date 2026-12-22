@@ -326,10 +326,11 @@ need aFina's refund permission (`afina_refund`):
 
 Right before the request the confirmed allocation is checked once more under the invoice's lock: the invoice's lines as
 efaktura.sk shows them then, what the other confirmed refunds take of each line, no credit note of the package without
-lines (a cancelled order's), and no credit note in efaktura.sk that the person did not see when confirming. Any change
-opens the review again (`lines_changed`, `exceeds_line`, `proposal_stale`, `credited_otherwise`, `external_credit`, or
-`credit_notes_unread` when efaktura.sk's list cannot be read) and sends nothing; the last allocation is kept to start
-from. A review closed without a confirmation ends the refund (`skipped: reviewed`): its credit note is then issued in
+lines (a cancelled order's), no other confirmed refund allocated to lines that changed since, and no credit note in
+efaktura.sk that the person did not see when confirming. Any change opens the review again (`lines_changed`,
+`exceeds_line`, `proposal_stale`, `credited_otherwise`, `lines_edited`, `external_credit`, or `credit_notes_unread` when
+efaktura.sk's list cannot be read) and sends nothing; the last allocation is kept to start from. With
+`credited_otherwise` or `lines_edited` nothing more can be allocated: credit the refund in efaktura.sk by hand. A review closed without a confirmation ends the refund (`skipped: reviewed`): its credit note is then issued in
 efaktura.sk by hand. Reviews raised before this update (on the order) offer no actions.
 
 **A credit note efaktura.sk did not take** (`CREDIT_NOTE_BLOCKED`, or `CANCEL_SENT_INVOICE` with the reason `blocked`

@@ -565,6 +565,10 @@ final class CreditNoteIssuer
             throw new AllocationStale('credited_otherwise');
         }
 
+        if ($this->allocations->allocatedToOtherLines($connection->id(), $allocation->invoice_id, $part->ref, $lines)) {
+            throw new AllocationStale('lines_edited');
+        }
+
         try {
             $proposal = LineAllocation::propose($lines, ($original['prices_include_vat'] ?? false) === true, (array) $allocation->allocation,
                 $this->allocations->consumed($connection->id(), $allocation->invoice_id, $part->ref), $part->money->amount_minor, $part->money->currency, $this->sign($connection));

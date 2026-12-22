@@ -149,7 +149,9 @@ final class RefundReviewActions
         }
 
         $details = [];
-        $consumed = $this->allocations->consumed($row->connection_id, $row->invoice_id, $row->refund_ref);
+        // Not known once another refund was allocated to lines that changed since.
+        $consumed = $this->allocations->allocatedToOtherLines($row->connection_id, $row->invoice_id, $row->refund_ref, $row->lines)
+            ? null : $this->allocations->consumed($row->connection_id, $row->invoice_id, $row->refund_ref);
 
         if ($row->proposal !== null && $row->status === RefundAllocations::PROPOSED) {
             $details += self::proposal($row);
@@ -172,13 +174,12 @@ final class RefundReviewActions
         $shown = array_slice($lines, $from - 1, max(0, $room - count($details) - 1));
 
         foreach ($shown as $line) {
-            $left = $line['gross_minor'] - ($consumed[$line['line']] ?? 0);
             $details['line_' . $line['line']] = Lang::get('allocation_line', [
                 'description' => $line['description'] !== '' ? LineAllocation::shortName($line['description']) : '-',
                 'quantity' => $line['quantity'],
                 'rate' => $line['rate'] . ($line['treatment'] !== null ? ' ' . $line['treatment'] : ''),
                 'amount' => LineAllocation::decimal($line['gross_minor'], $row->currency),
-                'left' => LineAllocation::decimal($left, $row->currency),
+                'left' => $consumed === null ? '?' : LineAllocation::decimal($line['gross_minor'] - ($consumed[$line['line']] ?? 0), $row->currency),
             ]);
         }
 
