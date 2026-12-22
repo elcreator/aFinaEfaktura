@@ -548,7 +548,8 @@ final class CreditNoteIssuer
     /**
      * The request of a confirmed allocation, built again from the invoice as efaktura.sk shows it now, under the
      * invoice's credit-note lock: it must give exactly the lines the person confirmed, within what the package's other
-     * allocations leave of each line, and no credit note of the package may have taken an unknown part of the invoice.
+     * allocations leave of each line (through the mappings confirmed after an edit of the invoice), and no credit note of
+     * the package may have taken an unknown part of the invoice.
      *
      * @param array<string, mixed> $original
      * @return array<string, mixed>
@@ -572,7 +573,7 @@ final class CreditNoteIssuer
 
         try {
             $proposal = LineAllocation::propose($lines, ($original['prices_include_vat'] ?? false) === true, (array) $allocation->allocation,
-                $this->allocations->consumed($connection->id(), $allocation->invoice_id, $part->ref), $part->money->amount_minor, $part->money->currency, $this->sign($connection));
+                $this->allocations->consumed($connection->id(), $allocation->invoice_id, $part->ref, $lines), $part->money->amount_minor, $part->money->currency, $this->sign($connection));
         } catch (\InvalidArgumentException) {
             throw new AllocationStale('exceeds_line');
         }

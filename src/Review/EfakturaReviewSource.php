@@ -212,6 +212,8 @@ final class EfakturaReviewSource implements ResolvesWithActionInputs
             RefundReviewActions::CHECK => [],
             RefundReviewActions::SHOW_LINES => [self::input('from', 'text', [], 4)],
             RefundReviewActions::SHOW_CREDITS => [self::input('first_credit', 'text', [], 4)],
+            // Empty first: the action then only shows the code to submit.
+            RefundReviewActions::REMAP => [new ReviewActionInput('remap_code', 'text', Lang::key('review_input_remap_code'), false, [], Lang::key('review_input_remap_code_help'), 16)],
             default => null,
         };
 
@@ -221,8 +223,8 @@ final class EfakturaReviewSource implements ResolvesWithActionInputs
         }
 
         if ($refund !== null) {
-            // Allocating and confirming a refund's credit note decides a financial document: aFina's refund permission.
-            return new ReviewAction($key, Lang::key('review_action_' . $key), in_array($key, [RefundReviewActions::CONFIRM, RefundReviewActions::RECORD], true)
+            // Allocating, mapping and confirming a refund's credit note decides a financial document: aFina's refund permission.
+            return new ReviewAction($key, Lang::key('review_action_' . $key), in_array($key, [RefundReviewActions::CONFIRM, RefundReviewActions::RECORD, RefundReviewActions::REMAP], true)
                 ? Lang::key("review_{$key}_confirm") : '', inputs: $refund, permission: Permissions::REFUND);
         }
 

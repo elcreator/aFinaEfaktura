@@ -23,6 +23,8 @@ use Illuminate\Support\Facades\DB;
 final class RefundAllocations
 {
     public const TABLE = 'efaktura_refund_allocations';
+    /** The mappings of earlier allocations' lines to the invoice's lines after an edit (ACC-13ef-remap). */
+    public const MAPS = 'efaktura_refund_line_maps';
 
     public const OPEN = 'open';
     public const PROPOSED = 'proposed';
@@ -114,7 +116,7 @@ final class RefundAllocations
 
             $this->assertNotCredited($row);
             $proposal = LineAllocation::propose($row->lines, $row->prices_include_vat, LineAllocation::parse($input, $row->currency),
-                $this->consumed($row->connection_id, $row->invoice_id, $row->refund_ref), $row->amount_minor, $row->currency, $sign);
+                $this->consumed($row->connection_id, $row->invoice_id, $row->refund_ref, $row->lines), $row->amount_minor, $row->currency, $sign);
             $this->db()->table(self::TABLE)->where('id', $row->id)->update(['status' => self::PROPOSED, 'allocation' => self::json($proposal['allocation']),
                 'items' => self::json($proposal['items']), 'proposal' => $proposal['proposal'], 'proposed_by' => $actor, 'updated_at' => Carbon::now()]);
 
@@ -144,7 +146,7 @@ final class RefundAllocations
             }
 
             $this->assertNotCredited($row);
-            $now = LineAllocation::propose($row->lines, $row->prices_include_vat, (array) $row->allocation, $this->consumed($row->connection_id, $row->invoice_id, $row->refund_ref),
+            $now = LineAllocation::propose($row->lines, $row->prices_include_vat, (array) $row->allocation, $this->consumed($row->connection_id, $row->invoice_id, $row->refund_ref, $row->lines),
                 $row->amount_minor, $row->currency, $sign);
 
             if ($now['proposal'] !== $row->proposal) {
@@ -161,17 +163,23 @@ final class RefundAllocations
     }
 
     /**
-     * What the package's other confirmed refunds of the invoice take of each line.
+     * What the package's other confirmed refunds of the invoice take of each line: of the lines now, through the
+     * mappings a person confirmed (ACC-13ef-remap); a line of theirs that is stale counts nowhere, see
+     * allocatedToOtherLines(). Without `$lines`, by the lines' places as they were confirmed.
      *
+     * @param list<array<string, mixed>>|null $lines the invoice's lines now, as LineAllocation::lines() gives them
      * @return array<int, int>
      */
-    public function consumed(string $connectionId, string $invoiceId, string $exceptRef): array
+    public function consumed(string $connectionId, string $invoiceId, string $exceptRef, ?array $lines = null): array
     {
+        if ($lines !== null) {
+            return $this->resolved($connectionId, $invoiceId, $exceptRef, $lines)['consumed'];
+        }
+
         $consumed = [];
 
-        foreach ($this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('invoice_id', $invoiceId)->where('status', self::CONFIRMED)
-            ->where('refund_ref', '!=', $exceptRef)->pluck('allocation') as $allocation) {
-            $consumed = LineAllocation::add($consumed, (array) json_decode((string) $allocation, true));
+        foreach ($this->earlier($connectionId, $invoiceId, $exceptRef) as $row) {
+            $consumed = LineAllocation::add($consumed, (array) $row->allocation);
         }
 
         return $consumed;
@@ -191,26 +199,102 @@ final class RefundAllocations
 
     /**
      * Another confirmed refund of the invoice was allocated to lines that are no longer the same at their place (the
-     * invoice was edited or its lines reordered since): what it took of each line now is not known.
+     * invoice was edited or its lines reordered since) and no confirmed mapping says where they are now: what it took of
+     * each line now is not known.
      *
      * @param list<array<string, mixed>> $lines the invoice's lines now, as LineAllocation::lines() gives them
      */
     public function allocatedToOtherLines(string $connectionId, string $invoiceId, string $exceptRef, array $lines): bool
     {
-        $now = array_column($lines, 'fingerprint', 'line');
+        return $this->resolved($connectionId, $invoiceId, $exceptRef, $lines)['stale'] !== [];
+    }
 
-        foreach ($this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('invoice_id', $invoiceId)->where('status', self::CONFIRMED)
-            ->where('refund_ref', '!=', $exceptRef)->get(['lines', 'allocation']) as $other) {
-            $then = array_column((array) json_decode((string) $other->lines, true), 'fingerprint', 'line');
+    /**
+     * What is left of each of the refund's lines is known only once every other confirmed allocation of the invoice
+     * counts on its lines and no credit note of the package took an unknown part: what the others take, else null.
+     *
+     * @return array<int, int>|null
+     */
+    public function takenByOthers(object $row): ?array
+    {
+        $resolved = $this->resolved($row->connection_id, $row->invoice_id, $row->refund_ref, $row->lines);
 
-            foreach (array_keys((array) json_decode((string) $other->allocation, true)) as $line) {
-                if (!isset($then[$line]) || $then[$line] !== ($now[$line] ?? null)) {
-                    return true;
-                }
+        return $resolved['stale'] !== [] || $this->creditedOtherwise($row->connection_id, $row->invoice_id, $row->refund_ref) ? null : $resolved['consumed'];
+    }
+
+    /**
+     * The mapping a person may confirm for the refund's review: the other allocations' stale lines to the refund's
+     * lines (the invoice as the refund last read it). Null when none is stale.
+     *
+     * @return array{code: ?string, entries: list<array<string, mixed>>, blocked: ?array<string, mixed>}|null
+     */
+    public function remapping(object $row): ?array
+    {
+        $stale = $this->resolved($row->connection_id, $row->invoice_id, $row->refund_ref, $row->lines)['stale'];
+
+        return $stale === [] || $row->lines === [] ? null : LineMappings::propose($stale, $row->lines, $row->prices_include_vat);
+    }
+
+    /**
+     * Stores the mapping shown as `$code`, computed again under the invoice's credit-note lock: a mapping of lines that
+     * changed again since, or that has a line alike now, is refused. The allocations themselves never change.
+     *
+     * @return int the lines mapped
+     * @throws \InvalidArgumentException a message for the operator; nothing is stored
+     */
+    public function confirmRemap(object $row, string $code, string $actor, ?string $reason): int
+    {
+        return $this->db()->transaction(function () use ($row, $code, $actor, $reason): int {
+            $this->lock($row->connection_id, $row->invoice_id);
+            $row = $this->live($row);
+
+            if ($row->status === self::CONFIRMED) {
+                throw new \InvalidArgumentException(Lang::get('allocation_confirmed_already'));
             }
-        }
 
-        return false;
+            $remap = $this->remapping($row) ?? throw new \InvalidArgumentException(Lang::get('remap_nothing'));
+
+            if ($remap['code'] === null) {
+                throw new \InvalidArgumentException(Lang::get('remap_changed'));
+            }
+
+            if (strtoupper(trim($code)) !== $remap['code']) {
+                throw new \InvalidArgumentException(Lang::get('remap_code_differs'));
+            }
+
+            $now = Carbon::now();
+            $reason = $reason === null || trim($reason) === '' ? null : trim($reason);
+
+            foreach ($remap['entries'] as $entry) {
+                $this->db()->table(self::MAPS)->insert(['connection_id' => $row->connection_id, 'invoice_id' => $row->invoice_id, 'allocation_id' => $entry['allocation_id'],
+                    'refund_ref' => $entry['refund_ref'], 'old_line' => $entry['old_line'], 'new_line' => $entry['new_line'], 'old_fingerprint' => $entry['old_fingerprint'],
+                    'new_fingerprint' => $entry['new_fingerprint'], 'content_fingerprint' => $entry['content_fingerprint'], 'code' => $remap['code'],
+                    'confirmed_for' => $row->refund_ref, 'confirmed_by' => $actor, 'reason' => $reason, 'created_at' => $now]);
+            }
+
+            return count($remap['entries']);
+        });
+    }
+
+    /** @return array{consumed: array<int, int>, stale: list<array{allocation: object, old: int, amount: int}>} */
+    private function resolved(string $connectionId, string $invoiceId, string $exceptRef, array $lines): array
+    {
+        $earlier = $this->earlier($connectionId, $invoiceId, $exceptRef);
+        $maps = $earlier === [] ? [] : $this->db()->table(self::MAPS)->whereIn('allocation_id', array_column($earlier, 'id'))->orderByDesc('id')
+            ->get(['allocation_id', 'old_line', 'new_line', 'old_fingerprint', 'new_fingerprint'])->all();
+
+        return LineMappings::resolve($earlier, $maps, $lines);
+    }
+
+    /**
+     * The package's other confirmed allocations of the invoice.
+     *
+     * @return list<object>
+     */
+    private function earlier(string $connectionId, string $invoiceId, string $exceptRef): array
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('invoice_id', $invoiceId)->where('status', self::CONFIRMED)
+            ->where('refund_ref', '!=', $exceptRef)->orderBy('id')->get()->map(static fn (object $row) => self::hydrate($row))->all();
     }
 
     /**

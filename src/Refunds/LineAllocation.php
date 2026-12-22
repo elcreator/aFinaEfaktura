@@ -87,6 +87,19 @@ final class LineAllocation
     }
 
     /**
+     * What a line is without its place on the invoice (ACC-13ef-remap): the facts of its fingerprint but the position,
+     * read from a line as lines() gives it or as an allocation stored it, so rows stored before give the same.
+     *
+     * @param array<string, mixed> $line
+     */
+    public static function content(array $line, bool $gross): string
+    {
+        return substr(hash('sha256', json_encode([$gross ? Amounts::GROSS : Amounts::NET, (int) ($line['price_minor'] ?? 0), (string) ($line['quantity'] ?? ''),
+            (string) ($line['rate'] ?? ''), (string) ($line['treatment'] ?? ''), (string) ($line['description'] ?? ''), (string) ($line['unit'] ?? '')],
+            JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)), 0, 16);
+    }
+
+    /**
      * The operator's allocation: `line=amount` pairs separated by `;`, `,` or a new line, such as `1=40.00; 3=-4.00`.
      *
      * @return array<int, int> amount in minor units by line, in the order given
