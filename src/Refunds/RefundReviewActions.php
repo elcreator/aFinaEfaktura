@@ -57,10 +57,12 @@ final class RefundReviewActions
     public const LINES_FIT = 7;
     /** External credit notes one detail shows (`invoice_ids`, as ReviewQueue keeps at most 20); more are paged by SHOW_CREDITS. */
     public const CREDITS_PAGE = 20;
-    /** aFina shows a detail up to this many characters: a mapping is offered only when it shows whole. */
+    /** aFina shows a detail up to this many bytes: a mapping is offered only when it shows whole. */
     public const DETAIL_MAX = 300;
-    /** The start of a line's name a mapping shows; the line's own detail shows more of it. */
+    /** A line's name in a mapping: whole up to REMAP_NAME, else its start and end, as lines alike differ at either. */
     public const REMAP_NAME = 24;
+    public const REMAP_HEAD = 15;
+    public const REMAP_TAIL = 8;
 
     public function __construct(
         private readonly ReviewQueue $reviews,
@@ -168,14 +170,13 @@ final class RefundReviewActions
         // Not known while another refund counts on lines that changed since, or a credit note of the package has no lines.
         $consumed = $this->allocations->takenByOthers($row);
 
-        if ($row->proposal !== null && $row->status === RefundAllocations::PROPOSED) {
-            $details += self::proposal($row);
-        }
-
         $remap = self::remapText($row, $this->allocations->remapping($row))[0];
 
+        // A proposal cannot be confirmed while another refund's lines are not mapped: the mapping takes its place.
         if ($remap !== null) {
             $details['remap'] = $remap;
+        } elseif ($row->proposal !== null && $row->status === RefundAllocations::PROPOSED) {
+            $details += self::proposal($row);
         }
 
         if (count($row->credits) > self::CREDITS_PAGE) {
@@ -335,14 +336,16 @@ final class RefundReviewActions
 
         $text = Lang::get('remap_proposed', ['code' => $remap['code'], 'pairs' => implode('; ', array_map(static fn (array $p) => Lang::get('remap_pair', [
             'old' => $p['old_line'], 'new' => $p['new_line'], 'amount' => LineAllocation::decimal($p['taken'], $row->currency),
-            'description' => $p['description'] === '' ? '-' : (mb_strlen($p['description']) > self::REMAP_NAME ? mb_substr($p['description'], 0, self::REMAP_NAME) . '…' : $p['description']),
+            'description' => $p['description'] === '' ? '-' : (mb_strlen($p['description']) > self::REMAP_NAME
+                ? mb_substr($p['description'], 0, self::REMAP_HEAD) . '…' . mb_substr($p['description'], -self::REMAP_TAIL) : $p['description']),
         ]), array_values($pairs)))]);
 
-        return mb_strlen($text) <= self::DETAIL_MAX ? [$text, true] : [Lang::get('remap_blocked_long', ['count' => count($pairs)]), false];
+        return strlen($text) <= self::DETAIL_MAX ? [$text, true] : [Lang::get('remap_blocked_long', ['count' => count($pairs)]), false];
     }
 
     /**
-     * Without a code, shows the mapping's code; with the code shown, stores the mapping. The review stays open.
+     * Without a code, repeats the mapping and its code in the refusal (aFina returns no action result to show); with the
+     * code shown, stores the mapping. The review stays open.
      *
      * @return array<string, string|int>
      */
@@ -351,8 +354,7 @@ final class RefundReviewActions
         $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey) ?? throw new \LogicException(Lang::get('allocation_none'));
 
         if ($code === '') {
-            return ['action' => self::REMAP, 'outcome' => 'shown', 'remap' => (string) ($this->allocations->remapping($row)['code'] ?? ''), 'review' => ReviewItem::OPEN,
-                'review_id' => $item->id];
+            throw new \InvalidArgumentException(Lang::get('remap_code_needed', ['mapping' => (string) self::remapText($row, $this->allocations->remapping($row))[0]]));
         }
 
         $mapped = $this->allocations->confirmRemap($row, $code, $actor, $reason);

@@ -201,12 +201,14 @@ it('offers the mapping of a reordered invoice, stores it under its code beside t
         ->and(array_column($item->actions, 'key'))->toBe([RefundReviewActions::ALLOCATE, RefundReviewActions::REMAP])
         ->and([$remap->permission, $remap->confirm !== '', $remap->inputs[0]->key, $remap->inputs[0]->required])->toBe([Permissions::REFUND, true, 'remap_code', false])
         ->and($item->details['remap'])->toBe("{$code}: line 2 → line 1 Water filter (10.50 taken)")
+        ->and($item->toArray()['details']['remap'])->toBe($item->details['remap'])
         ->and($item->details['line_1'])->toContain('VAT 5 · 21.00 · left ?')
         ->and(fn () => ($this->act)('refund-b', RefundReviewActions::ALLOCATE, ['lines' => '1=10.00']))->toThrow(ReviewException::class, 'map its lines again');
 
-    // Without a code it only shows it; a wrong code stores nothing.
-    ($this->act)('refund-b', RefundReviewActions::REMAP, ['remap_code' => '']);
-    expect(fn () => ($this->act)('refund-b', RefundReviewActions::REMAP, ['remap_code' => 'ABCDEF0123']))->toThrow(ReviewException::class, 'does not match the mapping')
+    // Without a code it only repeats the mapping; a wrong code stores nothing.
+    expect(fn () => ($this->act)('refund-b', RefundReviewActions::REMAP, ['remap_code' => '']))
+        ->toThrow(ReviewException::class, "Nothing is stored yet. To map the lines so, submit the code shown first: {$code}: line 2 → line 1")
+        ->and(fn () => ($this->act)('refund-b', RefundReviewActions::REMAP, ['remap_code' => 'ABCDEF0123']))->toThrow(ReviewException::class, 'does not match the mapping')
         ->and(DB::table(RefundAllocations::MAPS)->count())->toBe(0);
 
     ($this->act)('refund-b', RefundReviewActions::REMAP, ['remap_code' => strtolower($code)]);
@@ -289,9 +291,11 @@ it('maps several partial refunds of one line at once, and shows what they took t
 
     expect(($this->item)('refund-c')->details['remap'])->toBe("{$code}: line 2 → line 1 Water filter (11.00 taken)");
 
-    ($this->act)('refund-c', RefundReviewActions::REMAP, ['remap_code' => $code]);
+    // From an agent without a reason: none is stored, never an empty one.
+    $this->allocations->confirmRemap($this->allocations->find($this->s['connection']->id(), ($this->ref)('refund-c')), $code, 'mcp:agent', '  ');
 
     expect(DB::table(RefundAllocations::MAPS)->orderBy('id')->pluck('refund_ref')->all())->toBe([($this->ref)('refund-a'), ($this->ref)('refund-b')])
+        ->and(DB::table(RefundAllocations::MAPS)->pluck('reason')->all())->toBe([null, null])
         ->and(($this->item)('refund-c')->details['line_1'])->toContain('left 10.00');
 });
 
@@ -402,4 +406,39 @@ it('refuses the request of a confirmed refund when the invoice changed again aft
     expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES'])
         ->and(($this->item)('refund-b')->details['reason'])->toBe('lines_changed')
         ->and(($this->credits)())->toHaveCount(1);
+});
+
+it('offers no mapping that the review cannot show whole, and keeps every line reachable beside many credit notes', function () {
+    $name = fn (int $n) => "Replacement cartridge, model {$n}";
+    $items = array_map(fn (int $n) => ['description' => $name($n), 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '1.00', 'vat_rate' => $n === 1 ? '23' : '5'],
+        range(1, RefundReviewActions::LINES_FIT));
+    ($this->items)($items);
+    ($this->credited)('refund-a', 753, '1=1.23; 2=1.05; 3=1.05; 4=1.05; 5=1.05; 6=1.05; 7=1.05');
+    // Reversed, every line but the middle one is elsewhere.
+    ($this->items)(array_reverse($items));
+
+    ($this->refund)('refund-b', 100);
+    $item = ($this->item)('refund-b');
+
+    expect($item->details['remap'])->toBe('The mapping of 6 lines of earlier refunds does not fit the review: credit this refund in efaktura.sk by hand.')
+        ->and(array_column($item->actions, 'key'))->toBe([RefundReviewActions::ALLOCATE])
+        ->and(fn () => ($this->act)('refund-b', RefundReviewActions::ALLOCATE, ['lines' => '1=1.00']))->toThrow(ReviewException::class, 'credit this refund in efaktura.sk by hand');
+
+    // Two lines moved, beside more credit notes made in efaktura.sk than one detail holds: the mapping and every line show.
+    ($this->items)([$items[0], $items[2], $items[1], ...array_slice($items, 3)]);
+
+    foreach (range(1, 25) as $n) {
+        efakturaFake($this->fake, 'POST', 'invoices', efakturaInvoiceBody(['type' => 'credit_note', 'original_invoice_id' => ($this->invoice)()['id'],
+            'items' => [['description' => "Goodwill {$n}", 'quantity' => '1', 'unit_price' => '0.01', 'vat_rate' => '23']]]));
+    }
+
+    ($this->refund)('refund-b', 100);
+    $item = ($this->item)('refund-b');
+    $code = ($this->code)('refund-b', 'remap');
+
+    expect($item->details['remap'])->toBe("{$code}: line 2 → line 3 Replacement car… model 2 (1.05 taken); line 3 → line 2 Replacement car… model 3 (1.05 taken)")
+        ->and($item->details)->toHaveKeys(['credits_more', 'line_' . RefundReviewActions::LINES_FIT])
+        ->and($item->details)->not->toHaveKey('lines_more')
+        ->and(count($item->details))->toBeLessThanOrEqual(20)
+        ->and(array_column($item->actions, 'key'))->toBe([RefundReviewActions::ALLOCATE, RefundReviewActions::REMAP, RefundReviewActions::SHOW_CREDITS]);
 });

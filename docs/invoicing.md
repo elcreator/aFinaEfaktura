@@ -329,8 +329,8 @@ need aFina's refund permission (`afina_refund`):
   with the same content (description, quantity, unit, price, VAT rate, treatment and price mode, without its place),
   and only when it had no line alike among the lines its refund was confirmed on; several refunds of one line show
   together. Zero or several lines alike, or a line alike then, offer nothing: the details say which line and why, and
-  the refund is credited by hand. The first match is never taken. Without a code the action only shows the code; with
-  it, and a confirmation, the mapping is computed again under the invoice's lock and stored in
+  the refund is credited by hand. The first match is never taken. Submitted without a code the action stores nothing and
+  its refusal repeats the mapping with its code (aFina shows no other action result); with it, and a confirmation, the mapping is computed again under the invoice's lock and stored in
   `efaktura_refund_line_maps` (the earlier refund, both lines, both fingerprints, the content fingerprint, the
   operator, the optional reason and the time). A mapping of lines that changed again since gets a new code and is
   refused; a second confirmation finds nothing to map. The earlier allocation, its credit note and their history

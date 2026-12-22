@@ -212,7 +212,7 @@ final class EfakturaReviewSource implements ResolvesWithActionInputs
             RefundReviewActions::CHECK => [],
             RefundReviewActions::SHOW_LINES => [self::input('from', 'text', [], 4)],
             RefundReviewActions::SHOW_CREDITS => [self::input('first_credit', 'text', [], 4)],
-            // Empty first: the action then only shows the code to submit.
+            // Submitted empty, the action only repeats the mapping and its code.
             RefundReviewActions::REMAP => [new ReviewActionInput('remap_code', 'text', Lang::key('review_input_remap_code'), false, [], Lang::key('review_input_remap_code_help'), 16)],
             default => null,
         };
