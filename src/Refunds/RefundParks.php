@@ -5,6 +5,8 @@
 namespace Elcreator\aFinaEfaktura\Refunds;
 
 use Elcreator\aFina\Delivery\DeliveryQueries;
+use Elcreator\aFina\Delivery\DeliveryRecord;
+use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFinaEfaktura\Delivery\RefundsSubscriber;
 
@@ -22,6 +24,21 @@ final class RefundParks
     public function since(string $connectionId, string $eventId): ?\DateTimeImmutable
     {
         return ($this->deliveries ?? new DeliveryQueries())->find(RefundsSubscriber::consumerId($connectionId), $eventId)?->park?->since;
+    }
+
+    /** The refund's delivery to the package's refunds consumer; null when the kernel has none. */
+    public function delivery(string $connectionId, string $eventId): ?DeliveryRecord
+    {
+        return ($this->deliveries ?? new DeliveryQueries())->find(RefundsSubscriber::consumerId($connectionId), $eventId);
+    }
+
+    /**
+     * Whether the delivery comes back to the refund by itself: parked, or due to run. A dead one (`PARKED_EXPIRED` after
+     * the kernel's park limit), a cancelled, ignored or finished one, or none, runs only when a person runs it again.
+     */
+    public static function waits(?DeliveryRecord $delivery): bool
+    {
+        return in_array($delivery?->status, [DeliveryStatus::PARKED, DeliveryStatus::QUEUED, DeliveryStatus::RETRY, DeliveryStatus::RUNNING], true);
     }
 
     /**

@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-13c: run the package's migrations (new nullable column `efaktura_refund_allocations.event_id`, filled when a
+  refund runs). Allocations opened before are not checked against their delivery until their refund runs again.
 - ACC-07ef: nothing to run. With aFina's money ledger tables (`afina_finance_external_origins`) present, posted
   payments are recorded as aFina's exports, and a Finance payment adopted from the same connection is no longer posted
   (`payment_skipped: adopted_from_connection`). Without them nothing changes.
@@ -55,6 +57,9 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- ACC-13c: confirming a refund allocation (`confirm_credit`) whose delivery the kernel ended as `PARKED_EXPIRED`, or
+  that is cancelled or missing, is refused with a message naming the delivery to run again in aFina, instead of
+  closing the review and issuing nothing. The review details show the refund delivery's state.
 - With the package installed, eMCP's `tools/list` answered with an error for every chat, on all tools of the site: three
   `efaktura.*` tools limited `reason` with a schema method that does not exist.
 - EF18: with `deadlines.report_days` set, an invoice without Peppol or on the alternative path is no longer watched

@@ -258,6 +258,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(ConnectionRepository::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            parks: new RefundParks($app->make(DeliveryQueries::class), $app->make(Parking::class)),
         ));
         $this->app->singleton(ManualStatus::class, static fn ($app) => new ManualStatus($app->make(DocumentQueries::class), $app->make(DocumentRegistry::class), $app->make(Clock::class)));
         $this->app->singleton(DeadlineWatcher::class, static fn ($app) => new DeadlineWatcher(

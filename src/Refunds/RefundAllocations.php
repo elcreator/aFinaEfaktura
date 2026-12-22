@@ -47,7 +47,8 @@ final class RefundAllocations
     /**
      * Opens the refund for a person, or opens it again: lines that changed since a proposal drop it, and a confirmed
      * refund found stale goes back to `open` with its last allocation kept to start from. A proposal waiting for its
-     * confirmation on the same lines and credit notes is kept (the refund runs again whenever its order changes).
+     * confirmation on the same lines and credit notes is kept (the refund runs again whenever its order changes). Every
+     * run stores the kernel event it runs under, whose delivery a confirmation checks (ACC-13c).
      *
      * @param list<array<string, mixed>> $lines as LineAllocation::lines() gives them
      * @param list<string> $credits the invoice's credit notes in efaktura.sk the package did not issue
@@ -59,7 +60,7 @@ final class RefundAllocations
             $row = $this->find($connection->id(), $part->ref);
             $now = Carbon::now();
             $values = ['invoice_id' => $invoiceId, 'prices_include_vat' => $gross, 'lines' => self::json($lines), 'credits' => self::json($credits), 'reason' => $reason,
-                'review_subject' => $subject, 'updated_at' => $now];
+                'review_subject' => $subject, 'event_id' => $part->eventId, 'updated_at' => $now];
 
             if ($row === null) {
                 $this->db()->table(self::TABLE)->insert($values + [
@@ -71,7 +72,14 @@ final class RefundAllocations
                 $same = array_column($row->lines, 'fingerprint') === array_column($lines, 'fingerprint') && $row->invoice_id === $invoiceId;
 
                 if ($same && $row->status === self::PROPOSED && $row->credits === $credits) {
-                    return $row;
+                    if (($row->event_id ?? null) === $part->eventId) {
+                        return $row;
+                    }
+
+                    // A row opened before ACC-13c, or by an earlier event of the refund: only the event it runs under now.
+                    $this->db()->table(self::TABLE)->where('id', $row->id)->update(['event_id' => $part->eventId]);
+
+                    return $this->find($connection->id(), $part->ref);
                 }
 
                 $this->db()->table(self::TABLE)->where('id', $row->id)->update($values + ['status' => self::OPEN, 'proposal' => null, 'items' => null,
