@@ -27,7 +27,8 @@ final class Consumers
         '/allocations', '/amount_minor', '/currency',
         '/ledger_kind', '/method_code', '/provider', '/provider_ref', '/fact_id', '/captured_at', '/payment_id', '/environment',
     ];
-    public const REFUNDS_ALLOW = [...self::PAYMENTS_ALLOW, '/refund_of', '/lines', '/refunded_at'];
+    // `refund_id`: aFina's refund row, which settles the refund's credit note in aFina's correction ledger (ACC-12).
+    public const REFUNDS_ALLOW = [...self::PAYMENTS_ALLOW, '/refund_of', '/lines', '/refunded_at', '/refund_id'];
     public const ORDERS_ALLOW = ['/status', '/payment_status', '/environment', '/deleted'];
 
     /** @param \Closure(): InvoiceDelivery $delivery */

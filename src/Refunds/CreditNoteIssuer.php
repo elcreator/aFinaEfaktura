@@ -213,6 +213,7 @@ final class CreditNoteIssuer
 
         $receipt['document_id'] = $documentId;
         $receipt += $this->recordCorrection($connection, $part, $row, $documentId, $credit);
+        $receipt += $this->settleCorrection($connection, $part, $row, $receipt['correction_id'] ?? null);
 
         if ($peppol && !$row->sent) {
             $order = $this->orders->readAny($connection, $part->orderLocalId);
@@ -776,6 +777,27 @@ final class CreditNoteIssuer
         return $originalId === null ? [] : $this->corrections->record($connection, $row, $originalId, $documentId, $credit, self::reasonCode($part));
     }
 
+    /**
+     * Names the refund that returned the money as what settled the row's issued correction, every time the refund is
+     * delivered (aFina keeps one per refund). Nothing for a cancelled order's credit note or a refund aFina does not name.
+     *
+     * @return array<string, string> receipt fields (CreditCorrections::settle())
+     */
+    private function settleCorrection(Connection $connection, RefundPart $part, CreditNote $row, ?string $correctionId): array
+    {
+        if ($correctionId === null || $part->cancellation || $part->refundId === null) {
+            return [];
+        }
+
+        // The order's share of the refund: one refund of several orders settles each order's credit note with its own.
+        return $this->corrections->settle($correctionId, $part->refundId, min($row->amountMinor, $part->money->amount_minor), $row->currency, $this->refundedOn($connection, $part));
+    }
+
+    private function refundedOn(Connection $connection, RefundPart $part): string
+    {
+        return $part->refundedAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
+    }
+
     /** The K44 document of the order's invoice: the original every credit note of the package corrects. */
     private function originalDocument(Connection $connection, RefundPart $part): ?string
     {
@@ -827,7 +849,10 @@ final class CreditNoteIssuer
 
         return new ReviewRequired(ReviewRequired::CREDIT_NOTE_BLOCKED, "efaktura.sk took no credit note of invoice {$row->invoiceId} for order {$part->orderLocalId} through its API ({$code}).",
             BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId), array_filter(['order_id' => $part->orderLocalId, 'invoice_id' => $row->invoiceId,
-                'amount_minor' => $row->amountMinor, 'code' => $code, 'correction_id' => $correctionId], static fn ($v) => $v !== null));
+                'amount_minor' => $row->amountMinor, 'code' => $code, 'correction_id' => $correctionId,
+                // The refund that settles the correction once a person records it by the external route (RefundReviewActions).
+                'refund_id' => $part->refundId, 'refunded_on' => $part->refundId === null ? null : $this->refundedOn($connection, $part)],
+                static fn ($v) => $v !== null));
     }
 
     /**

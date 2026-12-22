@@ -11,6 +11,7 @@ use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
 use Elcreator\aFina\Documents\Corrections\CorrectionLine;
 use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
+use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFinaEfaktura\aFinaEfakturaServiceProvider;
 use Elcreator\aFinaEfaktura\Exceptions\OrderRefused;
 use Elcreator\aFinaEfaktura\Invoice\Amounts;
@@ -31,8 +32,15 @@ final class CreditCorrections
 {
     public const SOURCE = aFinaEfakturaServiceProvider::PROVIDER;
 
-    public function __construct(private readonly CorrectionLedger $ledger = new CorrectionLedger(), private readonly CorrectionQueries $queries = new CorrectionQueries())
-    {
+    /**
+     * @param bool|null $settles whether aFina can record settlements (null: whether it has them), so tests can stand in
+     *        for an older aFina
+     */
+    public function __construct(
+        private readonly CorrectionLedger $ledger = new CorrectionLedger(),
+        private readonly CorrectionQueries $queries = new CorrectionQueries(),
+        private readonly ?bool $settles = null,
+    ) {
     }
 
     public static function key(Connection $connection, CreditNote $row, ?int $attempt = null): string
@@ -92,6 +100,28 @@ final class CreditCorrections
             $this->abandon($connection, $row, $originalId, 'not_recorded');
 
             return ['correction' => $e->reason];
+        }
+    }
+
+    /**
+     * Names the aFina refund that returned the money of an issued correction (Settlement::REFUND), for `$amountMinor`
+     * of it. Naming it again changes nothing. Never throws for aFina's refusal (such as `refund_not_related` or
+     * `refund_exhausted`): what is not settled stays among aFina's duties (`settlement_due`).
+     *
+     * @return array<string, string> receipt fields: `settlement_id`, or `settlement` with why none is recorded
+     */
+    public function settle(string $correctionId, string $refundId, int $amountMinor, string $currency, ?string $settledOn, string $actor = self::SOURCE): array
+    {
+        if (!($this->settles ?? (class_exists(Settlement::class) && method_exists($this->ledger, 'settle')))) {
+            return ['settlement' => 'unsupported'];
+        }
+
+        try {
+            return ['settlement_id' => $this->ledger->settle($correctionId, new Settlement(Settlement::REFUND, $refundId, abs($amountMinor), $currency, $settledOn, actor: $actor))->id];
+        } catch (CorrectionException $e) {
+            return ['settlement' => $e->reason];
+        } catch (\InvalidArgumentException) {
+            return ['settlement' => 'invalid'];
         }
     }
 

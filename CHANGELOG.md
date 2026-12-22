@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-12ef-b: nothing to run. The refunds consumer's default minimisation allowlist gains `/refund_id`; a site with its
+  own policy for that consumer adds it to get settlements. Needs aFina 0.1.81 as before.
 - ACC-13: run the package's migrations (new table `efaktura_refund_allocations`). A refund of an invoice of several VAT
   rates or treatments now parks on a review of its own instead of ending, and is credited once a person allocates and
   confirms it; reviews `REFUND_MIXED_RATES` raised before stay as they are, without actions. A `CREDIT_NOTE_BLOCKED`
@@ -74,6 +76,11 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- ACC-12ef-b: a refund's credit note is settled in aFina's correction ledger by the aFina refund the event names
+  (`Settlement::REFUND`, the order's share, on the refund's day), once whatever the redeliveries; aFina's refusals
+  (`refund_not_related`, `refund_exhausted`, ...) leave its `settlement_due` duty and the receipt names them. A blocked
+  credit note recorded by hand with `record_external` is settled by the refund its review names (`refund_id`,
+  `refunded_on`).
 - ACC-13: a refund of an invoice of several VAT rates or treatments is allocated by a person to the invoice's lines
   (shipping, discounts and rounding included) from its review `REFUND_MIXED_RATES`: the review shows each line with what
   is left of it, the credit notes of the invoice the package did not issue and the last day to credit it; the proposed

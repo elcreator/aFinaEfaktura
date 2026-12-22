@@ -34,7 +34,7 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * with the reason `blocked` for a cancelled order's, closed only by an action once the correction aFina holds has an
  * outcome:
  * - `record_external`: the credit note issued by hand, recorded in aFina by the external route with its number as
- *   evidence and its issue date;
+ *   evidence and its issue date; settled by the refund the review names, if any (a cancelled order's has none);
  * - `check_again`: closes the review when the correction was issued or taken back in aFina meanwhile; else it stays open.
  */
 final class RefundReviewActions
@@ -61,7 +61,9 @@ final class RefundReviewActions
         private readonly Clock $clock,
         private readonly CorrectionLedger $ledger = new CorrectionLedger(),
         private readonly CorrectionQueries $queries = new CorrectionQueries(),
+        private ?CreditCorrections $corrections = null,
     ) {
+        $this->corrections ??= new CreditCorrections($this->ledger, $this->queries);
     }
 
     /**
@@ -316,8 +318,13 @@ final class RefundReviewActions
         }
 
         $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::RECORD]);
+        $refundId = $item->details['refund_id'] ?? null;
+        $amount = $item->details['amount_minor'] ?? null;
+        // Only a refund the review names settles it; aFina's refusal leaves its `settlement_due` duty, the record stands.
+        $settled = is_string($refundId) && is_int($amount) && $recorded->status === CorrectionRecord::ISSUED
+            ? $this->corrections->settle($recorded->id, $refundId, $amount, $recorded->currency, $item->details['refunded_on'] ?? null, $actor) : [];
 
-        return ['action' => self::RECORD, 'outcome' => $recorded->status, 'correction_id' => $recorded->id, 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
+        return ['action' => self::RECORD, 'outcome' => $recorded->status, 'correction_id' => $recorded->id, 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id] + $settled;
     }
 
     /** @return array<string, string|int> */

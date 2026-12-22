@@ -337,12 +337,21 @@ efaktura.sk by hand. Reviews raised before this update (on the order) offer no a
 for a cancelled order's, with a `correction_id`) closes only through an action, once aFina's correction has an outcome:
 
 - `record_external` takes the credit note's number in efaktura.sk as evidence and its issue date (not in the future), and
-  records the correction by aFina's external route under the operator's name; aFina's `issue_due` duty closes.
+  records the correction by aFina's external route under the operator's name; aFina's `issue_due` duty closes. When the
+  review names the refund (`refund_id`, `refunded_on`; a cancelled order's names none, nor one raised before this update),
+  the correction is settled by it as below, under the operator's name.
 - `check_again` closes the review when the correction was issued or taken back in aFina meanwhile (recorded there
   directly), and otherwise leaves it open with `recheck: pending`.
 
-A credit note never starts a refund, and the package names no settlement: a refund's credit note shows as
-`settlement_due` in aFina until a manager names the refund that settled it.
+**Settled by the refund.** A credit note never starts a refund. Once a refund's credit note is recorded, the package
+names the aFina refund that returned the money (`refund_id` of the `PaymentRefunded` event) as what settled its
+correction (`Settlement::REFUND`), for the order's share of the refund, on the day of `refunded_at` in the connection's
+time zone. It does so at every delivery of the refund and aFina keeps one settlement per refund and correction, so a
+redelivery or a retry after a crash adds nothing. The receipt carries `settlement_id`, or `settlement` with aFina's
+refusal (such as `refund_not_related`, `refund_exhausted`, `refund_unknown`): the delivery still succeeds, no review is
+raised, and the credit stays `settlement_due` in aFina for a manager. A cancelled order's credit note, an event without
+`refund_id` (another source, or a site whose minimisation policy for the refunds consumer leaves `/refund_id` out) and a
+credit note efaktura.sk issued with another total get no settlement and stay `settlement_due`.
 
 A cancelled or deleted order that has an invoice is decided on the invoice as efaktura.sk shows it now.
 `orders.cancelled_statuses` says which shop statuses mean cancelled: status 9 of sCommerce by default, none of any
@@ -458,6 +467,8 @@ credited at its next order event, unless a review was raised for it already.
   A credit note issued before this update has no correction and is counted from its own totals.
 - A blocked credit note stays blocked in the package, holding its amount, also when a person decides in aFina not to
   issue it.
+- A refund's credit note recorded before the settlements were added is settled only if its refund is delivered again;
+  nothing settles the earlier ones by itself.
 - The package issues no debit notes, and corrections carry no VAT category and no invoice line: K44 holds the invoice by
   its totals only, so aFina checks the credits of an invoice in total.
 

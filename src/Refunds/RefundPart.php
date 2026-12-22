@@ -21,7 +21,9 @@ use Elcreator\aFinaEfaktura\Export\Capture;
  * - `paymentId`: the Finance payment the refund returns money of (the K44 `refund` link), else the provider reference;
  * - `lines`: the order lines the refund names (aFina sends none yet: KR-50);
  * - `cancellation`: no refund at all but the whole invoice of a cancelled order nobody paid (SentInvoiceCredits), keyed
- *   by that invoice; no payment is named.
+ *   by that invoice; no payment is named;
+ * - `refundId`: aFina's refund row (`refund_id` of a Finance refund), which settles the credit note in aFina's
+ *   correction ledger; null when the event does not name one (another source, a narrower minimisation policy).
  */
 final readonly class RefundPart
 {
@@ -36,6 +38,7 @@ final readonly class RefundPart
         public string $eventId,
         public array $lines = [],
         public bool $cancellation = false,
+        public ?string $refundId = null,
     ) {
     }
 
@@ -64,6 +67,8 @@ final readonly class RefundPart
         $at = is_string($fact->details['refunded_at'] ?? null) ? $fact->details['refunded_at'] : $event->occurred_at;
         $refundedAt = Timestamp::parse($at) ?? Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable($event->occurred_at);
         $count = count($fact->allocations);
+        $refundId = $fact->details['refund_id'] ?? null;
+        $refundId = $finance !== null && is_string($refundId) && preg_match('/^[A-Za-z0-9][A-Za-z0-9_.:\-]{0,190}$/D', $refundId) === 1 ? $refundId : null;
         $parts = [];
 
         foreach ($fact->allocations as $allocation) {
@@ -84,6 +89,7 @@ final readonly class RefundPart
                 $event->event_id,
                 // Lines name order lines, not orders: only a refund of one order can use them.
                 $count === 1 ? $fact->lines : [],
+                refundId: $refundId,
             );
         }
 

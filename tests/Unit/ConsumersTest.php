@@ -34,7 +34,7 @@ it('registers payments.v1, refunds.v1 and orders.v1 for each connection that is 
         ->and(RefundsSubscriber::consumerId($id))->toBe("afinaefaktura/{$id}/refunds.v1")
         ->and($this->s['subscriptions']->subscriber("afinaefaktura/{$id}/refunds.v1"))->toBeInstanceOf(RefundsSubscriber::class)
         ->and($this->config->get('cms.settings.aFina.minimisation.recipients')["afinaefaktura/{$id}/refunds.v1"]['allow'])
-        ->toBe([...Consumers::PAYMENTS_ALLOW, '/refund_of', '/lines', '/refunded_at'])
+        ->toBe([...Consumers::PAYMENTS_ALLOW, '/refund_of', '/lines', '/refunded_at', '/refund_id'])
         ->and(PaymentsSubscriber::consumerId($id))->toBe("afinaefaktura/{$id}/payments.v1")
         ->and($this->s['subscriptions']->subscriber("afinaefaktura/{$id}/payments.v1"))->toBeInstanceOf(PaymentsSubscriber::class)
         ->and($this->config->get('cms.settings.aFina.minimisation.recipients')["afinaefaktura/{$id}/payments.v1"])
