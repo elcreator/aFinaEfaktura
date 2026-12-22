@@ -309,6 +309,29 @@ it('opens a confirmed refund again when two lines alike change places, even if t
         ->and(($this->credits)())->toBe([]);
 });
 
+it('shows the start and the end of a long line name, so two lines that differ only at the end look different', function () {
+    $name = str_repeat('Water filter cartridge, replacement pack for the kitchen tap, ', 2);
+
+    expect(LineAllocation::shortName($name . 'red'))->toBe('Water filter cartridge, replacement pack… kitchen tap, red')
+        ->and(LineAllocation::shortName($name . 'blue'))->toBe('Water filter cartridge, replacement pack…kitchen tap, blue')
+        ->and(mb_strlen(LineAllocation::shortName($name . 'blue')))->toBe(58)
+        ->and(LineAllocation::shortName(str_repeat('ž', 60)))->toBe(str_repeat('ž', 60))
+        ->and(LineAllocation::shortName(str_repeat('ž', 61)))->toBe(str_repeat('ž', 40) . '…' . str_repeat('ž', 17));
+
+    ($this->mixed)();
+    $id = ($this->invoice)()['id'];
+    (fn () => $this->changeInvoice($id, FakeEfaktura::ORG, ['items' => [
+        ['description' => $name . 'red', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => '5'],
+        ['description' => $name . 'blue', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '20.00', 'vat_rate' => '5'],
+        ['description' => 'Water filter', 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '100.00', 'vat_rate' => '23'],
+    ]]))->call($this->fake);
+    ($this->refund)();
+    $details = ($this->item)()->details;
+
+    expect($details['line_1'])->toStartWith('Water filter cartridge, replacement pack… kitchen tap, red · ')
+        ->and($details['line_2'])->toStartWith('Water filter cartridge, replacement pack…kitchen tap, blue · ');
+});
+
 it('credits a line under its whole name and shortens it only in the review', function () {
     ($this->mixed)();
     ($this->refund)();
@@ -320,7 +343,7 @@ it('credits a line under its whole name and shortens it only in the review', fun
     ]]))->call($this->fake);
     ($this->refund)();
 
-    expect(($this->item)()->details['line_1'])->toStartWith(mb_substr($name, 0, LineAllocation::DESCRIPTION_MAX) . ' · ');
+    expect(($this->item)()->details['line_1'])->toStartWith('Water filter cartridge, replacement pack… model WF-2000-XL · ');
 
     ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '1=21.00']);
     ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => ($this->code)()]);

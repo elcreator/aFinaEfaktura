@@ -305,7 +305,8 @@ invoice's K44 document under the source `efaktura`, one per attempt of the credi
 order lines with a refund yet, and efaktura.sk's invoice items do not carry the order line they came from. The refund
 parks on its own review `REFUND_MIXED_RATES` (reason `no_lines` or `lines_unmatched`), one per refund, so two refunds
 of the same amount are allocated apart. A refund once on this review stays on it when the invoice is edited to a
-single rate meanwhile: its lines are allocated again, and only a confirmed allocation is credited. The review shows each line of the invoice by its position (description,
+single rate meanwhile: its lines are allocated again, and only a confirmed allocation is credited. The review shows each line of the invoice by its position (description, one of more than 60 characters as its first 40, `…`
+and its last 17,
 quantity, VAT rate and treatment, amount with VAT and what is left of it after the package's confirmed refunds), the
 credit notes of the invoice in efaktura.sk that the package did not issue (`invoice_ids`), and, as its deadline, the
 last day to issue the credit note: 15 days after the end of the month of the refund (LB-SK-VAT-CREDIT). Its actions

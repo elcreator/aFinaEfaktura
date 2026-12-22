@@ -24,7 +24,17 @@ final class LineAllocation
 {
     /** The longest line description shown to the operator; the credit note carries it whole. */
     public const DESCRIPTION_MAX = 60;
+    /** A longer description shows its start and end around '…' (owner, 2026-12-22): lines alike differ at either. */
+    public const DESCRIPTION_HEAD = 40;
+    public const DESCRIPTION_TAIL = 17;
     public const MAX_PAIRS = 50;
+
+    /** The description as the review shows it: whole up to DESCRIPTION_MAX, else its start, '…' and its end. */
+    public static function shortName(string $description): string
+    {
+        return mb_strlen($description) <= self::DESCRIPTION_MAX ? $description
+            : mb_substr($description, 0, self::DESCRIPTION_HEAD) . '…' . mb_substr($description, -self::DESCRIPTION_TAIL);
+    }
 
     /**
      * The invoice's lines as an operator allocates to them.
