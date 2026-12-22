@@ -33,7 +33,7 @@ class PeppolRecordTool extends EfakturaTool implements WritesSite
             'dimension' => $schema->string()->enum(['delivery', 'response'])->description('delivery or response')->required(),
             'status' => $schema->string()->enum(['delivered', 'failed', 'accepted', 'rejected'])->description('delivery: delivered or failed; response: accepted or rejected')->required(),
             'at' => $schema->string()->description('When it happened, as efaktura.sk shows it (ISO 8601); now when left out, never in the future'),
-            'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail. Ask the person for a real reason unless they told you to skip it; never invent one')->maxLength(500),
+            'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail. Ask the person for a real reason unless they told you to skip it; never invent one')->max(500),
         ];
     }
 }

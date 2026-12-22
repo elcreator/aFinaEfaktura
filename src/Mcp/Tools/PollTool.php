@@ -31,7 +31,7 @@ class PollTool extends EfakturaTool implements WritesSite
         return [
             'connection' => $schema->string()->description('Connection id or efaktura.sk organisation id; every connection when left out'),
             'now' => $schema->boolean()->description('Poll even when nothing is due (default true); false queues only the connections that have a read due'),
-            'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail. Ask the person for a real reason unless they told you to skip it; never invent one')->maxLength(500),
+            'reason' => $schema->string()->description('Why, in the owner\'s words; kept in the audit trail. Ask the person for a real reason unless they told you to skip it; never invent one')->max(500),
         ];
     }
 }

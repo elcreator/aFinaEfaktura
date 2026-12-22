@@ -7,11 +7,15 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- With the package installed, eMCP's `tools/list` answered with an error for every chat, on all tools of the site: three
+  `efaktura.*` tools limited `reason` with a schema method that does not exist.
 - The warning of the `send_anyway` review action showed as asterisks: aFina masks a translation key with a word of 32 characters
   or more as a secret. The key is now `review_send_anyway_confirm`.
 
 ### Changed
 
+- The MCP tool `efaktura.invoice.issue` tells chats that it destroys nothing and is safe to repeat, as
+  `fakturoid.invoice.issue` does. It stays a write tool and still needs `confirm=true`.
 - Review queue (EF10b): the free-text reason of a recheck that leaves a hold open is no longer in the review's details
   (seen in aFina's Reviews tab and by agents) but in a new audit column `efaktura_reviews.recheck_reason`; the
   migration moves reasons already stored in details there.
