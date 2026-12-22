@@ -23,6 +23,8 @@ final class CreditNotes
     public const PENDING = 'pending';
     public const CREATED = 'created';
     public const FAILED = 'failed';
+    /** efaktura.sk takes no more credit notes of the invoice through its API: the amount stays held, a person issues it. */
+    public const BLOCKED = 'blocked';
 
     public function __construct(private readonly ?string $db = null)
     {
@@ -62,7 +64,7 @@ final class CreditNotes
 
             $now = Carbon::now();
             $values = ['invoice_id' => $invoiceId, 'amount_minor' => $part->money->amount_minor, 'currency' => $part->money->currency,
-                'draft' => json_encode($draft(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 'status' => self::PENDING, 'updated_at' => $now];
+                'draft' => json_encode($draft(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 'status' => self::PENDING, 'ledger' => true, 'updated_at' => $now];
 
             if ($existing !== null) {
                 $this->db()->table(self::TABLE)->where('id', $existing->id)->update($values + ['attempt' => $existing->attempt + 1]);
@@ -91,6 +93,22 @@ final class CreditNotes
     public function failed(CreditNote $row): void
     {
         $this->db()->table(self::TABLE)->where('id', $row->id)->where('attempt', $row->attempt)->where('status', self::PENDING)->update(['status' => self::FAILED, 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]);
+    }
+
+    /**
+     * A refusal that `refunds.blocked_codes` names: never tried again, its amount stays held. The code is kept until
+     * told() so a redelivery finishes what a stop left undone.
+     */
+    public function blocked(CreditNote $row, string $code): bool
+    {
+        return $this->db()->table(self::TABLE)->where('id', $row->id)->where('attempt', $row->attempt)->where('status', self::PENDING)
+            ->update(['status' => self::BLOCKED, 'blocked_code' => mb_substr($code, 0, 191), 'draft' => self::withoutBuyer($row), 'updated_at' => Carbon::now()]) > 0;
+    }
+
+    /** The blocked row's ledger block and review are done. */
+    public function told(CreditNote $row): void
+    {
+        $this->update($row, ['blocked_code' => null]);
     }
 
     public function documented(CreditNote $row, string $documentId): void

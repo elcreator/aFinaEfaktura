@@ -5,6 +5,7 @@
 namespace Elcreator\aFinaEfaktura\Refunds;
 
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Documents\Corrections\CorrectionException;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
@@ -90,6 +91,7 @@ final class CreditNoteIssuer
         private readonly SendWindow $window,
         private readonly InvoiceExporter $exporter,
         private readonly RefundParks $parks = new RefundParks(),
+        private readonly CreditCorrections $corrections = new CreditCorrections(),
     ) {
     }
 
@@ -179,7 +181,17 @@ final class CreditNoteIssuer
             }
         }
 
-        $credit = $row->creditNote ?? $this->create($connection, $part, $row, $client);
+        if ($row->creditNote === null && $row->status === CreditNotes::BLOCKED) {
+            // A code still kept: the worker stopped before the ledger block or the review, done now.
+            return $row->blockedCode === null ? ['skipped' => 'blocked', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id]
+                : $this->tellBlocked($connection, $part, $row, $this->blockedReview($connection, $part, $row));
+        }
+
+        try {
+            $credit = $row->creditNote ?? $this->create($connection, $part, $row, $client);
+        } catch (ReviewRequired $e) {
+            return $e->errorCode === ReviewRequired::CREDIT_NOTE_BLOCKED ? $this->tellBlocked($connection, $part, $row, $e) : throw $e;
+        }
         $receipt = ['order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id, 'credit_note_id' => $credit->id, 'number' => $credit->label()];
 
         if ($credit->totalMinor === null || abs($credit->totalMinor) !== $part->money->amount_minor) {
@@ -199,6 +211,7 @@ final class CreditNoteIssuer
         }
 
         $receipt['document_id'] = $documentId;
+        $receipt += $this->recordCorrection($connection, $part, $row, $documentId, $credit);
 
         if ($peppol && !$row->sent) {
             $order = $this->orders->readAny($connection, $part->orderLocalId);
@@ -479,16 +492,31 @@ final class CreditNoteIssuer
         );
         $refused = null;
         $doubt = null;
+        $abandon = 'not_sent';
+        $originalId = $this->originalDocument($connection, $part);
 
         $result = $this->runner->run(
             $request,
-            function (OperationContext $context) use ($client, $body, $key, $row, $part, $guard, &$refused): array {
+            function (OperationContext $context) use ($connection, $client, $body, $key, $row, $part, $guard, $originalId, &$refused, &$abandon): array {
                 $refused = $guard($context);
 
                 if ($refused !== null) {
                     $this->notes->failed($row);
 
                     throw new OperationNotSentException($refused->getMessage());
+                }
+
+                // A later attempt may have landed: it was reserved before, unless the first one stopped short of its
+                // reservation (nothing sent then), or the row predates the ledger (sent without one; recorded once issued).
+                if ($originalId !== null && ($context->attempt === 1 || ($row->ledger && $this->corrections->find($connection, $row, $originalId) === null))) {
+                    try {
+                        $this->corrections->reserve($connection, $row, $originalId, self::reasonCode($part));
+                    } catch (CorrectionException $e) {
+                        $this->notes->failed($row);
+                        $refused = $this->correctionRefused($part, $row, $e);
+
+                        throw new OperationNotSentException($refused->getMessage());
+                    }
                 }
 
                 try {
@@ -510,8 +538,16 @@ final class CreditNoteIssuer
 
                     throw new OperationNotSentException($e->getMessage());
                 } catch (EfakturaException $e) {
+                    $code = $this->blockedCode($connection, $e);
+
+                    // Only kept here: the ledger block and the review follow the run (blockedReview()).
+                    if ($code !== null && $this->notes->blocked($row, $code)) {
+                        throw new OperationNotSentException($e->getMessage());
+                    }
+
                     $this->notes->failed($row);
                     $refused = $e;
+                    $abandon = 'refused';
 
                     throw new OperationNotSentException($e->getMessage());
                 }
@@ -528,6 +564,16 @@ final class CreditNoteIssuer
                 return $this->recover($connection, $client, $row, $part, $context, $doubt);
             },
         );
+
+        $now = $this->notes->reload($row);
+
+        if ($originalId !== null && $now->status === CreditNotes::FAILED) {
+            $this->corrections->abandon($connection, $row, $originalId, $abandon); // what it held is free for the next attempt
+        }
+
+        if ($now->status === CreditNotes::BLOCKED && $now->creditNote === null && $now->blockedCode !== null) {
+            throw $this->blockedReview($connection, $part, $now);
+        }
 
         if ($result->succeeded() && (string) ($result->result['id'] ?? '') !== '') {
             $credit = IssuedInvoice::fromArray((array) $result->result);
@@ -555,6 +601,86 @@ final class CreditNoteIssuer
         }
 
         throw new InDoubt('Whether efaktura.sk issued the credit note is not known yet; it is recovered before anything is sent again.');
+    }
+
+    /**
+     * Tells aFina's correction ledger that the row's credit note is issued and recorded as `$documentId`.
+     *
+     * @return array<string, string> receipt fields (CreditCorrections::record())
+     */
+    public function recordCorrection(Connection $connection, RefundPart $part, CreditNote $row, string $documentId, IssuedInvoice $credit): array
+    {
+        $originalId = $this->originalDocument($connection, $part);
+
+        return $originalId === null ? [] : $this->corrections->record($connection, $row, $originalId, $documentId, $credit, self::reasonCode($part));
+    }
+
+    /** The K44 document of the order's invoice: the original every credit note of the package corrects. */
+    private function originalDocument(Connection $connection, RefundPart $part): ?string
+    {
+        $id = $this->references->metadataFor($connection, $part->commerceSource, $part->orderLocalId)['document_id'] ?? null;
+
+        return is_string($id) && $id !== '' ? $id : null;
+    }
+
+    private static function reasonCode(RefundPart $part): string
+    {
+        return $part->cancellation ? 'order_cancelled' : 'refund';
+    }
+
+    /** aFina refused to reserve the correction: nothing was sent, a person looks. */
+    private function correctionRefused(RefundPart $part, CreditNote $row, CorrectionException $e): ReviewRequired
+    {
+        return new ReviewRequired(ReviewRequired::REFUND_CORRECTION_REFUSED, "aFina refused the credit note of invoice {$row->invoiceId} for order {$part->orderLocalId} ({$e->reason}); nothing was sent.",
+            BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId),
+            ['order_id' => $part->orderLocalId, 'invoice_id' => $row->invoiceId, 'amount_minor' => $row->amountMinor, 'correction_reason' => $e->reason]);
+    }
+
+    /** The code of a refusal that `refunds.blocked_codes` names, as configured; else null. */
+    private function blockedCode(Connection $connection, EfakturaException $e): ?string
+    {
+        $codes = $this->settings->get($connection, 'refunds.blocked_codes', []);
+        $codes = is_array($codes) ? array_filter($codes, 'is_string') : [];
+
+        return array_values(array_intersect(array_filter([$e->apiCode, $e->errorCode], 'is_string'), $codes))[0] ?? null;
+    }
+
+    /** A blocked code as aFina keeps it on the reservation. */
+    private static function ledgerCode(string $code): string
+    {
+        $code = trim(strtolower((string) preg_replace('/[^A-Za-z0-9]+/', '_', $code)), '_');
+
+        return substr(preg_match('/^[a-z]/', $code) === 1 ? $code : 'code_' . $code, 0, 64);
+    }
+
+    /**
+     * efaktura.sk takes no more credit notes of the invoice through its API (the row is blocked with the code): the
+     * reservation stays with the code, and a person issues the credit note in efaktura.sk and records it in aFina by the
+     * external route under the same key. Safe to run again: a redelivery does it while the row keeps its code.
+     */
+    public function blockedReview(Connection $connection, RefundPart $part, CreditNote $row): ReviewRequired
+    {
+        $code = (string) $row->blockedCode;
+        $originalId = $this->originalDocument($connection, $part);
+        $correctionId = $originalId === null ? null : $this->corrections->block($connection, $row, $originalId, self::ledgerCode($code));
+
+        return new ReviewRequired(ReviewRequired::CREDIT_NOTE_BLOCKED, "efaktura.sk took no credit note of invoice {$row->invoiceId} for order {$part->orderLocalId} through its API ({$code}).",
+            BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId), array_filter(['order_id' => $part->orderLocalId, 'invoice_id' => $row->invoiceId,
+                'amount_minor' => $row->amountMinor, 'code' => $code, 'correction_id' => $correctionId], static fn ($v) => $v !== null));
+    }
+
+    /**
+     * Raises the blocked row's review here rather than through the delivery, so the row's code is cleared only once it
+     * exists; the receipt is the one the delivery gives a review.
+     *
+     * @return array{order_local_id: string, review: string, review_id: int}
+     */
+    private function tellBlocked(Connection $connection, RefundPart $part, CreditNote $row, ReviewRequired $review): array
+    {
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), $review->errorCode, $review->subjectKey, $review->details);
+        $this->notes->told($row);
+
+        return ['order_local_id' => $part->orderLocalId, 'review' => $review->errorCode, 'review_id' => $item->id];
     }
 
     /**

@@ -161,6 +161,7 @@ See [Refunds and cancelled orders](invoicing.md#refunds-and-cancelled-orders).
 | `refunds.line_name` | map by language, `en` Refund | Name of the single refund line |
 | `refunds.amount_sign` | string, `positive` | Sign of the credit note's prices: `positive` or `negative` |
 | `refunds.no_invoice_review_days` | int, `30` | A refund waiting this long for its invoice opens `REFUND_NO_INVOICE` |
+| `refunds.blocked_codes` | list, `[]` | efaktura.sk error codes on a credit note that mean the invoice takes no more credit notes through the API: `CREDIT_NOTE_BLOCKED` instead of a retry |
 
 ### Polling, webhooks, quota, operations
 
