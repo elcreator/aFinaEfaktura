@@ -322,7 +322,7 @@ need aFina's refund permission (`afina_refund`):
   stays open, also when the refund runs again meanwhile.
 - `confirm_credit` takes that code and asks for a confirmation. The proposal is checked again against the other
   refunds of the invoice; one that changed meanwhile gets a new code and is refused. Confirmed, the review is resolved
-  and the refund issues the credit note. A second confirmation finds the review closed.
+  in the same transaction (a confirmation that cannot close the review is not kept) and the refund issues the credit note. A second confirmation finds the review closed.
 
 Right before the request the confirmed allocation is checked once more under the invoice's lock: the invoice's lines as
 efaktura.sk shows them then, what the other confirmed refunds take of each line, no credit note of the package without

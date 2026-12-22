@@ -124,13 +124,14 @@ final class RefundAllocations
 
     /**
      * Confirms the proposal shown as `$code`, after checking it again against the other refunds of the invoice now: a
-     * proposal that changed meanwhile is stored anew and refused, so a person confirms only what they saw.
+     * proposal that changed meanwhile is stored anew and refused, so a person confirms only what they saw. `$then` runs in
+     * the same transaction (closing the review), so the confirmation stands only with it.
      *
      * @throws \InvalidArgumentException a message for the operator
      */
-    public function confirm(object $row, string $code, string $actor, int $sign): object
+    public function confirm(object $row, string $code, string $actor, int $sign, ?\Closure $then = null): object
     {
-        return $this->db()->transaction(function () use ($row, $code, $actor, $sign): object {
+        return $this->db()->transaction(function () use ($row, $code, $actor, $sign, $then): object {
             $this->lock($row->connection_id, $row->invoice_id);
             $row = $this->live($row);
 
@@ -153,6 +154,7 @@ final class RefundAllocations
             }
 
             $this->db()->table(self::TABLE)->where('id', $row->id)->update(['status' => self::CONFIRMED, 'confirmed_by' => $actor, 'confirmed_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
+            $then === null || $then();
 
             return $this->live($row);
         });

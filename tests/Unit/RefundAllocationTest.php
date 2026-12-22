@@ -20,6 +20,7 @@ use Elcreator\aFinaEfaktura\Refunds\LineAllocation;
 use Elcreator\aFinaEfaktura\Refunds\RefundAllocations;
 use Elcreator\aFinaEfaktura\Refunds\RefundReviewActions;
 use Elcreator\aFinaEfaktura\Review\EfakturaReviewSource;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
 use Elcreator\aFinaEfaktura\Testing\Fault;
 use Illuminate\Support\Facades\DB;
@@ -203,6 +204,30 @@ it('confirms once: a second confirmation and a redelivery issue nothing more', f
     expect(($this->credits)())->toHaveCount(1)
         ->and($again->kind)->toBe(DeliveryOutcome::SUCCEEDED);
 });
+
+it('confirms the allocation only together with closing its review, which wakes the refund once both are committed', function (bool $manager) {
+    ($this->mixed)();
+    ($this->refund)();
+    ($this->act)(RefundReviewActions::ALLOCATE, ['lines' => '2=21.00']);
+    $item = $this->s['reviews']->find((int) ($this->item)()->id);
+    $code = ($this->code)();
+    $woken = fn (): bool => DB::table('afina_wake_signals')->where('subject_key', ReviewQueue::wakeSubject($item->id)->key())->exists();
+    $manager || DB::connection()->unsetTransactionManager();
+
+    // Closing the review fails after the confirmation: a blank reason is refused.
+    expect(fn () => $this->actions->act($item, RefundReviewActions::CONFIRM, 'manager:4', ' ', ['proposal' => $code]))->toThrow(InvalidArgumentException::class)
+        ->and(DB::table(RefundAllocations::TABLE)->value('status'))->toBe(RefundAllocations::PROPOSED)
+        ->and($this->actions->reviewActions($item))->toContain(RefundReviewActions::CONFIRM)
+        ->and($woken())->toBeFalse();
+
+    $this->actions->act($item, RefundReviewActions::CONFIRM, 'manager:4', 'Returned goods.', ['proposal' => $code]);
+    $manager || DB::connection()->setTransactionManager(new \Illuminate\Database\DatabaseTransactionsManager());
+
+    expect(DB::table(RefundAllocations::TABLE)->value('status'))->toBe(RefundAllocations::CONFIRMED)
+        ->and($this->s['reviews']->find($item->id)->status)->toBe('resolved')
+        ->and($woken())->toBeTrue()
+        ->and(($this->refund)()->receipt)->toHaveKey('credit_note_id');
+})->with(['after-commit callbacks' => true, 'no transactions manager' => false]);
 
 it('keeps two refunds of the same amount apart and never lets them take more of a line than it had', function () {
     ($this->mixed)();

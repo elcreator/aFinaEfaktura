@@ -287,9 +287,8 @@ final class RefundReviewActions
     private function confirm(ReviewItem $item, string $actor, ?string $reason, string $code): array
     {
         $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey) ?? throw new \LogicException(Lang::get('allocation_none'));
-        $this->allocations->confirm($row, $code, $actor, $this->sign($item));
-        // Closing it wakes the refund parked on it, which issues the credit note.
-        $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::CONFIRM]);
+        // Closing it, with the confirmation or not at all, wakes the refund parked on it, which issues the credit note.
+        $this->allocations->confirm($row, $code, $actor, $this->sign($item), fn () => $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::CONFIRM]));
 
         return ['action' => self::CONFIRM, 'outcome' => 'confirmed', 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
     }

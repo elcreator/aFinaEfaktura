@@ -489,11 +489,17 @@ final class ReviewQueue
         };
         $connection = $this->connection();
 
-        if ($connection->transactionLevel() > 0 && method_exists($connection, 'afterCommit')) {
-            $connection->afterCommit($wake);
-        } else {
-            $wake();
+        try {
+            if ($connection->transactionLevel() > 0 && method_exists($connection, 'afterCommit')) {
+                $connection->afterCommit($wake);
+
+                return;
+            }
+        } catch (\RuntimeException) {
+            // No transactions manager in this process: woken in the caller's transaction, which Parking allows.
         }
+
+        $wake();
     }
 
     private static function hydrate(object $row): ReviewItem
