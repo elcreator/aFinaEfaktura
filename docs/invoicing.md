@@ -269,7 +269,8 @@ money of:
 - The credit note has one line, `refunds.line_name` in the invoice's language, of the refunded amount at the
   invoice's VAT rate, tax treatment and price mode (for net prices, the net whose VAT gives the refund exactly), and
   the invoice's buyer, currency, language and order number. Its `delivery_date` is the invoice's supply date
-  (LB-SK-VAT-CREDIT). The sign of its prices follows `refunds.amount_sign`.
+  (LB-SK-VAT-CREDIT). The sign of its prices follows `refunds.amount_sign`. An invoice of several VAT rates or
+  treatments is allocated by a person first (below).
 - The request is frozen when the refund is accepted and sent again unchanged with the same `Idempotency-Key` while
   efaktura.sk keeps it; after that the invoice's credit notes are read. A refusal releases the amount, and the next
   delivery tries again.
@@ -297,8 +298,48 @@ invoice's K44 document under the source `efaktura`, one per attempt of the credi
 - **Blocked** when efaktura.sk refuses it with a code of `refunds.blocked_codes` (none by default, as none is known): the
   reservation keeps the amount and the code, the package never sends it again (`skipped: blocked`), and the review
   `CREDIT_NOTE_BLOCKED` (for a cancelled order `CANCEL_SENT_INVOICE` with `blocked`, the invoice staying closed) names the
-  `correction_id`. Issue the credit note in efaktura.sk by hand and record it in aFina by the external route under that
-  correction's source and key, with its number as evidence; aFina's `issue_due` duty closes then.
+  `correction_id`. Issue the credit note in efaktura.sk by hand and record it from the review (below) or in aFina by the
+  external route under that correction's source and key, with its number as evidence; aFina's `issue_due` duty closes then.
+
+**A refund of an invoice of several VAT rates or treatments** cannot be credited from its amount alone: aFina sends no
+order lines with a refund yet, and efaktura.sk's invoice items do not carry the order line they came from. The refund
+parks on its own review `REFUND_MIXED_RATES` (reason `no_lines` or `lines_unmatched`), one per refund, so two refunds
+of the same amount are allocated apart. A refund once on this review stays on it when the invoice is edited to a
+single rate meanwhile: its lines are allocated again, and only a confirmed allocation is credited. The review shows each line of the invoice by its position (description, one of more than 60 characters as its first 40, `…`
+and its last 19,
+quantity, VAT rate and treatment, amount with VAT and what is left of it after the package's confirmed refunds), the
+credit notes of the invoice in efaktura.sk that the package did not issue (`invoice_ids`), and, as its deadline, the
+last day to issue the credit note: 15 days after the end of the month of the refund (LB-SK-VAT-CREDIT). Its actions
+need aFina's refund permission (`afina_refund`):
+
+- `allocate` takes `line=amount` pairs, the amounts given back with VAT and signed like the line: goods and shipping
+  above zero, a discount given back below zero (`1=40.00; 3=2.50; 4=-2.00`). Each amount must fit what is left of its
+  line, and together they make the refund. Every allocated line becomes one credit note line with the line's
+  description, VAT rate and treatment, in the invoice's price mode: whole units when the amount is exactly that many,
+  else one unit of the amount. Amounts whose credit note would come to another total once efaktura.sk rounds the VAT
+  (per line or per rate: which one is not published) are refused, never rounded. The proposal is shown under a code
+  with each credit note line (count, price, VAT rate, amount with VAT) and the tax base and VAT per rate; the review
+  stays open, also when the refund runs again meanwhile.
+- `confirm_credit` takes that code and asks for a confirmation. The proposal is checked again against the other
+  refunds of the invoice; one that changed meanwhile gets a new code and is refused. Confirmed, the review is resolved
+  in the same transaction (a confirmation that cannot close the review is not kept) and the refund issues the credit note. A second confirmation finds the review closed.
+
+Right before the request the confirmed allocation is checked once more under the invoice's lock: the invoice's lines as
+efaktura.sk shows them then, what the other confirmed refunds take of each line, no credit note of the package without
+lines (a cancelled order's), no other confirmed refund allocated to lines that changed since, and no credit note in
+efaktura.sk that the person did not see when confirming. Any change opens the review again (`lines_changed`,
+`exceeds_line`, `proposal_stale`, `credited_otherwise`, `lines_edited`, `external_credit`, or `credit_notes_unread` when
+efaktura.sk's list cannot be read) and sends nothing; the last allocation is kept to start from. With
+`credited_otherwise` or `lines_edited` nothing more can be allocated: credit the refund in efaktura.sk by hand. A review closed without a confirmation ends the refund (`skipped: reviewed`): its credit note is then issued in
+efaktura.sk by hand. Reviews raised before this update (on the order) offer no actions.
+
+**A credit note efaktura.sk did not take** (`CREDIT_NOTE_BLOCKED`, or `CANCEL_SENT_INVOICE` with the reason `blocked`
+for a cancelled order's, with a `correction_id`) closes only through an action, once aFina's correction has an outcome:
+
+- `record_external` takes the credit note's number in efaktura.sk as evidence and its issue date (not in the future), and
+  records the correction by aFina's external route under the operator's name; aFina's `issue_due` duty closes.
+- `check_again` closes the review when the correction was issued or taken back in aFina meanwhile (recorded there
+  directly), and otherwise leaves it open with `recheck: pending`.
 
 A credit note never starts a refund, and the package names no settlement: a refund's credit note shows as
 `settlement_due` in aFina until a manager names the refund that settled it.
@@ -421,8 +462,18 @@ credited at its next order event, unless a review was raised for it already.
   its totals only, so aFina checks the credits of an invoice in total.
 
 - The refund's order lines are not used yet: aFina sends none (KR-50), and efaktura.sk's invoice items do not carry
-  the order line they came from. An invoice of several VAT rates or treatments therefore opens `REFUND_MIXED_RATES`,
-  with or without lines in the refund.
+  the order line they came from. An invoice of several VAT rates or treatments is therefore allocated by a person, with
+  or without lines in the refund. Lines whose prices are no exact amount (more decimals than the currency) cannot be
+  allocated: the review then has no actions (`lines_unknown`), and an allocation proposed or confirmed before the lines
+  changed so is dropped, so closing the review ends the refund.
+- What a credit note made in efaktura.sk by hand took of each line is not known: the person allocating takes it into
+  account, and aFina checks the total. A credit note of the package without lines (a cancelled order's) stops further
+  allocations of the invoice. The corrections told to aFina stay one line per VAT rate, without the invoice's line.
+- A refund parked on `REFUND_MIXED_RATES` longer than the kernel's `delivery.park.max_days` ends as `PARKED_EXPIRED`;
+  a confirmation after that needs the delivery to be run again in aFina.
+- `check_again` on a blocked credit note does not look into efaktura.sk: a credit note issued there by hand is recorded
+  from the review with its number, never adopted as the package's own. It is therefore listed among the invoice's
+  credit notes the package did not issue when a later refund of the invoice is allocated.
 - An operator has no command for a storno: cancel in efaktura.sk and resolve the review. The K44 document of an invoice
   cancelled there is marked cancelled only under `orders.cancel_mode = auto`, at an order event without an earlier review.
 - The invoice of an order paid in the shop by hand is left to a person: without a `PaymentCaptured` nothing is posted.

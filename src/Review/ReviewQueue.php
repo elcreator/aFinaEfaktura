@@ -67,6 +67,10 @@ final class ReviewQueue
         // ACC-12: the correction in aFina a credit note stands for, and why aFina refused it.
         'correction_id' => 'id',
         'correction_reason' => 'token',
+        // ACC-13: the first invoice line a refund's review shows (RefundReviewActions::SHOW_LINES).
+        'lines_from' => 'int',
+        // ACC-13: the first external credit note a refund's review shows (RefundReviewActions::SHOW_CREDITS).
+        'credits_from' => 'int',
     ];
 
     /** What a resolution may hold: the chosen action and, for a buyer outside Peppol, the path and basis of consent. */
@@ -95,7 +99,7 @@ final class ReviewQueue
     private const FORMAT = 'Y-m-d H:i:s';
 
     /** Details a repeat raise() keeps on an open item: the last recheck that left it open. */
-    private const KEPT_ON_RAISE = ['recheck', 'recheck_at', 'recheck_by'];
+    private const KEPT_ON_RAISE = ['recheck', 'recheck_at', 'recheck_by', 'lines_from', 'credits_from'];
 
     /** Entity type of the subject a delivery parked on a review waits on (`afinaefaktura/review/<id>`). */
     public const SUBJECT_TYPE = 'review';
@@ -485,11 +489,17 @@ final class ReviewQueue
         };
         $connection = $this->connection();
 
-        if ($connection->transactionLevel() > 0 && method_exists($connection, 'afterCommit')) {
-            $connection->afterCommit($wake);
-        } else {
-            $wake();
+        try {
+            if ($connection->transactionLevel() > 0 && method_exists($connection, 'afterCommit')) {
+                $connection->afterCommit($wake);
+
+                return;
+            }
+        } catch (\RuntimeException) {
+            // No transactions manager in this process: woken in the caller's transaction, which Parking allows.
         }
+
+        $wake();
     }
 
     private static function hydrate(object $row): ReviewItem

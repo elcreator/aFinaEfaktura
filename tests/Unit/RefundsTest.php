@@ -170,17 +170,17 @@ it('adds partial refunds up and refuses the one that would credit more than the 
         ->and(DB::table(CreditNotes::TABLE)->sum('amount_minor'))->toEqual(12300);
 });
 
-it('raises REFUND_MIXED_RATES for an invoice of several rates and issues nothing, with or without lines', function () {
+it('parks a refund of an invoice of several rates on a REFUND_MIXED_RATES review of its own and issues nothing, with or without lines', function () {
     ($this->order)(['lines' => [efakturaLine(), efakturaLine(['lineKey' => 'l2', 'sku' => 'BK-1', 'name' => 'Book', 'taxRate' => '5', 'unit' => 2000])], 'total' => 14400]);
     ($this->deliver)(['amount' => 14400]);
 
     $plain = ($this->refund)(['amount' => 1000]);
     $lines = ($this->refund)(['amount' => 1000, 'factId' => 'refund-lines', 'lines' => [['line_key' => 'l2', 'amount_minor' => 1000]]]);
-    $details = DB::table('efaktura_reviews')->where('code', 'REFUND_MIXED_RATES')->value('details');
+    $details = DB::table('efaktura_reviews')->where('code', 'REFUND_MIXED_RATES')->orderBy('id')->pluck('details')->all();
 
-    expect($plain->receipt)->toMatchArray(['review' => 'REFUND_MIXED_RATES'])
-        ->and($lines->receipt)->toMatchArray(['review' => 'REFUND_MIXED_RATES'])
-        ->and(json_decode((string) $details, true)['reason'])->toBe('lines_unmatched')
+    // One review per refund, as each is allocated on its own (ACC-13).
+    expect([$plain->kind, $plain->code, $lines->kind, $lines->code])->toBe([DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES', DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES'])
+        ->and(array_map(static fn ($d) => json_decode((string) $d, true)['reason'], $details))->toBe(['no_lines', 'lines_unmatched'])
         ->and(($this->credits)())->toBe([])
         ->and(DB::table(CreditNotes::TABLE)->count())->toBe(0);
 });
@@ -431,9 +431,8 @@ it('credits each order of a refund of several orders on its own: a review on one
     $outcome = ($this->refund)(['amount' => 3000, 'allocations' => [[EFAKTURA_TEST_SOURCE, '1001', 1000], [EFAKTURA_TEST_SOURCE, '1002', 2000]]]);
     $credit = ($this->credits)()[0];
 
-    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
-        ->and($outcome->receipt['orders'][0])->toMatchArray(['order_local_id' => '1001', 'review' => 'REFUND_MIXED_RATES'])
-        ->and($outcome->receipt['orders'][1])->toMatchArray(['order_local_id' => '1002', 'credit_note_id' => $credit['id']])
+    // The order of several rates waits for its allocation; the other is credited.
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'REFUND_MIXED_RATES'])
         ->and(($this->credits)())->toHaveCount(1)
         ->and($credit['total'])->toBe(20.0)
         ->and(DB::table(CreditNotes::TABLE)->pluck('refund_ref')->all())->toBe(['refund-fact-1:' . rawurlencode(EFAKTURA_TEST_SOURCE) . ':1002']);
@@ -459,7 +458,7 @@ it('takes a low-value line at another rate for goods, not for the rounding line:
     $outcome = ($this->refund)(['amount' => 1000]);
 
     expect(($this->invoice)()['items'])->toHaveCount(2)
-        ->and($outcome->receipt)->toMatchArray(['review' => 'REFUND_MIXED_RATES'])
+        ->and($outcome->code)->toBe('REFUND_MIXED_RATES')
         ->and(($this->credits)())->toBe([]);
 });
 

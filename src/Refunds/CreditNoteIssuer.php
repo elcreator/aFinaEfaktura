@@ -92,6 +92,7 @@ final class CreditNoteIssuer
         private readonly InvoiceExporter $exporter,
         private readonly RefundParks $parks = new RefundParks(),
         private readonly CreditCorrections $corrections = new CreditCorrections(),
+        private readonly RefundAllocations $allocations = new RefundAllocations(),
     ) {
     }
 
@@ -174,7 +175,7 @@ final class CreditNoteIssuer
 
         if ($fresh) {
             $original = (array) $client->get('invoices/' . rawurlencode($invoice->id))->data;
-            $row = $this->reserve($connection, $part, $invoice, $original, $subjectKey);
+            $row = $this->reserve($connection, $part, $invoice, $original, $subjectKey, $client);
 
             if (!$row instanceof CreditNote) {
                 return $row;
@@ -343,7 +344,7 @@ final class CreditNoteIssuer
      * @return CreditNote|array<string, mixed> the reserved row, or the receipt of a part that is skipped
      * @throws ReviewRequired
      */
-    private function reserve(Connection $connection, RefundPart $part, IssuedInvoice $invoice, array $original, string $subjectKey): CreditNote|array
+    private function reserve(Connection $connection, RefundPart $part, IssuedInvoice $invoice, array $original, string $subjectKey, EfakturaClient $client): CreditNote|array
     {
         $current = IssuedInvoice::fromApi($original, $invoice->currency);
         $details = ['order_id' => $part->orderLocalId, 'invoice_id' => $invoice->id, 'amount_minor' => $part->money->amount_minor];
@@ -363,7 +364,21 @@ final class CreditNoteIssuer
                 $subjectKey, $details);
         }
 
-        [$row, $refunded] = $this->notes->reserve($connection, $part, $invoice->id, abs($current->totalMinor), fn (): array => $this->draft($connection, $part, $original, $subjectKey, $details));
+        // A refund once on its allocation review keeps that path when the invoice becomes single-rate: only the operator's lines are credited.
+        $allocation = count($this->taxes($connection, $original, $part->money->currency)) === 1 && $this->allocations->find($connection->id(), $part->ref) === null
+            && !$this->reviews->raised($connection->id(), ReviewRequired::REFUND_MIXED_RATES, self::reviewSubject($part)) ? null
+            : $this->allocation($connection, $part, $invoice, $original, $client, $details);
+
+        if (is_array($allocation)) {
+            return $allocation;
+        }
+
+        try {
+            [$row, $refunded] = $this->notes->reserve($connection, $part, $invoice->id, abs($current->totalMinor), fn (): array => $allocation === null
+                ? $this->draft($connection, $part, $original, $subjectKey, $details) : $this->allocatedDraft($connection, $part, $original, $allocation));
+        } catch (AllocationStale $e) {
+            throw $this->allocationReview($connection, $part, $invoice, $original, $allocation->credits, $e->reason, $details);
+        }
 
         if ($row === null) {
             throw new ReviewRequired(ReviewRequired::REFUND_EXCEEDS_INVOICE, "The refunds of order {$part->orderLocalId} would credit more than invoice {$invoice->label()} ("
@@ -384,26 +399,7 @@ final class CreditNoteIssuer
     private function draft(Connection $connection, RefundPart $part, array $original, string $subjectKey, array $details): array
     {
         $gross = ($original['prices_include_vat'] ?? false) === true;
-        $taxes = [];
-        $unit = null;
-        $skipped = false;
-
-        foreach (is_array($original['items'] ?? null) ? $original['items'] : [] as $item) {
-            if (!is_array($item)) {
-                continue;
-            }
-
-            // The package's own rounding line (spec §9.4) is no rate of the goods; only one is left out.
-            if (!$skipped && $this->isRoundingLine($connection, $item, $part->money->currency)) {
-                $skipped = true;
-
-                continue;
-            }
-
-            $tax = ['vat_rate' => (string) ($item['vat_rate'] ?? '')] + (isset($item['tax_treatment']) ? ['tax_treatment' => (string) $item['tax_treatment']] : []);
-            $taxes[json_encode($tax)] = $tax;
-            $unit ??= is_string($item['unit'] ?? null) && $item['unit'] !== '' ? $item['unit'] : null;
-        }
+        $taxes = $this->taxes($connection, $original, $part->money->currency, $unit);
 
         if (count($taxes) !== 1) {
             throw new ReviewRequired(ReviewRequired::REFUND_MIXED_RATES, "Invoice {$details['invoice_id']} has " . count($taxes) . ' VAT rates or treatments, and the refund of order '
@@ -420,6 +416,171 @@ final class CreditNoteIssuer
         ] + $tax;
 
         return $this->request($connection, $original, [$item], $part->refundedAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d'));
+    }
+
+    /**
+     * The VAT rates and treatments of the invoice's goods, keyed by their JSON; the package's own rounding line
+     * (spec §9.4) is no rate of the goods, and only one is left out.
+     *
+     * @param array<string, mixed> $original
+     * @param string|null $unit set to the unit of the first line of goods that names one
+     * @return array<string, array{vat_rate: string, tax_treatment?: string}>
+     */
+    private function taxes(Connection $connection, array $original, string $currency, ?string &$unit = null): array
+    {
+        $taxes = [];
+        $skipped = false;
+
+        foreach (is_array($original['items'] ?? null) ? $original['items'] : [] as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+
+            if (!$skipped && $this->isRoundingLine($connection, $item, $currency)) {
+                $skipped = true;
+
+                continue;
+            }
+
+            $tax = ['vat_rate' => (string) ($item['vat_rate'] ?? '')] + (isset($item['tax_treatment']) ? ['tax_treatment' => (string) $item['tax_treatment']] : []);
+            $taxes[json_encode($tax)] = $tax;
+            $unit ??= is_string($item['unit'] ?? null) && $item['unit'] !== '' ? $item['unit'] : null;
+        }
+
+        return $taxes;
+    }
+
+    /**
+     * The refund's confirmed allocation to the lines of an invoice of several VAT rates or treatments (ACC-13), or why
+     * it waits: none confirmed yet opens REFUND_MIXED_RATES on the refund and parks it until a person confirms one
+     * (a review closed without it ends the refund: `skipped: reviewed`); a credit note in efaktura.sk that the package
+     * did not issue and the person did not see when confirming opens it again, as what it took is not known.
+     *
+     * @param array<string, mixed> $original
+     * @param array<string, mixed> $details
+     * @return object|array<string, mixed> the confirmed allocation, or the receipt of a refund a person ended
+     * @throws ReviewRequired
+     */
+    private function allocation(Connection $connection, RefundPart $part, IssuedInvoice $invoice, array $original, EfakturaClient $client, array $details): object|array
+    {
+        $row = $this->allocations->find($connection->id(), $part->ref);
+        $subject = self::reviewSubject($part);
+
+        if ($row?->status !== RefundAllocations::CONFIRMED) {
+            if ($this->reviews->raised($connection->id(), ReviewRequired::REFUND_MIXED_RATES, $subject)
+                && $this->reviews->findOpen($connection->id(), ReviewRequired::REFUND_MIXED_RATES, $subject) === null) {
+                return ['skipped' => 'reviewed', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id];
+            }
+
+            throw $this->allocationReview($connection, $part, $invoice, $original, $this->foreignCredits($connection, $invoice, $client) ?? [],
+                $part->lines === [] ? 'no_lines' : 'lines_unmatched', $details);
+        }
+
+        $credits = $this->foreignCredits($connection, $invoice, $client);
+
+        if ($credits === null || array_diff($credits, $row->credits) !== []) {
+            throw $this->allocationReview($connection, $part, $invoice, $original, $credits ?? $row->credits, $credits === null ? 'credit_notes_unread' : 'external_credit', $details);
+        }
+
+        return $row;
+    }
+
+    /**
+     * Opens (or opens again) the refund's allocation and its review, which parks the refund until it is closed.
+     *
+     * @param array<string, mixed> $original
+     * @param list<string> $credits
+     * @param array<string, mixed> $details
+     */
+    private function allocationReview(Connection $connection, RefundPart $part, IssuedInvoice $invoice, array $original, array $credits, string $reason, array $details): ReviewRequired
+    {
+        $lines = LineAllocation::lines($original, $part->money->currency);
+        $subject = self::reviewSubject($part);
+
+        if ($lines !== null) {
+            $this->allocations->open($connection, $part, $part->refundedAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d'), $invoice->id,
+                ($original['prices_include_vat'] ?? false) === true, $lines, $credits, $reason, $subject);
+        } else {
+            $this->allocations->unreadable($connection->id(), $part->ref, $invoice->id, $credits, 'lines_unknown');
+        }
+
+        return new ReviewRequired(ReviewRequired::REFUND_MIXED_RATES, "Invoice {$invoice->label()} has several VAT rates or treatments; the refund of order {$part->orderLocalId} waits until a person "
+            . 'allocates it to the invoice\'s lines and confirms the credit note.', $subject,
+            $details + ['reason' => $lines === null ? 'lines_unknown' : $reason] + ($credits === [] ? [] : ['invoice_ids' => array_slice($credits, 0, 20)]), true);
+    }
+
+    /**
+     * The credit notes of the invoice in efaktura.sk that the package did not issue, cancelled ones left out; null when
+     * they cannot all be read. Read whole, as one made by hand need not carry the order number.
+     *
+     * @return list<string>|null
+     */
+    private function foreignCredits(Connection $connection, IssuedInvoice $invoice, EfakturaClient $client): ?array
+    {
+        try {
+            $rows = $client->paginate('invoices', ['type' => 'credit_note']);
+        } catch (EfakturaException) {
+            return null;
+        }
+
+        $held = $this->notes->creditNoteIds($connection, $invoice->id);
+        $number = $invoice->orderNumber ?? '';
+        $ids = [];
+
+        foreach ($rows as $row) {
+            if (!is_array($row) || ($row['type'] ?? null) !== 'credit_note' || ($row['status'] ?? null) === 'cancelled' || in_array((string) ($row['id'] ?? ''), $held, true)) {
+                continue;
+            }
+
+            $of = $row['original_invoice_id'] ?? null;
+
+            if ($of === $invoice->id || (!is_string($of) && $number !== '' && (string) ($row['order_number'] ?? '') === $number)) {
+                $ids[] = (string) ($row['id'] ?? '');
+            }
+        }
+
+        sort($ids);
+
+        return $ids;
+    }
+
+    /**
+     * The request of a confirmed allocation, built again from the invoice as efaktura.sk shows it now, under the
+     * invoice's credit-note lock: it must give exactly the lines the person confirmed, within what the package's other
+     * allocations leave of each line, and no credit note of the package may have taken an unknown part of the invoice.
+     *
+     * @param array<string, mixed> $original
+     * @return array<string, mixed>
+     * @throws AllocationStale
+     */
+    private function allocatedDraft(Connection $connection, RefundPart $part, array $original, object $allocation): array
+    {
+        $lines = LineAllocation::lines($original, $part->money->currency);
+
+        if ($lines === null || array_column($lines, 'fingerprint') !== array_column($allocation->lines, 'fingerprint')) {
+            throw new AllocationStale('lines_changed');
+        }
+
+        if ($this->allocations->creditedOtherwise($connection->id(), $allocation->invoice_id, $part->ref)) {
+            throw new AllocationStale('credited_otherwise');
+        }
+
+        if ($this->allocations->allocatedToOtherLines($connection->id(), $allocation->invoice_id, $part->ref, $lines)) {
+            throw new AllocationStale('lines_edited');
+        }
+
+        try {
+            $proposal = LineAllocation::propose($lines, ($original['prices_include_vat'] ?? false) === true, (array) $allocation->allocation,
+                $this->allocations->consumed($connection->id(), $allocation->invoice_id, $part->ref), $part->money->amount_minor, $part->money->currency, $this->sign($connection));
+        } catch (\InvalidArgumentException) {
+            throw new AllocationStale('exceeds_line');
+        }
+
+        if ($proposal['proposal'] !== $allocation->proposal) {
+            throw new AllocationStale('proposal_stale');
+        }
+
+        return $this->request($connection, $original, $proposal['items'], $part->refundedAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d'));
     }
 
     /** The sign of a credit note's prices (`refunds.amount_sign`): 1 or -1. */

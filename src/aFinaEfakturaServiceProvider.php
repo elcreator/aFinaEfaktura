@@ -79,6 +79,8 @@ use Elcreator\aFinaEfaktura\Peppol\EfakturaTransport;
 use Elcreator\aFinaEfaktura\Peppol\Eligibility;
 use Elcreator\aFinaEfaktura\Peppol\FirstTries;
 use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
+use Elcreator\aFinaEfaktura\Refunds\RefundAllocations;
+use Elcreator\aFinaEfaktura\Refunds\RefundReviewActions;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
 use Elcreator\aFinaEfaktura\Refunds\RefundParks;
@@ -203,7 +205,8 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             if (class_exists(\Elcreator\aFina\Review\ReviewSources::class)) {
                 $this->whenResolved(\Elcreator\aFina\Review\ReviewSources::class, static function (\Elcreator\aFina\Review\ReviewSources $sources, Container $app): void {
                     if (KernelSupport::of($app)->supported()) {
-                        $sources->add(new \Elcreator\aFinaEfaktura\Review\EfakturaReviewSource($app->make(ReviewQueue::class), static fn () => $app->make(NoRecipientActions::class)));
+                        $sources->add(new \Elcreator\aFinaEfaktura\Review\EfakturaReviewSource($app->make(ReviewQueue::class), static fn () => $app->make(NoRecipientActions::class),
+                            static fn () => $app->make(RefundReviewActions::class)));
                     }
                 });
             }
@@ -245,6 +248,13 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(DocumentQueries::class),
             $app->make(DocumentRecorder::class),
             $app->make(OrderReferences::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(RefundReviewActions::class, static fn ($app) => new RefundReviewActions(
+            $app->make(ReviewQueue::class),
+            new RefundAllocations(),
+            $app->make(ConnectionRepository::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
         ));

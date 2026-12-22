@@ -7,6 +7,12 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-13: run the package's migrations (new table `efaktura_refund_allocations`). A refund of an invoice of several VAT
+  rates or treatments now parks on a review of its own instead of ending, and is credited once a person allocates and
+  confirms it; reviews `REFUND_MIXED_RATES` raised before stay as they are, without actions. A `CREDIT_NOTE_BLOCKED`
+  review, and a `CANCEL_SENT_INVOICE` one with the reason `blocked`, is no longer resolved or dismissed: record the
+  credit note from it, or check it again. The actions need aFina's
+  refund permission.
 - ACC-12: run the migrations (two columns of `efaktura_credit_notes`). Credit notes are now told to aFina's correction
   ledger (needs aFina 0.1.81 and its migrations, as before). Credit notes issued before the update have no correction
   there and are counted from their own totals; one still in flight is recorded without a reservation once issued.
@@ -68,6 +74,12 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- ACC-13: a refund of an invoice of several VAT rates or treatments is allocated by a person to the invoice's lines
+  (shipping, discounts and rounding included) from its review `REFUND_MIXED_RATES`: the review shows each line with what
+  is left of it, the credit notes of the invoice the package did not issue and the last day to credit it; the proposed
+  credit note, at the lines' own VAT rates and treatments, is confirmed by its code and checked again right before the
+  request; once another refund was allocated to lines that changed since, nothing more is allocated (`lines_edited`); `show_lines` pages through an invoice of more lines than the details hold, and `show_credits` through more than 20 credit notes made in efaktura.sk. `CREDIT_NOTE_BLOCKED` (and `CANCEL_SENT_INVOICE` with `blocked`) gets the actions `record_external` (the credit note issued by hand, recorded by aFina's
+  external route with its number) and `check_again`.
 - ACC-12: every credit note is reserved in aFina's correction ledger before it is sent, recorded with its K44 document once
   issued, taken back when proven not sent, and blocked with a code of `refunds.blocked_codes`. New reviews
   `REFUND_CORRECTION_REFUSED` (aFina refused it; nothing sent) and `CREDIT_NOTE_BLOCKED` (efaktura.sk takes no more credit
