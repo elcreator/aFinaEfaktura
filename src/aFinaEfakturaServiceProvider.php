@@ -74,6 +74,7 @@ use Elcreator\aFinaEfaktura\Mappings\EfakturaMappingValidator;
 use Elcreator\aFinaEfaktura\Mappings\MappingTransfer;
 use Elcreator\aFinaEfaktura\Orders\OrderReader;
 use Elcreator\aFinaEfaktura\Payments\PaymentIntents;
+use Elcreator\aFinaEfaktura\Payments\PaymentOrigins;
 use Elcreator\aFinaEfaktura\Payments\PaymentPoster;
 use Elcreator\aFinaEfaktura\Peppol\EfakturaTransport;
 use Elcreator\aFinaEfaktura\Peppol\Eligibility;
@@ -362,6 +363,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             $app->make(OrderReferences::class),
+            new PaymentOrigins(),
         ));
         $this->app->singleton(CancellationStart::class, static fn ($app) => new CancellationStart(
             $app->make(OrderReferences::class),
