@@ -34,7 +34,7 @@ beforeEach(function () {
     efakturaBoot();
     $this->fake = FakeEfaktura::seeded();
     efakturaFreeze($this->fake, '2026-12-08T10:00:00Z');
-    $this->s = efakturaExport($this->fake, ['invoice' => ['scope' => 'all']]);
+    $this->s = efakturaInbound($this->fake, ['invoice' => ['scope' => 'all']]);
     $config = Container::getInstance()['config'];
     (new Consumers($this->s['settings'], fn () => $this->s['delivery']))->register($this->s['subscriptions'], $config, $this->s['connections']->all());
     $this->consumer = RefundsSubscriber::consumerId($this->s['connection']->id());
@@ -223,3 +223,42 @@ it('leaves a delivery alone that is cancelled after the confirmation', function 
     expect((new RefundParks())->rerunIfExpired($this->s['connection']->id(), $this->event->event_id, 'manager:4', 'x'))->toBeFalse()
         ->and(($this->delivery)()->status)->toBe('cancelled');
 });
+
+it('queues the delivery again on the next poll when the worker held it running at the close and buried it after', function () {
+    $code = ($this->propose)();
+    $poll = fn () => efakturaRun(new \Elcreator\aFinaEfaktura\Console\PollCommand(), [], $this->s['connections'], $this->s['poller'], $this->s['inboundQueue'],
+        $this->s['settings'], parks: new RefundParks());
+    // The worker has claimed it: the confirmation's own look after the close finds it running.
+    DB::table('afina_deliveries')->where('consumer_id', $this->consumer)->update(['status' => 'running']);
+
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => $code]);
+
+    expect(DB::table('efaktura_reviews')->where('code', 'REFUND_MIXED_RATES')->value('status'))->toBe('resolved')
+        ->and(($this->delivery)()->status)->toBe('running');
+
+    // Its run read the review still open and parks past the deadline.
+    DB::table('afina_deliveries')->where('consumer_id', $this->consumer)->update(['status' => 'dead', 'error_code' => 'PARKED_EXPIRED']);
+    [$exit] = $poll();
+
+    expect($exit)->toBe(0)
+        ->and(($this->delivery)()->status)->toBe('queued')
+        ->and(($this->delivery)()->park_code)->toBeNull();
+
+    ($this->worker)();
+    $poll();
+    ($this->worker)();
+
+    expect(($this->delivery)()->status)->toBe('succeeded')
+        ->and(($this->credits)())->toHaveCount(1);
+});
+
+it('leaves an expired refund delivery alone on the poll unless its allocation review was closed with a confirmation', function (string $case) {
+    $code = ($this->propose)();
+    $case === 'proposed' || ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => $code]);
+    $dead = ['status' => $case === 'cancelled' ? 'cancelled' : 'dead', 'error_code' => 'PARKED_EXPIRED'] + ($case === 'other_park' ? ['park_code' => 'AWAITING_SENT'] : []);
+    DB::table('afina_deliveries')->where('consumer_id', $this->consumer)->update($dead);
+    $case === 'old' && efakturaTravel($this->fake, RefundParks::RERUN_HOURS * 3600 + 60);
+
+    expect((new RefundParks())->rerunConfirmed(new RefundAllocations(), \Carbon\Carbon::now()->toDateTimeImmutable(), 'efaktura:poll', 'x'))->toBe(0)
+        ->and(($this->delivery)()->status)->toBe($dead['status']);
+})->with(['proposed', 'other_park', 'cancelled', 'old']);

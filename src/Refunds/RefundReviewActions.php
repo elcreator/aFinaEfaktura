@@ -380,7 +380,8 @@ final class RefundReviewActions
         $this->assertDeliveryWaits($row);
         // Closing it, with the confirmation or not at all, wakes the refund parked on it, which issues the credit note.
         $this->allocations->confirm($row, $code, $actor, $this->sign($item), fn () => $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::CONFIRM]));
-        // The worker may have ended the delivery after the check above: bring it back, as nothing else will.
+        // The worker may have ended the delivery after the check above: bring it back. One still running is caught by
+        // efaktura:poll once it ends (RefundParks::rerunConfirmed()).
         ($row->event_id ?? null) === null || $this->parks?->rerunIfExpired($row->connection_id, $row->event_id, $actor, Lang::get('allocation_delivery_rerun_reason'));
 
         return ['action' => self::CONFIRM, 'outcome' => 'confirmed', 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];

@@ -11,6 +11,7 @@ use Elcreator\aFina\Delivery\DeliveryRecord;
 use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFinaEfaktura\Delivery\RefundsSubscriber;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 
 /**
  * How long a refund's delivery has waited for its invoice, read from the kernel's delivery: the package ends the wait
@@ -18,6 +19,9 @@ use Elcreator\aFinaEfaktura\Delivery\RefundsSubscriber;
  */
 final class RefundParks
 {
+    /** Hours after a confirmation in which rerunConfirmed() looks at its delivery: far longer than any worker run. */
+    public const RERUN_HOURS = 48;
+
     public function __construct(private readonly ?DeliveryQueries $deliveries = null, private readonly ?Parking $parking = null,
         private readonly ?DeliveryOperations $operations = null)
     {
@@ -54,6 +58,30 @@ final class RefundParks
             // Run or closed by someone else in between: not ours to undo.
             return false;
         }
+    }
+
+    /**
+     * Queues again each refund delivery the kernel buried as `PARKED_EXPIRED` while parked on its REFUND_MIXED_RATES
+     * review that was then closed with a confirmation: the worker held it `running` when the review closed, and finished
+     * its earlier park past the deadline (ACC-13c). efaktura:poll runs it every minute over the confirmations of the
+     * last RERUN_HOURS. A delivery that expired waiting for anything else, or that someone cancelled, is left alone.
+     *
+     * @return int deliveries queued again
+     */
+    public function rerunConfirmed(RefundAllocations $allocations, \DateTimeImmutable $now, string $actor, string $reason): int
+    {
+        $queued = 0;
+
+        foreach ($allocations->confirmedSince($now->modify('-' . self::RERUN_HOURS . ' hours')) as $row) {
+            $delivery = $this->delivery($row->connection_id, $row->event_id);
+
+            if ($delivery?->park?->code === ReviewRequired::REFUND_MIXED_RATES
+                && $this->rerunIfExpired($row->connection_id, $row->event_id, $actor, $reason)) {
+                $queued++;
+            }
+        }
+
+        return $queued;
     }
 
     /**

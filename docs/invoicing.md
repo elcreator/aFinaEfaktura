@@ -332,7 +332,7 @@ need aFina's refund permission (`afina_refund`):
   nothing changes, when the delivery no longer waits for the review (dead as `PARKED_EXPIRED` after the kernel's
   `delivery.park.max_days`, cancelled, ignored, finished or missing). The message names the delivery: run it again in
   aFina, it parks on the still open review with the proposal kept, and the confirmation then issues the credit note. A
-  parked, queued or retrying delivery passes, as it comes back to the refund by itself. The kernel offers no lock on a delivery, so the worker may still bury it between the check and the close of the review; the confirmation looks again afterwards and queues a `PARKED_EXPIRED` delivery again. The details (`delivery`) show
+  parked, queued or retrying delivery passes, as it comes back to the refund by itself. The kernel offers no lock on a delivery, so the worker may still bury it between the check and the close of the review; the confirmation looks again afterwards and queues a `PARKED_EXPIRED` delivery again. A delivery the worker holds `running` at that moment may still end as `PARKED_EXPIRED` from the run that read the review open: `efaktura:poll` queues it again within a minute, for confirmations of the last 48 hours, when it expired parked on `REFUND_MIXED_RATES` and its allocation is confirmed (one that expired waiting for anything else, or was cancelled, is left alone). The details (`delivery`) show
   the delivery's state beside the deadline: parked since when, due, or ended and to be run again.
 - `remap_lines` (ACC-13ef-remap) is offered when another confirmed refund of the invoice was allocated to lines that
   were edited or reordered in efaktura.sk since. The details (`remap`) show where each of its lines is now, under a

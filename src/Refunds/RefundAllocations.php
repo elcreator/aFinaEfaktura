@@ -39,6 +39,17 @@ final class RefundAllocations
         return self::hydrate($this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('refund_ref', $refundRef)->first());
     }
 
+    /**
+     * The connection and event of each allocation confirmed since `$since` whose refund event is known, oldest first.
+     *
+     * @return list<object{connection_id: string, event_id: string, confirmed_at: string}>
+     */
+    public function confirmedSince(\DateTimeInterface $since): array
+    {
+        return $this->db()->table(self::TABLE)->where('status', self::CONFIRMED)->whereNotNull('event_id')
+            ->where('confirmed_at', '>=', Carbon::instance($since))->orderBy('id')->get(['connection_id', 'event_id', 'confirmed_at'])->all();
+    }
+
     public function forSubject(string $connectionId, string $subject): ?object
     {
         return self::hydrate($this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('review_subject', $subject)->first());
