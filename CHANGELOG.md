@@ -9,7 +9,7 @@ All notable changes to this package are recorded here. The format follows
 
 - ACC-13c: run the package's migrations (new nullable column `efaktura_refund_allocations.event_id`, filled when a
   refund runs). Allocations opened before are not checked against their delivery until their refund runs again.
-- ACC-07ef: nothing to run. With aFina's money ledger tables (`afina_finance_external_origins`) present, posted
+- ACC-07ef: run the package's migrations (new column `efaktura_payment_intents.origin_ref`). With aFina's money ledger tables (`afina_finance_external_origins`) present, posted
   payments are recorded as aFina's exports, and a Finance payment adopted from the same connection is no longer posted
   (`payment_skipped: adopted_from_connection`). Without them nothing changes.
 - ACC-13ef-remap: run the package's migrations (new table `efaktura_refund_line_maps`). Nothing else changes until an
@@ -92,7 +92,8 @@ All notable changes to this package are recorded here. The format follows
 ### Added
 
 - ACC-07ef: export origins of efaktura.sk payments (`PaymentOrigins`): recorded before the POST, confirmed with the
-  payment id (also after recovery or adoption), failed on a refusal; `mayExport()` checked before posting. The
+  payment id (also after recovery or adoption), failed on a refusal; `mayExport()` checked before posting. The Finance payment's uuid goes to the first capture
+  that exports it (one voided before it was sent takes none), and each intent keeps its ref across retries. The
   answer of `GET /invoices/{id}` for payments is written down in docs/efaktura-api-notes.md (unverified).
 - ACC-13ef-remap: an earlier refund allocated to an invoice's lines that were edited or reordered in efaktura.sk since
   no longer forces every later refund of the invoice to be credited by hand. The review offers `remap_lines` when each

@@ -56,6 +56,7 @@ it('ships the §22 migration, the connection flags, organisation locks and payme
         '2026_12_21_200014_create_efaktura_refund_allocations.php',
         '2026_12_22_200015_create_efaktura_refund_line_maps.php',
         '2026_12_22_200016_add_efaktura_refund_allocation_event_id.php',
+        '2026_12_23_200016_add_efaktura_payment_intent_origin_ref.php',
     ]);
 
     ($this->migration)()->up();
@@ -272,4 +273,24 @@ it('adds the create-sent mark in its own migration, which runs twice and rolls b
 
     expect(Schema::hasColumn('efaktura_create_intents', 'create_sent_at'))->toBeFalse()
         ->and(Schema::hasColumn('efaktura_create_intents', 'recipient'))->toBeTrue();
+});
+
+it('adds the origin ref of payment intents, wide enough for a bounded capture ref, harmless twice and reversible', function () {
+    ($this->migration)()->up();
+    (require efakturaPath('database/migrations/2026_12_08_200004_create_efaktura_payment_tables.php'))->up();
+    $origin = require efakturaPath('database/migrations/2026_12_23_200016_add_efaktura_payment_intent_origin_ref.php');
+    $origin->up();
+    $origin->up();
+    $ref = \Elcreator\aFinaEfaktura\Support\Keys::bounded('capture/' . str_repeat('f', 400));
+
+    expect(Schema::hasColumn('efaktura_payment_intents', 'origin_ref'))->toBeTrue()
+        ->and(strlen($ref))->toBe(191)
+        // SQLite keeps no varchar length; MySQL and PostgreSQL do.
+        ->and(file_get_contents(efakturaPath('database/migrations/2026_12_23_200016_add_efaktura_payment_intent_origin_ref.php')))->toContain("string('origin_ref', 191)");
+
+    $origin->down();
+    $origin->down();
+
+    expect(Schema::hasColumn('efaktura_payment_intents', 'origin_ref'))->toBeFalse()
+        ->and(Schema::hasColumn('efaktura_payment_intents', 'finance_payment_id'))->toBeTrue();
 });
