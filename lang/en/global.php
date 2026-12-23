@@ -474,6 +474,7 @@ return [
     'allocation_delivery_ended' => 'Delivery :delivery no longer waits (:status): run it again in aFina before you confirm.',
     'allocation_delivery_none' => 'aFina has no delivery of event :event: run the refund again in aFina before you confirm.',
     'allocation_delivery_unchecked' => 'Not checked in advance whether the refund\'s delivery still waits (it has not run since the update): if it ended in aFina, a confirmation issues nothing until it is run again.',
+    'allocation_delivery_rerun_reason' => 'The refund\'s delivery expired while the allocation was being confirmed: queued again so the credit note is issued.',
     'blocked_evidence_invalid' => 'Give the number of the credit note in efaktura.sk, on one line and at most :max characters.',
     'blocked_issued_on_invalid' => 'Give the day the credit note was issued as YYYY-MM-DD, not in the future.',
     'blocked_record_refused' => 'aFina did not record the credit note (:reason).',

@@ -4,6 +4,8 @@
 
 namespace Elcreator\aFinaEfaktura\Refunds;
 
+use Elcreator\aFina\Delivery\DeliveryException;
+use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Delivery\DeliveryRecord;
 use Elcreator\aFina\Delivery\DeliveryStatus;
@@ -16,7 +18,8 @@ use Elcreator\aFinaEfaktura\Delivery\RefundsSubscriber;
  */
 final class RefundParks
 {
-    public function __construct(private readonly ?DeliveryQueries $deliveries = null, private readonly ?Parking $parking = null)
+    public function __construct(private readonly ?DeliveryQueries $deliveries = null, private readonly ?Parking $parking = null,
+        private readonly ?DeliveryOperations $operations = null)
     {
     }
 
@@ -30,6 +33,27 @@ final class RefundParks
     public function delivery(string $connectionId, string $eventId): ?DeliveryRecord
     {
         return ($this->deliveries ?? new DeliveryQueries())->find(RefundsSubscriber::consumerId($connectionId), $eventId);
+    }
+
+    /**
+     * Queues the delivery again when the kernel's worker buried it as `parked_expired` after the confirmation's check
+     * but before the review closed: nothing else would wake it (ACC-13c). The kernel offers no lock to hold the
+     * delivery meanwhile, so the confirmation looks again once the review is closed.
+     */
+    public function rerunIfExpired(string $connectionId, string $eventId, string $actor, string $reason): bool
+    {
+        $delivery = $this->delivery($connectionId, $eventId);
+
+        if ($delivery === null || $delivery->status !== DeliveryStatus::DEAD || $delivery->errorCode !== 'PARKED_EXPIRED') {
+            return false;
+        }
+
+        try {
+            return ($this->operations ?? new DeliveryOperations())->retryNow($delivery->id, $actor, $reason);
+        } catch (DeliveryException) {
+            // Run or closed by someone else in between: not ours to undo.
+            return false;
+        }
     }
 
     /**

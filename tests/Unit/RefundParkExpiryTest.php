@@ -191,3 +191,35 @@ it('stores no event for a part made without one, so its confirmation is not refu
 
     expect($row->event_id)->toBeNull();
 });
+
+it('queues the delivery again when the worker buried it between the check and the close of the review', function () {
+    $code = ($this->propose)();
+    $buried = false;
+    // The kernel's park expiry lands once the review is being closed.
+    DB::listen(function ($query) use (&$buried) {
+        if (!$buried && str_contains($query->sql, 'efaktura_reviews') && str_starts_with($query->sql, 'update') && in_array('resolved', $query->bindings, true)) {
+            $buried = true;
+            DB::table('afina_deliveries')->where('consumer_id', $this->consumer)->update(['status' => 'dead', 'error_code' => 'PARKED_EXPIRED']);
+        }
+    });
+
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => $code]);
+
+    expect($buried)->toBeTrue()
+        ->and(DB::table('efaktura_reviews')->where('code', 'REFUND_MIXED_RATES')->value('status'))->toBe('resolved')
+        ->and(($this->delivery)()->status)->not->toBe('dead')
+        ->and(($this->credits)())->toBe([]);
+
+    ($this->worker)();
+
+    expect(($this->credits)())->toHaveCount(1);
+});
+
+it('leaves a delivery alone that is cancelled after the confirmation', function () {
+    $code = ($this->propose)();
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => $code]);
+    DB::table('afina_deliveries')->where('consumer_id', $this->consumer)->update(['status' => 'cancelled']);
+
+    expect((new RefundParks())->rerunIfExpired($this->s['connection']->id(), $this->event->event_id, 'manager:4', 'x'))->toBeFalse()
+        ->and(($this->delivery)()->status)->toBe('cancelled');
+});
