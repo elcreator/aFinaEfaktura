@@ -182,6 +182,7 @@ each order:
    sent and confirmed with the efaktura.sk payment id, also when it is recovered after a lost answer or adopted from an
    invoice paid by hand; a refusal marks it failed. aFina therefore never adopts it back. A Finance payment aFina
    adopted from this connection is not posted there again: the receipt says `payment_skipped: adopted_from_connection`.
+   An attempt already in doubt then is looked up first and confirmed if it landed; one that did not is not sent again.
 
 `efaktura:invoice {order} --reason="…"` issues the invoice of one order by hand (the `manual` trigger). With
 `invoice.trigger = on_status`, an order reaching one of `invoice.supply_statuses` is invoiced.
@@ -529,7 +530,7 @@ credited at its next order event, unless a review was raised for it already.
 - One Finance payment that funds several efaktura.sk payments of a connection (captured in parts, or split over several
   orders) is recorded as one export each, as aFina keeps one export per local movement: the first capture that reaches
   the export under the payment's uuid (one voided by a refund before it was sent does not count), the others under
-  their capture's ref. Each keeps its ref across retries. aFina's check whether a shop receipt already crossed to the
+  their capture's ref and invoice (`capture/<fact ref>/invoice/<invoice id>`). Each keeps its ref across retries. aFina's check whether a shop receipt already crossed to the
   connection sees only the one under the uuid; a refused export there still counts as crossed.
 - A payment whose outcome stays in doubt (`IN_DOUBT_AMBIGUOUS`) keeps its export open: aFina's ledger holds an equal
   payment of the order until it is decided, also when a person closes the review without binding one.

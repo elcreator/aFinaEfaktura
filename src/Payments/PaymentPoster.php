@@ -105,13 +105,16 @@ final class PaymentPoster
             return ['payment_id' => $stored->externalId, 'adopted' => false];
         }
 
-        // Sending money back to where aFina adopted it from would count it twice there.
-        if (!$this->origins->mayExport($connection, $capture)) {
+        $paidOn = $capture->paidAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
+        $key = Keys::bounded('afinaefaktura/' . $connection->id() . '/invoice.payment/' . rawurlencode($invoice->id) . '/fact-' . $capture->factRef);
+        $existing = $this->intents->find($connection->id(), $key);
+
+        // Sending money back to where aFina adopted it from would count it twice there. An attempt that may have landed
+        // is recovered first; the send itself looks again.
+        if (($existing === null || ($existing->status === PaymentIntents::FAILED && $existing->paymentId === null)) && !$this->origins->mayExport($connection, $capture)) {
             return ['payment_id' => null, 'adopted' => false, 'skipped' => self::SKIPPED_ADOPTED];
         }
 
-        $paidOn = $capture->paidAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
-        $key = Keys::bounded('afinaefaktura/' . $connection->id() . '/invoice.payment/' . rawurlencode($invoice->id) . '/fact-' . $capture->factRef);
         $intent = $this->intents->claim($connection, $invoice->id, $capture->money->amount_minor, $remaining, $capture->financePaymentId, $currency, $paidOn, $capture->factRef, $key);
 
         if ($intent === null || $intent->status === PaymentIntents::VOID) {
@@ -146,9 +149,10 @@ final class PaymentPoster
         $doubt = null;
         // Set once this run reached the POST: only then does a refusal prove the export made nothing.
         $posted = false;
+        $adopted = false;
         $result = $this->runner->run(
             $request,
-            function () use ($client, $connection, $invoice, $body, $amount, $paidOn, $order, $intent, $remaining, $capture, $operationKey, $currency, &$refused, &$lowered, &$posted): array {
+            function () use ($client, $connection, $invoice, $body, $amount, $paidOn, $order, $intent, $remaining, $capture, $operationKey, $currency, &$refused, &$lowered, &$posted, &$adopted): array {
                 if ($remaining !== null && $capture->financePaymentId !== null) {
                     $left = $this->intents->reprice($intent, $remaining, $capture->financePaymentId);
 
@@ -164,6 +168,12 @@ final class PaymentPoster
                     $refused = new Transient(Transient::UNKNOWN, "Invoice {$invoice->label()} is being cancelled with its order; the payment was not sent.", null, false);
 
                     throw new OperationNotSentException($refused->getMessage());
+                }
+
+                if (!$this->origins->mayExport($connection, $capture)) {
+                    $adopted = true;
+
+                    throw new OperationNotSentException('aFina adopted the Finance payment from this connection; the payment was not sent.');
                 }
 
                 $this->origins->exporting($connection, $order, $capture, $intent, new Money($amount, $currency));
@@ -225,6 +235,14 @@ final class PaymentPoster
             }
 
             return $this->finish($connection, $capture, $intent, $id, (bool) ($result->result['adopted'] ?? false));
+        }
+
+        // Adopted while an earlier attempt was in doubt, and that attempt proved absent: nothing is sent any more.
+        if ($adopted) {
+            $this->origins->failed($connection, $capture, $intent);
+            $this->intents->fail($intent);
+
+            return ['payment_id' => null, 'adopted' => false, 'skipped' => self::SKIPPED_ADOPTED];
         }
 
         // The send ran, so an earlier attempt at the old amount is known to be absent; the next records the new one.
