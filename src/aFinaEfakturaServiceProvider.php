@@ -39,6 +39,7 @@ use Elcreator\aFinaEfaktura\Console\MappingsImportCommand;
 use Elcreator\aFinaEfaktura\Console\OrganizationsCommand;
 use Elcreator\aFinaEfaktura\Console\PollCommand;
 use Elcreator\aFinaEfaktura\Console\RecordCommand;
+use Elcreator\aFinaEfaktura\Console\SettleRefundsCommand;
 use Elcreator\aFinaEfaktura\Console\WebhooksInstallCommand;
 use Elcreator\aFinaEfaktura\Console\WebhooksRotateCommand;
 use Elcreator\aFinaEfaktura\Deadlines\DeadlineWatcher;
@@ -86,6 +87,7 @@ use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
 use Elcreator\aFinaEfaktura\Refunds\RefundParks;
 use Elcreator\aFinaEfaktura\Refunds\SentInvoiceCredits;
+use Elcreator\aFinaEfaktura\Refunds\SettlementBackfill;
 use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
 use Elcreator\aFinaEfaktura\Refunds\CancellationStart;
 use Elcreator\aFinaEfaktura\Refunds\InvoiceVoider;
@@ -476,6 +478,12 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(InvoiceExporter::class),
             new RefundParks($app->make(DeliveryQueries::class), $app->make(Parking::class)),
         ));
+        $this->app->singleton(SettlementBackfill::class, static fn ($app) => new SettlementBackfill(
+            $app->make(CreditNotes::class),
+            $app->make(CreditNoteIssuer::class),
+            $app->make(DocumentQueries::class),
+            $app->make(DeliveryQueries::class),
+        ));
         $this->app->singleton(OriginalFetchJob::class, static fn ($app) => new OriginalFetchJob(
             $app->make(ConnectionRepository::class),
             $app->make(DocumentQueries::class),
@@ -499,7 +507,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
         }
 
         $this->commands([OrganizationsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
-            WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, HoldCommand::class, RecordCommand::class, DeadlinesCommand::class]);
+            WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, HoldCommand::class, RecordCommand::class, DeadlinesCommand::class, SettleRefundsCommand::class]);
 
         if (class_exists(Schedules::class) && KernelSupport::of($this->app)->supported()) {
             Schedules::everyMinute($this->app, 'efaktura:poll');

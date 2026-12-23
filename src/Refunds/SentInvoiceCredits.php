@@ -49,6 +49,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  */
 final class SentInvoiceCredits
 {
+    /** What tells a cancelled order's `refund_ref` from a refund's. */
+    public const REF_PREFIX = 'cancel/';
+
     public function __construct(
         private readonly CreditNoteIssuer $issuer,
         private readonly CreditNotes $notes,
@@ -67,7 +70,7 @@ final class SentInvoiceCredits
     /** The ledger's `refund_ref` of the invoice's full credit note; a refund's ref is URL-encoded, so it never starts so. */
     public static function ref(string $invoiceId): string
     {
-        return 'cancel/' . rawurlencode($invoiceId);
+        return self::REF_PREFIX . rawurlencode($invoiceId);
     }
 
     /**

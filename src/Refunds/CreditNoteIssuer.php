@@ -781,10 +781,11 @@ final class CreditNoteIssuer
     /**
      * Names the refund that returned the money as what settled the row's issued correction, every time the refund is
      * delivered (aFina keeps one per refund). Nothing for a cancelled order's credit note or a refund aFina does not name.
+     * SettlementBackfill does the same for the credit notes recorded before.
      *
      * @return array<string, string> receipt fields (CreditCorrections::settle())
      */
-    private function settleCorrection(Connection $connection, RefundPart $part, CreditNote $row, ?string $correctionId): array
+    public function settleCorrection(Connection $connection, RefundPart $part, CreditNote $row, ?string $correctionId): array
     {
         if ($correctionId === null || $part->cancellation || $part->refundId === null) {
             return [];

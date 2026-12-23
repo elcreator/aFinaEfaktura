@@ -378,6 +378,28 @@ raised, and the credit stays `settlement_due` in aFina for a manager. A cancelle
 `refund_id` (another source, or a site whose minimisation policy for the refunds consumer leaves `/refund_id` out) and a
 credit note efaktura.sk issued with another total get no settlement and stay `settlement_due`.
 
+**Settling earlier credit notes.** A refund's credit note recorded before the package named its refund stays
+`settlement_due` until the refund is delivered again, or until this one-off command settles it by the same rule:
+
+```bash
+php artisan efaktura:refunds:settle {connection}          # dry run: lists them, writes nothing
+php artisan efaktura:refunds:settle {connection} --apply  # settles them
+```
+
+`{connection}` is the connection id or the organisation id. It takes the issued refund credit notes whose correction has
+no settlement at all and reads each refund from aFina's delivery to the connection's refunds consumer; efaktura.sk is
+not called. A cancelled order's credit notes are left out. One it cannot settle is listed with the reason and stays
+`settlement_due`:
+
+| Reason | Why |
+|---|---|
+| `event_missing` | aFina has no delivery of the refund's event to this consumer, or the consumer's view of it cannot be read |
+| `no_refund_id` | The event names no aFina refund: another source, or a minimisation policy without `/refund_id` |
+| `refund_day_unknown` | The consumer's view of the event has no `refunded_at`: deliver the refund again in aFina instead |
+| `refund_not_related`, `refund_exhausted`, `refund_unknown`, … | aFina refused the refund; seen only with `--apply`, as the dry run asks aFina nothing |
+
+Running it again settles nothing twice. Run it again too when a refund was delivered while it ran.
+
 A cancelled or deleted order that has an invoice is decided on the invoice as efaktura.sk shows it now.
 `orders.cancelled_statuses` says which shop statuses mean cancelled: status 9 of sCommerce by default, none of any
 other shop; a published `[]` stays "none". With `orders.cancel_mode = auto` (the default, owner decision of
@@ -492,8 +514,9 @@ credited at its next order event, unless a review was raised for it already.
   A credit note issued before this update has no correction and is counted from its own totals.
 - A blocked credit note stays blocked in the package, holding its amount, also when a person decides in aFina not to
   issue it.
-- A refund's credit note recorded before the settlements were added is settled only if its refund is delivered again;
-  nothing settles the earlier ones by itself.
+- A refund's credit note recorded before the settlements were added is settled when its refund is delivered again or by
+  `efaktura:refunds:settle --apply`, never by itself. The command leaves out blocked credit notes a person recorded by
+  hand: settle those in aFina.
 - The package issues no debit notes, and corrections carry no VAT category and no invoice line: K44 holds the invoice by
   its totals only, so aFina checks the credits of an invoice in total.
 
