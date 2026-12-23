@@ -207,3 +207,63 @@ it('records a capture without a Finance payment under its capture ref', function
 
     expect(array_map(fn (array $r) => [$r[1], $r[3], $r[5]], ($this->origins)()))->toBe([['confirmed', 'capture/fact-1', $outcome->receipt['payment_id']]]);
 });
+
+it('records a later capture under the Finance payment uuid when the first intent was voided before it was sent', function () {
+    $receipt = ($this->issue)();
+    $key = \Elcreator\aFinaEfaktura\Support\Keys::bounded('afinaefaktura/' . $this->s['connection']->id() . '/invoice.payment/' . $receipt['invoice_id'] . '/fact-fact-1');
+    $this->s['intents']->void($this->s['intents']->claim($this->s['connection'], $receipt['invoice_id'], 6050, null, $this->finance, 'EUR', '2026-12-08', 'fact-1', $key));
+
+    $second = ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+    $voided = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+
+    expect($second->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($voided->receipt['payment_id'] ?? null)->toBeNull()
+        ->and(($this->origins)())->toBe([['afina', 'confirmed', 'payment', $this->finance, 'payment', $second->receipt['payment_id'], 6050]])
+        ->and((new ExternalOrigins())->crossed($this->s['connection']->id(), $this->finance))->toBeTrue();
+});
+
+it('keeps the uuid with a capture refused after its POST, which aFina already sees as crossed', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::error(422, 'VALIDATION_ERROR'), 'POST', 'invoices/*/payments');
+    $refused = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+
+    $second = ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+
+    expect($refused->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($second->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->origins)())->toBe([
+            ['afina', 'failed', 'payment', $this->finance, 'payment', '', 6050],
+            ['afina', 'confirmed', 'payment', 'capture/fact-2', 'payment', $second->receipt['payment_id'], 6050],
+        ])
+        ->and((new ExternalOrigins())->crossed($this->s['connection']->id(), $this->finance))->toBeTrue();
+});
+
+it('confirms an export in doubt under the ref it was opened with after another capture of the payment posted', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices/*/payments');
+    $lost = ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+    $first = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    efakturaTravel($this->fake, 400);
+
+    $found = ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+
+    expect([$lost->kind, $first->kind, $found->kind])->toBe([DeliveryOutcome::RETRY, DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and(($this->origins)())->toBe([
+            ['afina', 'confirmed', 'payment', $this->finance, 'payment', $found->receipt['payment_id'], 6050],
+            ['afina', 'confirmed', 'payment', 'capture/fact-1', 'payment', $first->receipt['payment_id'], 6050],
+        ]);
+});
+
+it('reserves an intent\'s origin ref once and answers nothing for an intent that never exported', function () {
+    $receipt = ($this->issue)();
+    $claim = fn (string $fact) => $this->s['intents']->claim($this->s['connection'], $receipt['invoice_id'], 6050, null, $this->finance, 'EUR', '2026-12-08', $fact,
+        \Elcreator\aFinaEfaktura\Support\Keys::bounded('afinaefaktura/' . $this->s['connection']->id() . '/invoice.payment/' . $receipt['invoice_id'] . '/fact-' . $fact));
+    [$a, $b] = [$claim('fact-1'), $claim('fact-2')];
+
+    $none = $this->s['intents']->originRef($b, 'capture/fact-2', false);
+    $first = $this->s['intents']->originRef($b, 'capture/fact-2', true);
+    $other = $this->s['intents']->originRef($a, 'capture/fact-1', true);
+
+    expect([$none, $first, $other, $this->s['intents']->originRef($b, 'capture/fact-2', true), $this->s['intents']->originRef($a, 'capture/fact-1', false)])
+        ->toBe([null, $this->finance, 'capture/fact-1', $this->finance, 'capture/fact-1']);
+});

@@ -21,8 +21,9 @@ use Illuminate\Support\Facades\Schema;
  * and every payment may be posted, as before.
  *
  * The kernel keeps one export per local movement, while one Finance payment may fund several efaktura.sk payments (one
- * per capture and order). The first intent of the connection the payment funds is recorded under the payment's uuid,
- * so aFina's `crossed()` sees it; every other one, and a capture without a Finance payment, under its capture's ref.
+ * per capture and order). The first intent of the connection that exports the payment is recorded under the payment's
+ * uuid, so aFina's `crossed()` sees it; every other one, and a capture without a Finance payment, under its capture's
+ * ref. An intent voided before it was sent takes no ref. The ref is stored on the intent, so its retries keep it.
  */
 final class PaymentOrigins
 {
@@ -63,15 +64,22 @@ final class PaymentOrigins
     /** efaktura.sk made nothing for the attempt. */
     public function failed(Connection $connection, Capture $capture, PaymentIntent $intent): void
     {
-        if ($this->available()) {
-            $this->origins()->failed($connection->environment(), $connection->id(), self::LOCAL_KIND, $this->localRef($capture, $intent));
+        $ref = $this->available() ? $this->intents->originRef($intent, self::captureRef($capture), false) : null;
+
+        if ($ref !== null) {
+            $this->origins()->failed($connection->environment(), $connection->id(), self::LOCAL_KIND, $ref);
         }
     }
 
+    /** Reserves the intent's ref on its first export (PaymentIntents::originRef()). */
     public function localRef(Capture $capture, PaymentIntent $intent): string
     {
-        return $capture->financePaymentId !== null && $this->intents->firstOfPayment($intent->connectionId, $capture->financePaymentId) === $intent->id
-            ? $capture->financePaymentId : Keys::bounded('capture/' . $capture->factRef);
+        return (string) $this->intents->originRef($intent, self::captureRef($capture), true);
+    }
+
+    private static function captureRef(Capture $capture): string
+    {
+        return Keys::bounded('capture/' . $capture->factRef);
     }
 
     private static function organization(Connection $connection): string
