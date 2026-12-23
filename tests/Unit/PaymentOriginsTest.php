@@ -30,6 +30,7 @@ beforeEach(function () {
     $this->finance = '0192a4f0-7c1e-7d3a-9b1e-0000000000a1';
     $this->deliver = fn (array $o = []) => $this->s['delivery']->payment($this->s['connection']->id(), efakturaCaptured($o + ['amount' => 12100, 'factId' => 'fact-1', 'entityId' => $this->finance]));
     $this->payments = fn () => $this->fake->invoice((string) array_values($this->fake->invoices())[0]['id'])['payments'];
+    $this->captureRef = fn (string $fact) => 'capture/' . $fact . '/invoice/' . rawurlencode((string) array_values($this->fake->invoices())[0]['id']);
     $this->origins = fn () => DB::table(ExternalOrigins::TABLE)->orderBy('id')->get()
         ->map(fn ($r) => [$r->origin, $r->state, $r->local_kind, $r->local_ref, $r->remote_kind, $r->remote_id, (int) $r->amount_minor])->all();
 });
@@ -166,7 +167,7 @@ it('keeps one origin per capture when one Finance payment is captured twice', fu
         ->and($first->receipt['payment_id'])->not->toBe($second->receipt['payment_id'])
         ->and(($this->origins)())->toBe([
             ['afina', 'confirmed', 'payment', $this->finance, 'payment', $first->receipt['payment_id'], 6050],
-            ['afina', 'confirmed', 'payment', 'capture/fact-2', 'payment', $second->receipt['payment_id'], 6050],
+            ['afina', 'confirmed', 'payment', ($this->captureRef)('fact-2'), 'payment', $second->receipt['payment_id'], 6050],
         ]);
 });
 
@@ -182,7 +183,7 @@ it('does not let a refusal of one capture close the open export of another of th
         ->and($refused->kind)->not->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->origins)())->toBe([
             ['afina', 'attempt', 'payment', $this->finance, 'payment', '', 6050],
-            ['afina', 'failed', 'payment', 'capture/fact-2', 'payment', '', 6050],
+            ['afina', 'failed', 'payment', ($this->captureRef)('fact-2'), 'payment', '', 6050],
         ]);
 });
 
@@ -205,7 +206,7 @@ it('records a capture without a Finance payment under its capture ref', function
 
     $outcome = ($this->deliver)(['source' => 'shop', 'entityId' => 'ch_1']);
 
-    expect(array_map(fn (array $r) => [$r[1], $r[3], $r[5]], ($this->origins)()))->toBe([['confirmed', 'capture/fact-1', $outcome->receipt['payment_id']]]);
+    expect(array_map(fn (array $r) => [$r[1], $r[3], $r[5]], ($this->origins)()))->toBe([['confirmed', ($this->captureRef)('fact-1'), $outcome->receipt['payment_id']]]);
 });
 
 it('records a later capture under the Finance payment uuid when the first intent was voided before it was sent', function () {
@@ -233,7 +234,7 @@ it('keeps the uuid with a capture refused after its POST, which aFina already se
         ->and($second->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->origins)())->toBe([
             ['afina', 'failed', 'payment', $this->finance, 'payment', '', 6050],
-            ['afina', 'confirmed', 'payment', 'capture/fact-2', 'payment', $second->receipt['payment_id'], 6050],
+            ['afina', 'confirmed', 'payment', ($this->captureRef)('fact-2'), 'payment', $second->receipt['payment_id'], 6050],
         ])
         ->and((new ExternalOrigins())->crossed($this->s['connection']->id(), $this->finance))->toBeTrue();
 });
@@ -250,7 +251,7 @@ it('confirms an export in doubt under the ref it was opened with after another c
     expect([$lost->kind, $first->kind, $found->kind])->toBe([DeliveryOutcome::RETRY, DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
         ->and(($this->origins)())->toBe([
             ['afina', 'confirmed', 'payment', $this->finance, 'payment', $found->receipt['payment_id'], 6050],
-            ['afina', 'confirmed', 'payment', 'capture/fact-1', 'payment', $first->receipt['payment_id'], 6050],
+            ['afina', 'confirmed', 'payment', ($this->captureRef)('fact-1'), 'payment', $first->receipt['payment_id'], 6050],
         ]);
 });
 
@@ -283,3 +284,23 @@ it('keeps the uuid with a capture in doubt when an earlier intent of the payment
         ->and(($this->origins)())->toBe([['afina', 'confirmed', 'payment', $this->finance, 'payment', $found->receipt['payment_id'], 6050]])
         ->and((new ExternalOrigins())->crossed($this->s['connection']->id(), $this->finance))->toBeTrue();
 });
+
+it('gives each intent of one capture its own origin ref when the capture reaches two invoices', function (bool $finance) {
+    $receipt = ($this->issue)();
+    $capture = Capture::fromEvent(efakturaCaptured($finance ? ['factId' => 'fact-2', 'amount' => 6050, 'entityId' => $this->finance]
+        : ['factId' => 'fact-2', 'amount' => 6050, 'source' => 'shop', 'entityId' => 'ch_1']))[0];
+    $claim = fn (string $invoiceId, string $fact) => $this->s['intents']->claim($this->s['connection'], $invoiceId, 6050, null, $capture->financePaymentId, 'EUR', '2026-12-08', $fact,
+        \Elcreator\aFinaEfaktura\Support\Keys::bounded('afinaefaktura/' . $this->s['connection']->id() . '/invoice.payment/' . $invoiceId . '/fact-' . $fact));
+    $exports = new PaymentOrigins($this->s['intents']);
+
+    // With a Finance payment an earlier capture holds its uuid, so both intents below fall back to the capture's ref.
+    if ($finance) {
+        $exports->exported($this->s['connection'], $capture, $claim($receipt['invoice_id'], 'fact-1'), 'pay-0');
+    }
+
+    $exports->exported($this->s['connection'], $capture, $claim($receipt['invoice_id'], 'fact-2'), 'pay-1');
+    $exports->exported($this->s['connection'], $capture, $claim('inv-2', 'fact-2'), 'pay-2');
+    $confirmed = array_map(fn (array $r) => [$r[3], $r[5]], array_slice(($this->origins)(), $finance ? 1 : 0));
+
+    expect($confirmed)->toBe([[($this->captureRef)('fact-2'), 'pay-1'], ['capture/fact-2/invoice/inv-2', 'pay-2']]);
+})->with(['with a Finance payment' => true, 'without one' => false]);
