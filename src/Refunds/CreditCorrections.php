@@ -87,7 +87,14 @@ final class CreditCorrections
             return ['correction' => 'total_mismatch'];
         }
 
-        $correction = $this->correction($connection, $row, $originalId, $reasonCode, $documentId, $credit->issueDate);
+        try {
+            $correction = $this->correction($connection, $row, $originalId, $reasonCode, $documentId, $credit->issueDate);
+        } catch (\InvalidArgumentException) {
+            // aFina 0.1.85 refuses some of these at construction, such as a credit note named as the invoice itself.
+            $this->abandon($connection, $row, $originalId, 'not_recorded');
+
+            return ['correction' => 'invalid'];
+        }
 
         if ($correction === null) {
             return ['correction' => 'lines_unknown'];

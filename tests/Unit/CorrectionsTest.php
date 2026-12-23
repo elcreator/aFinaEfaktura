@@ -213,6 +213,19 @@ it('takes back the reservation when aFina refuses to record the issued credit no
         ->and(array_map(static fn (CorrectionRecord $r) => [$r->status, $r->reasonCode], ($this->position)()->corrections))->toBe([[CorrectionRecord::ABANDONED, 'not_recorded']]);
 });
 
+it('takes back the reservation when the issued credit note cannot be told as a correction', function () {
+    ($this->paid)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices');
+    ($this->refund)();
+    $row = correctionsRow('refund-fact-1');
+    $credit = new IssuedInvoice('cn-1', '1', 'DOB', 'issued', 'credit_note', 'EUR', 12300, 10000, 2300, '2026-13-45', '2026-12-08', null, null, null, null);
+
+    $receipt = (new CreditCorrections())->record($this->s['connection'], $row, ($this->original)(), 'cn-document', $credit, 'refund');
+
+    expect($receipt)->toBe(['correction' => 'invalid'])
+        ->and(array_map(static fn (CorrectionRecord $r) => [$r->status, $r->reasonCode], ($this->position)()->corrections))->toBe([[CorrectionRecord::ABANDONED, 'not_recorded']]);
+});
+
 it('sends nothing when aFina refuses the correction, as another source credited the invoice already', function () {
     ($this->paid)();
     (new CorrectionLedger())->record(new Correction(($this->original)(), 'manager', 'by-hand-1', 'EUR', [new CorrectionLine('23', -2000, -460)],

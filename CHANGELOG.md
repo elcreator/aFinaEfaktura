@@ -57,6 +57,9 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- ACC-12ef-085: an issued credit note that cannot be told to aFina as a correction (aFina 0.1.85 refuses one named
+  as the invoice itself already at construction) takes its reservation back (`not_recorded`) and the refund's
+  delivery finishes, instead of failing with the reservation left open.
 - ACC-13c: confirming a refund allocation (`confirm_credit`) whose delivery the kernel ended as `PARKED_EXPIRED`, or
   that is cancelled or missing, is refused with a message naming the delivery to run again in aFina, instead of
   closing the review and issuing nothing. The review details show the refund delivery's state, so an invoice of 7
