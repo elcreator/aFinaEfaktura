@@ -8,6 +8,7 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\External\ExternalOrigins;
 use Elcreator\aFinaEfaktura\Connections\EfakturaConnections;
 use Elcreator\aFinaEfaktura\Export\Capture;
@@ -27,7 +28,8 @@ use Illuminate\Support\Facades\Schema;
  */
 final class PaymentOrigins
 {
-    public function __construct(private readonly PaymentIntents $intents)
+    /** @param (\Closure(): ?ExternalMoneyLedger)|null $ledger aFina's money ledger, null when it has none; asked only for linkedTo() */
+    public function __construct(private readonly PaymentIntents $intents, private readonly ?\Closure $ledger = null)
     {
     }
 
@@ -69,6 +71,38 @@ final class PaymentOrigins
         if ($ref !== null) {
             $this->origins()->failed($connection->environment(), $connection->id(), self::LOCAL_KIND, $ref);
         }
+    }
+
+    /**
+     * The efaktura.sk payment other than `$paymentId` that aFina adopted as, or linked to, the capture's Finance payment.
+     * aFina tells the Finance payment of a remote id but not the reverse, so only the payments a reading of the invoice
+     * listed can be found; null for any other, and with an aFina whose ledger cannot be asked.
+     *
+     * @param array<array-key, mixed> $listed the invoice's `payments` as efaktura.sk lists them
+     */
+    public function linkedTo(Connection $connection, Capture $capture, string $paymentId, array $listed): ?string
+    {
+        $ledger = $this->ledger === null || $this->mayExport($connection, $capture) ? null : ($this->ledger)();
+
+        if ($ledger === null || !method_exists($ledger, 'find')) {
+            return null;
+        }
+
+        foreach ($listed as $payment) {
+            $id = is_array($payment) && is_scalar($payment['id'] ?? null) ? (string) $payment['id'] : '';
+
+            if ($id === '' || $id === $paymentId) {
+                continue;
+            }
+
+            $movement = $ledger->find($connection->environment(), $connection->id(), self::organization($connection), self::REMOTE_KIND, $id);
+
+            if ($movement?->state === ExternalMoneyLedger::ADOPTED && $movement->paymentId === $capture->financePaymentId) {
+                return $id;
+            }
+        }
+
+        return null;
     }
 
     /** Reserves the intent's ref on its first export (PaymentIntents::originRef()). */

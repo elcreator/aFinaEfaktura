@@ -18,6 +18,7 @@ use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
 use Elcreator\aFina\Jobs\TaskQueue;
@@ -366,7 +367,8 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             $app->make(OrderReferences::class),
-            new PaymentOrigins($app->make(PaymentIntents::class)),
+            new PaymentOrigins($app->make(PaymentIntents::class), static fn (): ?ExternalMoneyLedger => $app->bound(ExternalMoneyLedger::class) ? $app->make(ExternalMoneyLedger::class) : null),
+            $app->make(ReviewQueue::class),
         ));
         $this->app->singleton(CancellationStart::class, static fn ($app) => new CancellationStart(
             $app->make(OrderReferences::class),
@@ -461,6 +463,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(OrderReader::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            $app->make(ReviewQueue::class),
         ));
         $this->app->singleton(CreditNotes::class, static fn () => new CreditNotes());
         $this->app->singleton(CreditNoteIssuer::class, static fn ($app) => new CreditNoteIssuer(

@@ -25,6 +25,7 @@ use Elcreator\aFinaEfaktura\Orders\OrderReader;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Peppol\SendWindow;
 use Elcreator\aFinaEfaktura\Peppol\Transport;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Clock;
 use Elcreator\aFinaEfaktura\Support\Settings;
 
@@ -64,6 +65,7 @@ final class SentInvoiceCredits
         private readonly OrderReader $orders,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly ?ReviewQueue $reviews = null,
     ) {
     }
 
@@ -127,6 +129,7 @@ final class SentInvoiceCredits
 
         try {
             $original = (array) $client->get('invoices/' . rawurlencode($invoice->id))->data;
+            $this->reviews?->paymentsRead($connection->id(), $invoice->id, $original);
             $current = IssuedInvoice::fromApi($original, $invoice->currency);
 
             if ($current->status === 'cancelled' || $current->status === 'paid') {

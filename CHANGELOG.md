@@ -99,6 +99,10 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- ACC-07ef-dup: the review `PAYMENT_LANDED_TWICE` when a payment whose answer was lost turns out to have landed in
+  efaktura.sk while aFina's money ledger links its Finance payment to another payment of the invoice. It names both
+  payments, is raised once per pair and closes by itself when a later reading of the invoice lists only one of them.
+  The delivery ends as before, nothing is deleted in efaktura.sk and no request is added.
 - ACC-12ef-c: `efaktura:refunds:settle {connection} [--apply]` settles in aFina's correction ledger the refund credit notes
   recorded before the package named their refund, from the refund's event in aFina's delivery. A dry run by default; what
   cannot be settled is listed with the reason. efaktura.sk is not called.

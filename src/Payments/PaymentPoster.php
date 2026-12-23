@@ -30,6 +30,7 @@ use Elcreator\aFinaEfaktura\Export\Capture;
 use Elcreator\aFinaEfaktura\Export\OrderReferences;
 use Elcreator\aFinaEfaktura\Http\EfakturaClient;
 use Elcreator\aFinaEfaktura\Invoice\IssuedInvoice;
+use Elcreator\aFinaEfaktura\Review\ReviewQueue;
 use Elcreator\aFinaEfaktura\Support\Clock;
 use Elcreator\aFinaEfaktura\Support\Keys;
 use Elcreator\aFinaEfaktura\Support\Settings;
@@ -55,7 +56,8 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * Each payment is recorded as aFina's export (PaymentOrigins) before the POST, confirmed with its id once known (also
  * when recovered or adopted), and failed when a refusal proved nothing was written; an attempt in doubt stays open, so
  * aFina's ledger holds an equal payment until it is decided. A Finance payment adopted from this connection is not
- * posted (`skipped: adopted_from_connection`).
+ * posted (`skipped: adopted_from_connection`). When an attempt in doubt landed although its Finance payment is linked
+ * to another payment of the invoice by now, the review PAYMENT_LANDED_TWICE names both; the delivery ends as usual.
  */
 final class PaymentPoster
 {
@@ -80,6 +82,7 @@ final class PaymentPoster
         private readonly Clock $clock,
         private readonly OrderReferences $orders,
         ?PaymentOrigins $origins = null,
+        private readonly ?ReviewQueue $reviews = null,
     ) {
         $this->origins = $origins ?? new PaymentOrigins($intents);
     }
@@ -221,8 +224,8 @@ final class PaymentPoster
                     throw new OperationNotSentException($e->getMessage());
                 }
             },
-            function (OperationContext $context) use ($connection, $client, $invoice, $amount, $paidOn, &$doubt): Recovery {
-                return $this->recover($connection, $client, $invoice->id, $amount, $paidOn, $context, $doubt);
+            function (OperationContext $context) use ($connection, $client, $invoice, $capture, $amount, $paidOn, &$doubt): Recovery {
+                return $this->recover($connection, $client, $invoice->id, $capture, $amount, $paidOn, $context, $doubt);
             },
         );
 
@@ -232,6 +235,11 @@ final class PaymentPoster
             if (!$this->intents->bind($intent, $id)) {
                 throw new ReviewRequired(ReviewRequired::IN_DOUBT_AMBIGUOUS, "efaktura.sk payment {$id} on invoice {$invoice->label()} is bound to another capture already; this capture's payment is not known.",
                     BuyerPayload::subjectKey($order), ['invoice_id' => $invoice->id, 'payment_ids' => [$id]]);
+            }
+
+            // Before the reference: once it exists, a redelivery returns early and would never tell.
+            if (is_string($result->result['linked'] ?? null)) {
+                $this->landedTwice($connection, $order, $intent, $id, $result->result['linked']);
             }
 
             return $this->finish($connection, $capture, $intent, $id, (bool) ($result->result['adopted'] ?? false));
@@ -299,8 +307,21 @@ final class PaymentPoster
         return ['payment_id' => $paymentId, 'adopted' => $adopted];
     }
 
+    /** Raised once per pair, also after it was closed; nothing is deleted in efaktura.sk. */
+    private function landedTwice(Connection $connection, OrderSnapshot $order, PaymentIntent $intent, string $paymentId, string $linked): void
+    {
+        $ids = [$paymentId, $linked];
+        sort($ids, SORT_STRING);
+        $subject = ReviewQueue::subject(BuyerPayload::subjectKey($order) . ':payments:' . implode('+', $ids));
+
+        if ($this->reviews !== null && !$this->reviews->raised($connection->id(), ReviewRequired::PAYMENT_LANDED_TWICE, $subject)) {
+            $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::PAYMENT_LANDED_TWICE, $subject, ['order_id' => $order->localId,
+                'invoice_id' => $intent->invoiceId, 'payment_ids' => $ids, 'amount_minor' => $intent->amountMinor, 'paid_on' => $intent->paidOn]);
+        }
+    }
+
     /** @param list<array<string, mixed>>|null $doubt set to the candidates when they cannot be told apart after the window */
-    private function recover(Connection $connection, EfakturaClient $client, string $invoiceId, int $amount, string $paidOn, OperationContext $context, ?array &$doubt): Recovery
+    private function recover(Connection $connection, EfakturaClient $client, string $invoiceId, Capture $capture, int $amount, string $paidOn, OperationContext $context, ?array &$doubt): Recovery
     {
         $sent = $context->lastDispatchedAt ?? $context->createdAt;
         $margin = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
@@ -311,7 +332,7 @@ final class PaymentPoster
         }
 
         try {
-            [$candidates, $listed] = $this->candidates($connection, $client, $invoiceId, $amount, $paidOn);
+            [$candidates, $listed, $payments] = $this->candidates($connection, $client, $invoiceId, $amount, $paidOn);
         } catch (EfakturaException $e) {
             return Recovery::inconclusive($e->errorCode);
         }
@@ -332,7 +353,11 @@ final class PaymentPoster
         $unknown = array_values(array_filter($candidates, static fn (array $p) => $created($p) === null || ($until !== null && $created($p) > $until)));
 
         if (count($inWindow) === 1 && $unknown === []) {
-            return Recovery::found(['id' => (string) $inWindow[0]['id'], 'adopted' => true]);
+            $id = (string) $inWindow[0]['id'];
+            // Kept in the operation's result, so a worker that stops before the review is raised still raises it.
+            $linked = $this->origins->linkedTo($connection, $capture, $id, $payments);
+
+            return Recovery::found(['id' => $id, 'adopted' => true] + ($linked === null ? [] : ['linked' => $linked]));
         }
 
         if ($inWindow === [] && $unknown === []) {
@@ -346,16 +371,17 @@ final class PaymentPoster
 
     /**
      * Payments on the invoice of the amount and date that no intent holds, by id, and whether the invoice lists its
-     * payments at all.
+     * payments at all; then all it lists.
      *
-     * @return array{0: list<array<string, mixed>>, 1: bool}
+     * @return array{0: list<array<string, mixed>>, 1: bool, 2: array<array-key, mixed>}
      */
     private function candidates(Connection $connection, EfakturaClient $client, string $invoiceId, int $amount, string $paidOn): array
     {
         $invoice = $client->get('invoices/' . rawurlencode($invoiceId))->data;
+        $this->reviews?->paymentsRead($connection->id(), $invoiceId, $invoice);
 
         if (!is_array($invoice['payments'] ?? null)) {
-            return [[], false];
+            return [[], false, []];
         }
 
         $currency = is_string($invoice['currency'] ?? null) ? strtoupper($invoice['currency']) : '';
@@ -366,7 +392,7 @@ final class PaymentPoster
             && IssuedInvoice::minor($p['amount'] ?? null, $currency) === $amount));
         usort($payments, static fn (array $a, array $b) => strcmp((string) $a['id'], (string) $b['id']));
 
-        return [$payments, true];
+        return [$payments, true, $invoice['payments']];
     }
 
     /** @param list<array<string, mixed>> $candidates */

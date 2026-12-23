@@ -398,6 +398,34 @@ final class ReviewQueue
         return $raised;
     }
 
+    /**
+     * An invoice was read from efaktura.sk: closes its PAYMENT_LANDED_TWICE items of which it lists only one payment now.
+     * A reading without `payments`, or with neither of the two, proves nothing and closes nothing.
+     *
+     * @param array<array-key, mixed> $invoice as efaktura.sk answered it
+     */
+    public function paymentsRead(string $connectionId, string $invoiceId, array $invoice): void
+    {
+        if (!is_array($invoice['payments'] ?? null) || $invoice['payments'] === []) {
+            return;
+        }
+
+        $listed = array_map(static fn ($p) => is_array($p) && is_scalar($p['id'] ?? null) ? (string) $p['id'] : '', $invoice['payments']);
+        $rows = $this->table()->where(['connection_id' => $connectionId, 'code' => ReviewRequired::PAYMENT_LANDED_TWICE, 'open_marker' => true])->get();
+
+        foreach ($rows->map(static fn (object $row) => self::hydrate($row)) as $item) {
+            if (($item->details['invoice_id'] ?? null) !== $invoiceId || count(array_intersect($item->details['payment_ids'] ?? [], $listed)) !== 1) {
+                continue;
+            }
+
+            try {
+                $this->resolve($item->id, aFinaEfakturaServiceProvider::SOURCE, 'efaktura.sk lists only one of the two payments now.', ['action' => 'payment_removed', 'invoice_id' => $invoiceId]);
+            } catch (\RuntimeException) {
+                // Closed by someone else meanwhile.
+            }
+        }
+    }
+
     /** @return list<ReviewItem> open items about one subject, such as an order */
     public function openFor(string $connectionId, string $subjectKey): array
     {

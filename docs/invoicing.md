@@ -183,6 +183,10 @@ each order:
    invoice paid by hand; a refusal marks it failed. aFina therefore never adopts it back. A Finance payment aFina
    adopted from this connection is not posted there again: the receipt says `payment_skipped: adopted_from_connection`.
    An attempt already in doubt then is looked up first and confirmed if it landed; one that did not is not sent again.
+   When it landed and aFina's ledger links the same Finance payment to another payment of the invoice, one receipt is
+   counted there twice: the review `PAYMENT_LANDED_TWICE` names both efaktura.sk payments, the invoice, the amount and
+   the day. The delivery ends as usual and the package deletes nothing in efaktura.sk. See
+   [the review queue](webhooks-and-review.md#review-queue).
 
 `efaktura:invoice {order} --reason="…"` issues the invoice of one order by hand (the `manual` trigger). With
 `invoice.trigger = on_status`, an order reaching one of `invoice.supply_statuses` is invoiced.
@@ -549,6 +553,11 @@ credited at its next order event, unless a review was raised for it already.
   reported to aFina's money ledger: whether efaktura.sk lists them with an id is not verified, and a paid status or an
   `invoice.paid` webhook is no money. Such money is reported in aFina with the evidence basis (`ExternalMoneyLedger`,
   aFina's docs/external-money.md), never from the invoice's status.
+- `PAYMENT_LANDED_TWICE` finds the other payment only on the same invoice, in the reading that recovers the attempt: aFina
+  tells which Finance payment a remote payment stands for, but not the reverse. When the linked payment is on another
+  invoice, was reported to the ledger with an allocation id, or was linked only after the recovery, nothing is opened.
+  With an aFina without the money ledger nothing is checked. When both payments have the same amount and day and both
+  fit the attempt's time, the review is `IN_DOUBT_AMBIGUOUS`, as before, which names both too.
 - Payments posted before this update have no export origin; aFina's ledger does not see them as the package's own.
 - One Finance payment that funds several efaktura.sk payments of a connection (captured in parts, or split over several
   orders) is recorded as one export each, as aFina keeps one export per local movement: the first capture that reaches

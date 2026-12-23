@@ -175,6 +175,7 @@ final class CreditNoteIssuer
 
         if ($fresh) {
             $original = (array) $client->get('invoices/' . rawurlencode($invoice->id))->data;
+            $this->reviews->paymentsRead($connection->id(), $invoice->id, $original);
             $row = $this->reserve($connection, $part, $invoice, $original, $subjectKey, $client);
 
             if (!$row instanceof CreditNote) {
