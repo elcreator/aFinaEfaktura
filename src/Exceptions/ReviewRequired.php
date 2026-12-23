@@ -35,6 +35,8 @@ final class ReviewRequired extends EfakturaException
     public const ISSUE_DATE_TOO_OLD = 'ISSUE_DATE_TOO_OLD';
     public const ORIGINAL_MISSING = 'ORIGINAL_MISSING';
     public const ALREADY_PAID = 'ALREADY_PAID';
+    /** One Finance payment stands for two efaktura.sk payments: the package's own and one aFina linked to it meanwhile. */
+    public const PAYMENT_LANDED_TWICE = 'PAYMENT_LANDED_TWICE';
     public const DOCUMENT_CHANGED_AFTER_ISSUE = 'DOCUMENT_CHANGED_AFTER_ISSUE';
 
     // Inbound: webhooks and polling (EF06).

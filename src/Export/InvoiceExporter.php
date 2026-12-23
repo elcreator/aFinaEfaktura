@@ -738,7 +738,9 @@ final class InvoiceExporter
             return $invoice;
         }
 
-        $read = IssuedInvoice::fromApi($client->get('invoices/' . rawurlencode($invoice->id))->data, $invoice->currency, $invoice->adopted);
+        $data = $client->get('invoices/' . rawurlencode($invoice->id))->data;
+        $this->reviews->paymentsRead($connection->id(), $invoice->id, $data);
+        $read = IssuedInvoice::fromApi($data, $invoice->currency, $invoice->adopted);
         $missing = array_keys(array_filter(['issue_date' => $read->issueDate === null, 'delivery_date' => $read->deliveryDate === null]));
 
         if ($read->id !== $invoice->id || $missing !== []) {

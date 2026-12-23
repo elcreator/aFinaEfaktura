@@ -671,7 +671,9 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     });
     $s['issuer'] = new \Elcreator\aFinaEfaktura\Invoice\InvoiceIssuer($s['runner'], $s['createIntents'], $s['settings'], $s['clock'], $s['reviews']);
     $s['sender'] = new \Elcreator\aFinaEfaktura\Peppol\PeppolSender($s['runner'], $s['transport'], $s['window'], $s['recorder'], $s['quota'], $s['reviews'], $s['settings'], $s['clock'], $s['orderRefs']);
-    $s['poster'] = new \Elcreator\aFinaEfaktura\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock'], $s['orderRefs']);
+    $s['poster'] = new \Elcreator\aFinaEfaktura\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock'], $s['orderRefs'],
+        new \Elcreator\aFinaEfaktura\Payments\PaymentOrigins($s['intents'], static fn () => $app->make(\Elcreator\aFina\Finance\External\ExternalMoneyLedger::class,
+            ['payments' => new \Elcreator\aFina\Finance\Internal\InternalPayments($app->make(\Elcreator\aFina\Finance\ProviderRegistry::class), $s['publisher'])])), $s['reviews']);
     $s['reader'] = new \Elcreator\aFinaEfaktura\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);
     $holder = new \ArrayObject(['finance' => []]);
     $s['financeHolder'] = $holder;
@@ -693,7 +695,7 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     $s['voider'] = new \Elcreator\aFinaEfaktura\Refunds\InvoiceVoider($s['runner'], $s['orderRefs'], $s['reader'], $s['issuer'], $s['recorder'], $s['transport'], $s['intents'], $s['creditNotes'],
         $s['reviews'], $s['settings'], $s['clock'], static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'], $s['cancellationStart']);
     $s['sentCredits'] = new \Elcreator\aFinaEfaktura\Refunds\SentInvoiceCredits($s['credits'], $s['creditNotes'], $s['orderRefs'], $s['voider'], $s['recorder'], $s['sender'], $s['transport'],
-        $s['window'], $s['reader'], $s['settings'], $s['clock']);
+        $s['window'], $s['reader'], $s['settings'], $s['clock'], $s['reviews']);
     $s['delivery'] = new \Elcreator\aFinaEfaktura\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaEfaktura\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['credits'],
         new \Elcreator\aFinaEfaktura\Refunds\OrderCancellations($s['orderRefs'], $s['reviews'], $s['voider'], $s['sentCredits'], $s['settings'], $s['cancellationStart']));

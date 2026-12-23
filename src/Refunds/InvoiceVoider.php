@@ -139,6 +139,7 @@ final class InvoiceVoider
                     }
 
                     $current = (array) $client->get($path)->data;
+                    $this->reviews->paymentsRead($connection->id(), $invoice->id, $current);
                     $status = (string) ($current['status'] ?? '');
 
                     if ($status === 'cancelled') {
@@ -180,7 +181,7 @@ final class InvoiceVoider
 
                 return self::cancelled($answer);
             },
-            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $path, $context),
+            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $invoice->id, $path, $context),
         );
 
         if ($result->succeeded()) {
@@ -351,13 +352,15 @@ final class InvoiceVoider
         return $this->start->isNew($connection, $order) ? null : CancellationStart::REASON;
     }
 
-    private function recover(Connection $connection, EfakturaClient $client, string $path, OperationContext $context): Recovery
+    private function recover(Connection $connection, EfakturaClient $client, string $invoiceId, string $path, OperationContext $context): Recovery
     {
         try {
             $current = (array) $client->get($path)->data;
         } catch (EfakturaException $e) {
             return Recovery::inconclusive($e->errorCode);
         }
+
+        $this->reviews->paymentsRead($connection->id(), $invoiceId, $current);
 
         if (($current['status'] ?? null) === 'cancelled') {
             return Recovery::found(self::cancelled($current));

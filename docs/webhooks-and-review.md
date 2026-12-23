@@ -72,6 +72,11 @@ for an invoice in vain (`REFUND_NO_INVOICE`) shows the amount in minor units; is
 hand and resolve the item. If the order is invoiced later, no credit note is issued automatically; a review
 `REFUND_INVOICE_APPEARED` is raised once for that refund when the invoice is recorded in aFina, so that it is not
 missed, also when the first review is closed.
+`PAYMENT_LANDED_TWICE` names two payments of one invoice that stand for one payment in aFina. Compare them with the bank
+statement and delete the extra one in efaktura.sk if the money came once. The item closes by itself the next time the
+package reads the invoice for another reason (a payment in doubt, a refund, a cancelled order) and exactly one of the
+two is listed; it makes no request of its own for that, so resolve it by hand if you do not want to wait. A pair
+is reported once: closed by a person or by itself, it is not opened again.
 `PEPPOL_NO_RECIPIENT` holds are never resolved or dismissed: they close only through an action, which records the
 decision on the order. The Reviews tab (and an agent through aFina's MCP tools) offers the same
 actions as `efaktura:hold`, with the operator and the reason:

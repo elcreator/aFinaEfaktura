@@ -103,6 +103,7 @@ final class OrderCancellations
         }
 
         $current = (array) $client->get('invoices/' . rawurlencode($invoice->id))->data;
+        $this->reviews->paymentsRead($connection->id(), $invoice->id, $current);
         $status = (string) ($current['status'] ?? '');
 
         if ($status === 'cancelled') {
