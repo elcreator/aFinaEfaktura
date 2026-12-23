@@ -83,6 +83,21 @@ final class CreditNotes
         });
     }
 
+    /**
+     * The issued credit notes of refunds that are recorded in aFina, oldest first; none of a cancelled order.
+     *
+     * @return \Generator<int, CreditNote>
+     */
+    public function issuedForRefunds(Connection $connection): \Generator
+    {
+        $rows = $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('status', self::CREATED)
+            ->whereNotNull('document_id')->where('refund_ref', 'not like', SentInvoiceCredits::REF_PREFIX . '%')->lazyById(200);
+
+        foreach ($rows as $row) {
+            yield CreditNote::hydrate($row);
+        }
+    }
+
     public function created(CreditNote $row, IssuedInvoice $credit): void
     {
         $this->update($row, ['status' => self::CREATED, 'credit_note_id' => $credit->id, 'credit_note' => json_encode($credit->toArray(), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),

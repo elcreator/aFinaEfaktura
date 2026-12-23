@@ -370,6 +370,12 @@ return [
     'console_record_applied' => 'Recorded :dimension: :status on document :document at :at.',
     'console_record_stale' => 'Kept :dimension: :status on document :document at :at in its history only: the document holds a later state.',
     'console_deadlines_done' => 'Checked the deadlines of :connections connections; :raised reviews raised.',
+    'console_settle_would' => 'Credit note :number (:amount) would be settled by refund :refund.',
+    'console_settle_settled' => 'Credit note :number (:amount) is settled by refund :refund.',
+    'console_settle_left' => 'Credit note :number (:amount) stays to be settled in aFina: :reason.',
+    'console_settle_dry' => 'Dry run, nothing was written: :settled to settle, :left to stay as they are. aFina checks each refund only with --apply.',
+    'console_settle_done' => 'Settled :settled credit notes; :left stay as they are.',
+    'console_settle_unsupported' => 'This aFina records no settlements of corrections; update it first.',
 
     // Refunds and cancelled orders (EF08, spec §13).
     'line_refund' => 'Refund',

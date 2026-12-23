@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-12ef-c: optional, once per connection: `efaktura:refunds:settle {connection}` lists the refund credit notes recorded
+  before ACC-12ef-b that aFina still shows as `settlement_due`; `--apply` settles them.
 - ACC-13c: run the package's migrations (new nullable column `efaktura_refund_allocations.event_id`, filled when a
   refund runs). Allocations opened before are not checked against their delivery until their refund runs again.
 - ACC-07ef: run the package's migrations (new column `efaktura_payment_intents.origin_ref`). With aFina's money ledger tables (`afina_finance_external_origins`) present, posted
@@ -97,6 +99,9 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- ACC-12ef-c: `efaktura:refunds:settle {connection} [--apply]` settles in aFina's correction ledger the refund credit notes
+  recorded before the package named their refund, from the refund's event in aFina's delivery. A dry run by default; what
+  cannot be settled is listed with the reason. efaktura.sk is not called.
 - ACC-07ef: export origins of efaktura.sk payments (`PaymentOrigins`): recorded before the POST, confirmed with the
   payment id (also after recovery or adoption), failed on a refusal; `mayExport()` checked before a new export and again at the send, after an attempt in doubt is
   recovered. The Finance payment's uuid goes to the first capture that exports it (one voided before it was sent takes

@@ -119,7 +119,7 @@ final class CreditCorrections
      */
     public function settle(string $correctionId, string $refundId, int $amountMinor, string $currency, ?string $settledOn, string $actor = self::SOURCE): array
     {
-        if (!($this->settles ?? (class_exists(Settlement::class) && method_exists($this->ledger, 'settle')))) {
+        if (!$this->settles()) {
             return ['settlement' => 'unsupported'];
         }
 
@@ -130,6 +130,12 @@ final class CreditCorrections
         } catch (\InvalidArgumentException) {
             return ['settlement' => 'invalid'];
         }
+    }
+
+    /** Whether this aFina records settlements. */
+    public function settles(): bool
+    {
+        return $this->settles ?? (class_exists(Settlement::class) && method_exists($this->ledger, 'settle'));
     }
 
     /** Takes back the row's reservation, when it holds one still pending. */
