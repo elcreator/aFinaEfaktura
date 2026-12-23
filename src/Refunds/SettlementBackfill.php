@@ -95,7 +95,8 @@ final class SettlementBackfill
     }
 
     /**
-     * The refund parts of the wanted refs; one that names its refund wins over another event of the same fact.
+     * The refund parts of the wanted refs. Of the events of one fact, one that names its refund wins, and among those
+     * one that tells the refund's day.
      *
      * @param array<array-key, mixed> $wanted by ref
      * @return array<array-key, array{0: RefundPart, 1: bool}> by ref, with whether the event tells the refund's day
@@ -110,8 +111,10 @@ final class SettlementBackfill
 
             foreach ($page as $delivery) {
                 foreach (self::partsOf($delivery) as $part) {
-                    if (isset($wanted[$part->ref]) && ($found[$part->ref][0] ?? null)?->refundId === null) {
-                        $found[$part->ref] = [$part, self::refundedAt($delivery) !== null];
+                    $candidate = [$part, self::refundedAt($delivery) !== null];
+
+                    if (isset($wanted[$part->ref]) && (!isset($found[$part->ref]) || self::rank(...$candidate) > self::rank(...$found[$part->ref]))) {
+                        $found[$part->ref] = $candidate;
                     }
                 }
             }
@@ -120,6 +123,11 @@ final class SettlementBackfill
                 return $found;
             }
         }
+    }
+
+    private static function rank(RefundPart $part, bool $dayKnown): int
+    {
+        return ($part->refundId === null ? 0 : 2) + (int) $dayKnown;
     }
 
     /** @return list<RefundPart> none when the event cannot be read */

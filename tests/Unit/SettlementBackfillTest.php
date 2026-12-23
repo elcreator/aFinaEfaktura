@@ -161,6 +161,23 @@ it('lists what it cannot settle with the reason and leaves it due', function (st
         ->and(($this->due)())->toBeTrue();
 })->with(['event_missing', 'no_refund_id', 'refund_day_unknown', 'refund_not_related', 'refund_exhausted', 'refund_unknown']);
 
+it('settles from the event that both names the refund and tells its day, whichever was delivered first', function (bool $datedFirst) {
+    efakturaFinanceRefund(ACC12C_REFUND);
+    $dated = ($this->refunded)(['refundId' => ACC12C_REFUND]);
+    $payload = $dated->payload;
+    unset($payload['refunded_at']);
+    $undated = efakturaRefunded(['payload' => $payload]);
+
+    foreach ($datedFirst ? [$dated, $undated] : [$undated, $dated] as $event) {
+        ($this->deliver)($event);
+    }
+
+    [, $out] = ($this->run)(['--apply' => true]);
+
+    expect($out)->toContain('is settled by refund ' . ACC12C_REFUND, 'Settled 1 credit notes; 0 stay')
+        ->and(($this->rows)())->toEqual([[Settlement::REFUND, ACC12C_REFUND, 12300, 'EUR', '2026-12-08', 'efaktura']]);
+})->with(['dated first' => true, 'undated first' => false]);
+
 it('leaves alone a credit note settled by hand and a cancelled order\'s', function (string $case) {
     efakturaFinanceRefund(ACC12C_REFUND);
     ($this->deliver)(($this->refunded)(['refundId' => ACC12C_REFUND]));
