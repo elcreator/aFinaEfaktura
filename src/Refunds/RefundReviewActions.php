@@ -5,6 +5,8 @@
 namespace Elcreator\aFinaEfaktura\Refunds;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Delivery\DeliveryRecord;
+use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Documents\Corrections\Correction;
 use Elcreator\aFina\Documents\Corrections\CorrectionException;
 use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
@@ -28,7 +30,8 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *   credit note's lines are proposed under a short code and the review stays open;
  * - `confirm_credit`: confirms the proposal of that code, checked again against the other refunds of the invoice; the
  *   review is resolved and the refund, parked on it, issues the credit note after checking it against the invoice once
- *   more. A second confirmation finds nothing to confirm.
+ *   more. A second confirmation finds nothing to confirm. It is refused while the refund's delivery no longer waits
+ *   (ended `PARKED_EXPIRED`, cancelled, missing): it must be run again in aFina first, and parks on the review again.
  * - `remap_lines` (ACC-13ef-remap): another refund of the invoice was confirmed on lines edited or reordered since; the
  *   details show where each of its lines is now, under a short code, when every one has a single line alike. Without a
  *   code it only shows that code; with it the mapping is stored, beside the earlier allocation, and the review stays
@@ -53,8 +56,8 @@ final class RefundReviewActions
 
     public const CODES = [ReviewRequired::REFUND_MIXED_RATES, ReviewRequired::CREDIT_NOTE_BLOCKED, ReviewRequired::CANCEL_SENT_INVOICE];
     public const EVIDENCE_MAX = 120;
-    /** Invoice lines that always fit the 20 details aFina shows next to a refund's own facts; more are paged by SHOW_LINES. */
-    public const LINES_FIT = 7;
+    /** Invoice lines that always fit the 20 details aFina shows next to a refund's own facts and its delivery; more are paged by SHOW_LINES. */
+    public const LINES_FIT = 6;
     /** External credit notes one detail shows (`invoice_ids`, as ReviewQueue keeps at most 20); more are paged by SHOW_CREDITS. */
     public const CREDITS_PAGE = 20;
     /** aFina shows a detail up to this many bytes: a mapping is offered only when it shows whole. */
@@ -73,6 +76,8 @@ final class RefundReviewActions
         private readonly CorrectionLedger $ledger = new CorrectionLedger(),
         private readonly CorrectionQueries $queries = new CorrectionQueries(),
         private ?CreditCorrections $corrections = null,
+        // Null: the refund's delivery is not checked before a confirmation (refunds run outside the kernel's worker).
+        private readonly ?RefundParks $parks = null,
     ) {
         $this->corrections ??= new CreditCorrections($this->ledger, $this->queries);
     }
@@ -167,6 +172,12 @@ final class RefundReviewActions
         }
 
         $details = [];
+        $delivery = $this->deliveryText($row);
+
+        if ($delivery !== null) {
+            $details['delivery'] = $delivery;
+        }
+
         // Not known while another refund counts on lines that changed since, or a credit note of the package has no lines.
         $consumed = $this->allocations->takenByOthers($row);
 
@@ -366,10 +377,62 @@ final class RefundReviewActions
     private function confirm(ReviewItem $item, string $actor, ?string $reason, string $code): array
     {
         $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey) ?? throw new \LogicException(Lang::get('allocation_none'));
+        $this->assertDeliveryWaits($row);
         // Closing it, with the confirmation or not at all, wakes the refund parked on it, which issues the credit note.
         $this->allocations->confirm($row, $code, $actor, $this->sign($item), fn () => $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::CONFIRM]));
+        // The worker may have ended the delivery after the check above: bring it back. One still running is caught by
+        // efaktura:poll once it ends (RefundParks::rerunConfirmed()).
+        ($row->event_id ?? null) === null || $this->parks?->rerunIfExpired($row->connection_id, $row->event_id, $actor, Lang::get('allocation_delivery_rerun_reason'));
 
         return ['action' => self::CONFIRM, 'outcome' => 'confirmed', 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
+    }
+
+    /**
+     * Refuses a confirmation that would issue nothing: the refund's delivery no longer waits for the review, so closing
+     * it wakes nothing (ACC-13c). A row without its event (opened before the update, not run since) is not checked.
+     *
+     * @throws \InvalidArgumentException naming the delivery to run again in aFina
+     */
+    private function assertDeliveryWaits(object $row): void
+    {
+        if ($this->parks === null || ($row->event_id ?? null) === null) {
+            return;
+        }
+
+        $delivery = $this->parks->delivery($row->connection_id, $row->event_id);
+
+        if (!RefundParks::waits($delivery)) {
+            throw new \InvalidArgumentException($delivery === null ? Lang::get('allocation_delivery_missing', ['event' => $row->event_id])
+                : Lang::get('allocation_delivery_stopped', ['delivery' => $delivery->id, 'status' => self::deliveryStatus($delivery)]));
+        }
+    }
+
+    /** The refund's delivery as the details show it beside the deadline; null when deliveries are not checked. */
+    private function deliveryText(object $row): ?string
+    {
+        if ($this->parks === null) {
+            return null;
+        }
+
+        if (($row->event_id ?? null) === null) {
+            return Lang::get('allocation_delivery_unchecked');
+        }
+
+        $delivery = $this->parks->delivery($row->connection_id, $row->event_id);
+
+        return match (true) {
+            $delivery === null => Lang::get('allocation_delivery_none', ['event' => $row->event_id]),
+            $delivery->status === DeliveryStatus::PARKED => Lang::get('allocation_delivery_parked', ['delivery' => $delivery->id,
+                'since' => $delivery->park?->since?->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i') ?? '?']),
+            RefundParks::waits($delivery) => Lang::get('allocation_delivery_due', ['delivery' => $delivery->id]),
+            default => Lang::get('allocation_delivery_ended', ['delivery' => $delivery->id, 'status' => self::deliveryStatus($delivery)]),
+        };
+    }
+
+    /** `parked_expired` for a delivery the kernel's park limit ended, else its status. */
+    private static function deliveryStatus(DeliveryRecord $delivery): string
+    {
+        return $delivery->status === DeliveryStatus::DEAD && $delivery->errorCode === 'PARKED_EXPIRED' ? 'parked_expired' : $delivery->status;
     }
 
     /** @return array<string, string|int> */

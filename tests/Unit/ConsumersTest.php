@@ -107,6 +107,10 @@ it('wires the package\'s consumers, the original job and the invoice command thr
         expect($app->make($class))->toBeInstanceOf($class)->toBe($app->make($class));
     }
 
+    // ACC-13c: the refund review actions check the refund's delivery before a confirmation.
+    $parks = (new ReflectionProperty(\Elcreator\aFinaEfaktura\Refunds\RefundReviewActions::class, 'parks'))->getValue($app->make(\Elcreator\aFinaEfaktura\Refunds\RefundReviewActions::class));
+    expect($parks)->toBeInstanceOf(\Elcreator\aFinaEfaktura\Refunds\RefundParks::class);
+
     $registry = $app->make(\Elcreator\aFina\Events\SubscriptionRegistry::class);
 
     expect($registry->subscriber(PaymentsSubscriber::consumerId($s['connection']->id())))->toBeInstanceOf(PaymentsSubscriber::class)

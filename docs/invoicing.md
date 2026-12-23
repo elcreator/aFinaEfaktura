@@ -328,6 +328,12 @@ need aFina's refund permission (`afina_refund`):
 - `confirm_credit` takes that code and asks for a confirmation. The proposal is checked again against the other
   refunds of the invoice; one that changed meanwhile gets a new code and is refused. Confirmed, the review is resolved
   in the same transaction (a confirmation that cannot close the review is not kept) and the refund issues the credit note. A second confirmation finds the review closed.
+  Before that, the refund's delivery to the refunds consumer is read in aFina (ACC-13c): a confirmation is refused, and
+  nothing changes, when the delivery no longer waits for the review (dead as `PARKED_EXPIRED` after the kernel's
+  `delivery.park.max_days`, cancelled, ignored, finished or missing). The message names the delivery: run it again in
+  aFina, it parks on the still open review with the proposal kept, and the confirmation then issues the credit note. A
+  parked, queued or retrying delivery passes, as it comes back to the refund by itself. The kernel offers no lock on a delivery, so the worker may still bury it between the check and the close of the review; the confirmation looks again afterwards and queues a `PARKED_EXPIRED` delivery again. A delivery the worker holds `running` at that moment may still end as `PARKED_EXPIRED` from the run that read the review open: `efaktura:poll` queues it again within a minute, for confirmations of the last 48 hours, when it expired parked on `REFUND_MIXED_RATES` and its allocation is confirmed, as is every other part's of the refund (one that expired waiting for anything else, or was cancelled, is left alone). The details (`delivery`) show
+  the delivery's state beside the deadline: parked since when, due, or ended and to be run again.
 - `remap_lines` (ACC-13ef-remap) is offered when another confirmed refund of the invoice was allocated to lines that
   were edited or reordered in efaktura.sk since. The details (`remap`) show where each of its lines is now, under a
   code: `line 2 → line 1 Water filter (10.50 taken)`. A line is mapped only to the single line of the invoice now
@@ -499,8 +505,10 @@ credited at its next order event, unless a review was raised for it already.
 - What a credit note made in efaktura.sk by hand took of each line is not known: the person allocating takes it into
   account, and aFina checks the total. A credit note of the package without lines (a cancelled order's) stops further
   allocations of the invoice. The corrections told to aFina stay one line per VAT rate, without the invoice's line.
-- A refund parked on `REFUND_MIXED_RATES` longer than the kernel's `delivery.park.max_days` ends as `PARKED_EXPIRED`;
-  a confirmation after that needs the delivery to be run again in aFina.
+- A refund parked on `REFUND_MIXED_RATES` longer than the kernel's `delivery.park.max_days` ends as `PARKED_EXPIRED`.
+  A confirmation is then refused until the delivery is run again in aFina. An allocation opened before ACC-13c holds no
+  event id until its refund runs again: its confirmation is not checked in advance (the details say so), and if the
+  delivery had ended, nothing is issued until it is run again.
 - `check_again` on a blocked credit note does not look into efaktura.sk: a credit note issued there by hand is recorded
   from the review with its number, never adopted as the package's own. It is therefore listed among the invoice's
   credit notes the package did not issue when a later refund of the invoice is allocated.

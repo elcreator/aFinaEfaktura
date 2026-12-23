@@ -4,9 +4,14 @@
 
 namespace Elcreator\aFinaEfaktura\Refunds;
 
+use Elcreator\aFina\Delivery\DeliveryException;
+use Elcreator\aFina\Delivery\DeliveryOperations;
 use Elcreator\aFina\Delivery\DeliveryQueries;
+use Elcreator\aFina\Delivery\DeliveryRecord;
+use Elcreator\aFina\Delivery\DeliveryStatus;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFinaEfaktura\Delivery\RefundsSubscriber;
+use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 
 /**
  * How long a refund's delivery has waited for its invoice, read from the kernel's delivery: the package ends the wait
@@ -14,7 +19,11 @@ use Elcreator\aFinaEfaktura\Delivery\RefundsSubscriber;
  */
 final class RefundParks
 {
-    public function __construct(private readonly ?DeliveryQueries $deliveries = null, private readonly ?Parking $parking = null)
+    /** Hours after a confirmation in which rerunConfirmed() looks at its delivery: far longer than any worker run. */
+    public const RERUN_HOURS = 48;
+
+    public function __construct(private readonly ?DeliveryQueries $deliveries = null, private readonly ?Parking $parking = null,
+        private readonly ?DeliveryOperations $operations = null)
     {
     }
 
@@ -22,6 +31,66 @@ final class RefundParks
     public function since(string $connectionId, string $eventId): ?\DateTimeImmutable
     {
         return ($this->deliveries ?? new DeliveryQueries())->find(RefundsSubscriber::consumerId($connectionId), $eventId)?->park?->since;
+    }
+
+    /** The refund's delivery to the package's refunds consumer; null when the kernel has none. */
+    public function delivery(string $connectionId, string $eventId): ?DeliveryRecord
+    {
+        return ($this->deliveries ?? new DeliveryQueries())->find(RefundsSubscriber::consumerId($connectionId), $eventId);
+    }
+
+    /**
+     * Queues the delivery again when the kernel's worker buried it as `parked_expired` after the confirmation's check
+     * but before the review closed: nothing else would wake it (ACC-13c). The kernel offers no lock to hold the
+     * delivery meanwhile, so the confirmation looks again once the review is closed.
+     */
+    public function rerunIfExpired(string $connectionId, string $eventId, string $actor, string $reason): bool
+    {
+        $delivery = $this->delivery($connectionId, $eventId);
+
+        if ($delivery === null || $delivery->status !== DeliveryStatus::DEAD || $delivery->errorCode !== 'PARKED_EXPIRED') {
+            return false;
+        }
+
+        try {
+            return ($this->operations ?? new DeliveryOperations())->retryNow($delivery->id, $actor, $reason);
+        } catch (DeliveryException) {
+            // Run or closed by someone else in between: not ours to undo.
+            return false;
+        }
+    }
+
+    /**
+     * Queues again each refund delivery the kernel buried as `PARKED_EXPIRED` while parked on its REFUND_MIXED_RATES
+     * review that was then closed with a confirmation: the worker held it `running` when the review closed, and finished
+     * its earlier park past the deadline (ACC-13c). efaktura:poll runs it every minute over the confirmations of the
+     * last RERUN_HOURS. A delivery that expired waiting for anything else, or that someone cancelled, is left alone.
+     *
+     * @return int deliveries queued again
+     */
+    public function rerunConfirmed(RefundAllocations $allocations, \DateTimeImmutable $now, string $actor, string $reason): int
+    {
+        $queued = 0;
+
+        foreach ($allocations->confirmedSince($now->modify('-' . self::RERUN_HOURS . ' hours')) as $row) {
+            $delivery = $this->delivery($row->connection_id, $row->event_id);
+
+            if ($delivery?->park?->code === ReviewRequired::REFUND_MIXED_RATES
+                && $this->rerunIfExpired($row->connection_id, $row->event_id, $actor, $reason)) {
+                $queued++;
+            }
+        }
+
+        return $queued;
+    }
+
+    /**
+     * Whether the delivery comes back to the refund by itself: parked, or due to run. A dead one (`PARKED_EXPIRED` after
+     * the kernel's park limit), a cancelled, ignored or finished one, or none, runs only when a person runs it again.
+     */
+    public static function waits(?DeliveryRecord $delivery): bool
+    {
+        return in_array($delivery?->status, [DeliveryStatus::PARKED, DeliveryStatus::QUEUED, DeliveryStatus::RETRY, DeliveryStatus::RUNNING], true);
     }
 
     /**

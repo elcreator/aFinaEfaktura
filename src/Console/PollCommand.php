@@ -9,15 +9,19 @@ use Elcreator\aFinaEfaktura\Inbound\InboundQueue;
 use Elcreator\aFinaEfaktura\Inbound\Poller;
 use Elcreator\aFinaEfaktura\Inbound\PollRequests;
 use Elcreator\aFinaEfaktura\Issuer\AnswerWatch;
+use Elcreator\aFinaEfaktura\Refunds\RefundAllocations;
+use Elcreator\aFinaEfaktura\Refunds\RefundParks;
 use Elcreator\aFinaEfaktura\Support\Lang;
 use Elcreator\aFinaEfaktura\Support\Settings;
+use Carbon\Carbon;
 use Illuminate\Console\Command;
 
 /**
  * The scheduler tick (every minute through the CMS scheduler): queues the job `efaktura.poll` for each usable
  * connection polled on this site that has a status read or an event list read due (spec §16.2). `--now` queues it
  * whatever is due; `{connection}` (id or organisation id) limits it to one. It also has aFina decide undecided orders
- * again when what the package answers about them changed (AnswerWatch).
+ * again when what the package answers about them changed (AnswerWatch), and queues again a refund delivery that expired
+ * while its allocation was being confirmed (RefundParks::rerunConfirmed()).
  */
 class PollCommand extends Command
 {
@@ -25,7 +29,8 @@ class PollCommand extends Command
 
     protected $description = 'Queue the efaktura.sk status poll of connections that have something due.';
 
-    public function handle(EfakturaConnections $connections, Poller $poller, InboundQueue $queue, Settings $settings, ?AnswerWatch $answers = null): int
+    public function handle(EfakturaConnections $connections, Poller $poller, InboundQueue $queue, Settings $settings, ?AnswerWatch $answers = null,
+        ?RefundParks $parks = null): int
     {
         if (!(bool) $settings->get(null, 'enabled', true)) {
             return self::SUCCESS;
@@ -43,6 +48,7 @@ class PollCommand extends Command
 
         $this->line(Lang::get('console_poll_queued', ['count' => $queued]));
         $answers?->refresh();
+        $parks?->rerunConfirmed(new RefundAllocations(), Carbon::now()->toDateTimeImmutable(), 'efaktura:poll', Lang::get('allocation_delivery_rerun_reason'));
 
         return self::SUCCESS;
     }

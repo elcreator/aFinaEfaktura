@@ -413,8 +413,8 @@ it('offers no mapping that the review cannot show whole, and keeps every line re
     $items = array_map(fn (int $n) => ['description' => $name($n), 'quantity' => '1', 'unit' => 'ks', 'unit_price' => '1.00', 'vat_rate' => $n === 1 ? '23' : '5'],
         range(1, RefundReviewActions::LINES_FIT));
     ($this->items)($items);
-    ($this->credited)('refund-a', 753, '1=1.23; 2=1.05; 3=1.05; 4=1.05; 5=1.05; 6=1.05; 7=1.05');
-    // Reversed, every line but the middle one is elsewhere.
+    ($this->credited)('refund-a', 648, '1=1.23; 2=1.05; 3=1.05; 4=1.05; 5=1.05; 6=1.05');
+    // Reversed, every line is elsewhere.
     ($this->items)(array_reverse($items));
 
     ($this->refund)('refund-b', 100);
@@ -433,10 +433,13 @@ it('offers no mapping that the review cannot show whole, and keeps every line re
     }
 
     ($this->refund)('refund-b', 100);
+    // As wired in production, the refund's delivery (ACC-13c) takes one more detail.
+    $this->actions = new RefundReviewActions($this->s['reviews'], $this->allocations, $this->s['repo'], $this->s['settings'], $this->s['clock'], parks: new \Elcreator\aFinaEfaktura\Refunds\RefundParks());
     $item = ($this->item)('refund-b');
     $code = ($this->code)('refund-b', 'remap');
 
-    expect($item->details['remap'])->toBe("{$code}: line 2 → line 3 Replacement car… model 2 (1.05 taken); line 3 → line 2 Replacement car… model 3 (1.05 taken)")
+    expect($item->details)->toHaveKey('delivery')
+        ->and($item->details['remap'])->toBe("{$code}: line 2 → line 3 Replacement car… model 2 (1.05 taken); line 3 → line 2 Replacement car… model 3 (1.05 taken)")
         ->and($item->details)->toHaveKeys(['credits_more', 'line_' . RefundReviewActions::LINES_FIT])
         ->and($item->details)->not->toHaveKey('lines_more')
         ->and(count($item->details))->toBeLessThanOrEqual(20)
