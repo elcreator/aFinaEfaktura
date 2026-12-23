@@ -267,3 +267,19 @@ it('reserves an intent\'s origin ref once and answers nothing for an intent that
     expect([$none, $first, $other, $this->s['intents']->originRef($b, 'capture/fact-2', true), $this->s['intents']->originRef($a, 'capture/fact-1', false)])
         ->toBe([null, $this->finance, 'capture/fact-1', $this->finance, 'capture/fact-1']);
 });
+
+it('keeps the uuid with a capture in doubt when an earlier intent of the payment is voided meanwhile', function () {
+    $receipt = ($this->issue)();
+    $key = \Elcreator\aFinaEfaktura\Support\Keys::bounded('afinaefaktura/' . $this->s['connection']->id() . '/invoice.payment/' . $receipt['invoice_id'] . '/fact-fact-1');
+    $early = $this->s['intents']->claim($this->s['connection'], $receipt['invoice_id'], 6050, null, $this->finance, 'EUR', '2026-12-08', 'fact-1', $key);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices/*/payments');
+    $lost = ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+    $this->s['intents']->void($early);
+    efakturaTravel($this->fake, 400);
+
+    $found = ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+
+    expect([$lost->kind, $found->kind])->toBe([DeliveryOutcome::RETRY, DeliveryOutcome::SUCCEEDED])
+        ->and(($this->origins)())->toBe([['afina', 'confirmed', 'payment', $this->finance, 'payment', $found->receipt['payment_id'], 6050]])
+        ->and((new ExternalOrigins())->crossed($this->s['connection']->id(), $this->finance))->toBeTrue();
+});
