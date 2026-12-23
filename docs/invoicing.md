@@ -182,6 +182,7 @@ each order:
    sent and confirmed with the efaktura.sk payment id, also when it is recovered after a lost answer or adopted from an
    invoice paid by hand; a refusal marks it failed. aFina therefore never adopts it back. A Finance payment aFina
    adopted from this connection is not posted there again: the receipt says `payment_skipped: adopted_from_connection`.
+   An attempt already in doubt then is looked up first and confirmed if it landed; one that did not is not sent again.
 
 `efaktura:invoice {order} --reason="…"` issues the invoice of one order by hand (the `manual` trigger). With
 `invoice.trigger = on_status`, an order reaching one of `invoice.supply_statuses` is invoiced.

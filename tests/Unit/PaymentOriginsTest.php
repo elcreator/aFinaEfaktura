@@ -304,3 +304,63 @@ it('gives each intent of one capture its own origin ref when the capture reaches
 
     expect($confirmed)->toBe([[($this->captureRef)('fact-2'), 'pay-1'], ['capture/fact-2/invoice/inv-2', 'pay-2']]);
 })->with(['with a Finance payment' => true, 'without one' => false]);
+
+it('recovers an attempt in doubt before skipping a Finance payment adopted from this connection meanwhile', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'invoices/*/payments');
+    $lost = ($this->deliver)();
+    efakturaAdoptedFrom($this->s['connection']->id(), $this->finance);
+    efakturaTravel($this->fake, 400);
+
+    $found = ($this->deliver)();
+    $payments = ($this->payments)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($payments)->toHaveCount(1)
+        ->and($found->receipt)->toMatchArray(['payment_id' => $payments[0]['id']])
+        ->and($found->receipt)->not->toHaveKey('payment_skipped')
+        ->and(array_values(array_filter(($this->origins)(), fn (array $r) => $r[0] === 'afina')))
+        ->toBe([['afina', 'confirmed', 'payment', $this->finance, 'payment', $payments[0]['id'], 12100]]);
+});
+
+it('sends nothing for a pending attempt once its Finance payment is adopted from this connection, and stops counting it', function () {
+    $receipt = ($this->issue)();
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'invoices/*/payments');
+    $refused = ($this->deliver)();
+    efakturaAdoptedFrom($this->s['connection']->id(), $this->finance);
+
+    $skipped = ($this->deliver)();
+    $again = ($this->deliver)();
+
+    expect($refused->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and([$skipped->receipt['payment_skipped'] ?? null, $again->receipt['payment_skipped'] ?? null])->toBe([PaymentPoster::SKIPPED_ADOPTED, PaymentPoster::SKIPPED_ADOPTED])
+        ->and(($this->payments)())->toBe([])
+        ->and($this->s['intents']->live($this->s['connection']->id(), $receipt['invoice_id']))->toBeFalse()
+        ->and(array_values(array_filter(($this->origins)(), fn (array $r) => $r[0] === 'afina')))
+        ->toBe([['afina', 'failed', 'payment', $this->finance, 'payment', '', 12100]]);
+});
+
+it('does not send again an attempt in doubt that proved absent after its Finance payment was adopted from this connection', function () {
+    $receipt = ($this->issue)();
+    $this->fake->inject(Fault::timeout(), 'POST', 'invoices/*/payments');
+    $lost = ($this->deliver)();
+    efakturaAdoptedFrom($this->s['connection']->id(), $this->finance);
+    efakturaTravel($this->fake, 400);
+
+    $skipped = ($this->deliver)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($skipped->receipt['payment_skipped'] ?? null)->toBe(PaymentPoster::SKIPPED_ADOPTED)
+        ->and(($this->payments)())->toBe([])
+        ->and($this->s['intents']->live($this->s['connection']->id(), $receipt['invoice_id']))->toBeFalse()
+        ->and(array_values(array_filter(($this->origins)(), fn (array $r) => $r[0] === 'afina')))
+        ->toBe([['afina', 'failed', 'payment', $this->finance, 'payment', '', 12100]]);
+});
+
+function efakturaAdoptedFrom(string $connectionId, string $paymentId): void
+{
+    DB::table(ExternalOrigins::TABLE)->insert(['environment' => 'test', 'connection_id' => $connectionId, 'organization' => FakeEfaktura::ORG,
+        'origin' => 'external', 'state' => 'confirmed', 'local_kind' => 'payment', 'local_ref' => $paymentId, 'remote_kind' => 'payment', 'remote_id' => 'pay-1',
+        'commerce_source' => EFAKTURA_TEST_SOURCE, 'order_local_type' => 'order', 'order_local_id' => '1001', 'currency' => 'EUR', 'amount_minor' => 12100,
+        'created_at' => now(), 'updated_at' => now()]);
+}
