@@ -86,8 +86,9 @@ All notable changes to this package are recorded here. The format follows
 ### Added
 
 - ACC-07ef: export origins of efaktura.sk payments (`PaymentOrigins`): recorded before the POST, confirmed with the
-  payment id (also after recovery or adoption), failed on a refusal; `mayExport()` checked before posting. The Finance payment's uuid goes to the first capture
-  that exports it (one voided before it was sent takes none), and each intent keeps its ref across retries. The
+  payment id (also after recovery or adoption), failed on a refusal; `mayExport()` checked before a new export and again at the send, after an attempt in doubt is
+  recovered. The Finance payment's uuid goes to the first capture that exports it (one voided before it was sent takes
+  none), the others to `capture/<fact ref>/invoice/<invoice id>`, and each intent keeps its ref across retries. The
   answer of `GET /invoices/{id}` for payments is written down in docs/efaktura-api-notes.md (unverified).
 - ACC-13ef-remap: an earlier refund allocated to an invoice's lines that were edited or reordered in efaktura.sk since
   no longer forces every later refund of the invoice to be credited by hand. The review offers `remap_lines` when each
