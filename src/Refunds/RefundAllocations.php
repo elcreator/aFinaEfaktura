@@ -40,14 +40,18 @@ final class RefundAllocations
     }
 
     /**
-     * The connection and event of each allocation confirmed since `$since` whose refund event is known, oldest first.
+     * The connection and event of each allocation confirmed since `$since` whose refund event is known, oldest first,
+     * leaving out an event with another part's allocation not confirmed: its review still holds the refund.
      *
-     * @return list<object{connection_id: string, event_id: string, confirmed_at: string}>
+     * @return list<object{connection_id: string, event_id: string}>
      */
     public function confirmedSince(\DateTimeInterface $since): array
     {
-        return $this->db()->table(self::TABLE)->where('status', self::CONFIRMED)->whereNotNull('event_id')
-            ->where('confirmed_at', '>=', Carbon::instance($since))->orderBy('id')->get(['connection_id', 'event_id', 'confirmed_at'])->all();
+        return $this->db()->table(self::TABLE . ' as a')->where('a.status', self::CONFIRMED)->whereNotNull('a.event_id')
+            ->where('a.confirmed_at', '>=', Carbon::instance($since))
+            ->whereNotExists(fn ($q) => $q->from(self::TABLE . ' as o')->whereColumn('o.connection_id', 'a.connection_id')
+                ->whereColumn('o.event_id', 'a.event_id')->where('o.status', '!=', self::CONFIRMED))
+            ->orderBy('a.id')->get(['a.connection_id', 'a.event_id'])->all();
     }
 
     public function forSubject(string $connectionId, string $subject): ?object

@@ -226,8 +226,17 @@ it('leaves a delivery alone that is cancelled after the confirmation', function 
 
 it('queues the delivery again on the next poll when the worker held it running at the close and buried it after', function () {
     $code = ($this->propose)();
-    $poll = fn () => efakturaRun(new \Elcreator\aFinaEfaktura\Console\PollCommand(), [], $this->s['connections'], $this->s['poller'], $this->s['inboundQueue'],
-        $this->s['settings'], parks: new RefundParks());
+    // The container fills in RefundParks, as for the scheduled command.
+    $poll = function (): array {
+        $command = new \Elcreator\aFinaEfaktura\Console\PollCommand();
+        $output = new \Symfony\Component\Console\Output\BufferedOutput();
+        $input = new \Symfony\Component\Console\Input\ArrayInput([], $command->getDefinition());
+        $command->setInput($input);
+        $command->setOutput(new \Illuminate\Console\OutputStyle($input, $output));
+
+        return [Container::getInstance()->call([$command, 'handle'], ['connections' => $this->s['connections'], 'poller' => $this->s['poller'],
+            'queue' => $this->s['inboundQueue'], 'settings' => $this->s['settings'], 'answers' => null]), $output->fetch()];
+    };
     // The worker has claimed it: the confirmation's own look after the close finds it running.
     DB::table('afina_deliveries')->where('consumer_id', $this->consumer)->update(['status' => 'running']);
 
@@ -258,7 +267,10 @@ it('leaves an expired refund delivery alone on the poll unless its allocation re
     $dead = ['status' => $case === 'cancelled' ? 'cancelled' : 'dead', 'error_code' => 'PARKED_EXPIRED'] + ($case === 'other_park' ? ['park_code' => 'AWAITING_SENT'] : []);
     DB::table('afina_deliveries')->where('consumer_id', $this->consumer)->update($dead);
     $case === 'old' && efakturaTravel($this->fake, RefundParks::RERUN_HOURS * 3600 + 60);
+    // Another order's part of the same refund still waits for its own review.
+    $case === 'other_part_open' && DB::table(RefundAllocations::TABLE)->insert(array_merge((array) ($this->allocation)(),
+        ['id' => null, 'refund_ref' => 'other-part', 'review_subject' => 'order:other', 'status' => RefundAllocations::PROPOSED, 'confirmed_at' => null]));
 
     expect((new RefundParks())->rerunConfirmed(new RefundAllocations(), \Carbon\Carbon::now()->toDateTimeImmutable(), 'efaktura:poll', 'x'))->toBe(0)
         ->and(($this->delivery)()->status)->toBe($dead['status']);
-})->with(['proposed', 'other_park', 'cancelled', 'old']);
+})->with(['proposed', 'other_park', 'cancelled', 'old', 'other_part_open']);
