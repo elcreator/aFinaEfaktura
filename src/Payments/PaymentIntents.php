@@ -177,6 +177,35 @@ final class PaymentIntents
         $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'updated_at' => Carbon::now()]);
     }
 
+    /**
+     * The local ref the intent's export is recorded under in aFina, chosen at its first export and kept from then on:
+     * the Finance payment's uuid while no other intent of the connection holds it, else `$captureRef`. Without `$reserve`
+     * only a stored one is answered (null: the intent exported nothing).
+     */
+    public function originRef(PaymentIntent $intent, string $captureRef, bool $reserve): ?string
+    {
+        $stored = fn (): ?object => $this->db()->table(self::TABLE)->where('id', $intent->id)->first(['origin_ref', 'finance_payment_id']);
+        $row = $stored();
+
+        if ($row === null || $row->origin_ref !== null || !$reserve) {
+            return $row?->origin_ref === null ? null : (string) $row->origin_ref;
+        }
+
+        return $this->db()->transaction(function (ConnectionInterface $db) use ($intent, $captureRef, $row, $stored): string {
+            $payment = $row->finance_payment_id === null ? null : (string) $row->finance_payment_id;
+
+            if ($payment !== null) {
+                Locks::hold($db, self::lockName($payment));
+            }
+
+            $held = $payment === null || $db->table(self::TABLE)->where('connection_id', $intent->connectionId)->where('finance_payment_id', $payment)
+                ->where('origin_ref', $payment)->where('id', '!=', $intent->id)->exists();
+            $db->table(self::TABLE)->where('id', $intent->id)->whereNull('origin_ref')->update(['origin_ref' => $held ? $captureRef : $payment]);
+
+            return (string) $stored()->origin_ref;
+        });
+    }
+
     /** Whether a payment of the invoice was posted, or may still be. */
     public function live(string $connectionId, string $invoiceId): bool
     {

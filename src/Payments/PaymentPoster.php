@@ -51,6 +51,11 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  *
  * A refusal because the invoice is paid (`ALREADY_PAID`, code assumed): nothing was written; the one unbound payment
  * of the same amount and date is adopted, several are IN_DOUBT_AMBIGUOUS, none is the review ALREADY_PAID.
+ *
+ * Each payment is recorded as aFina's export (PaymentOrigins) before the POST, confirmed with its id once known (also
+ * when recovered or adopted), and failed when a refusal proved nothing was written; an attempt in doubt stays open, so
+ * aFina's ledger holds an equal payment until it is decided. A Finance payment adopted from this connection is not
+ * posted (`skipped: adopted_from_connection`).
  */
 final class PaymentPoster
 {
@@ -62,6 +67,11 @@ final class PaymentPoster
     /** The payment's date field (A.36 publishes none; FakeEfaktura's `payment_date_field`). */
     public const DATE_FIELD = 'payment_date';
 
+    /** The receipt's `payment_skipped` when the Finance payment came from this connection. */
+    public const SKIPPED_ADOPTED = 'adopted_from_connection';
+
+    private readonly PaymentOrigins $origins;
+
     public function __construct(
         private readonly OperationRunner $runner,
         private readonly PaymentIntents $intents,
@@ -69,13 +79,16 @@ final class PaymentPoster
         private readonly Settings $settings,
         private readonly Clock $clock,
         private readonly OrderReferences $orders,
+        ?PaymentOrigins $origins = null,
     ) {
+        $this->origins = $origins ?? new PaymentOrigins($intents);
     }
 
     /**
      * @param int|null $remaining the capture's Finance payment, captured less refunded; null without Finance
      * @param bool $repriced internal: the attempt was just lowered to what is left, and is sent once more under its new key
-     * @return array{payment_id: ?string, adopted: bool, skipped?: string} `skipped: refunded` when nothing is left to post
+     * @return array{payment_id: ?string, adopted: bool, skipped?: string} `skipped: refunded` when nothing is left to post,
+     *     `adopted_from_connection` when aFina adopted the Finance payment from this connection
      * @throws EfakturaException
      */
     public function post(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, Capture $capture, EfakturaClient $client, ?int $remaining = null, bool $repriced = false): array
@@ -94,6 +107,14 @@ final class PaymentPoster
 
         $paidOn = $capture->paidAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
         $key = Keys::bounded('afinaefaktura/' . $connection->id() . '/invoice.payment/' . rawurlencode($invoice->id) . '/fact-' . $capture->factRef);
+        $existing = $this->intents->find($connection->id(), $key);
+
+        // Sending money back to where aFina adopted it from would count it twice there. An attempt that may have landed
+        // is recovered first; the send itself looks again.
+        if (($existing === null || ($existing->status === PaymentIntents::FAILED && $existing->paymentId === null)) && !$this->origins->mayExport($connection, $capture)) {
+            return ['payment_id' => null, 'adopted' => false, 'skipped' => self::SKIPPED_ADOPTED];
+        }
+
         $intent = $this->intents->claim($connection, $invoice->id, $capture->money->amount_minor, $remaining, $capture->financePaymentId, $currency, $paidOn, $capture->factRef, $key);
 
         if ($intent === null || $intent->status === PaymentIntents::VOID) {
@@ -106,7 +127,7 @@ final class PaymentPoster
 
         // The inbound side met the payment first and bound it to this intent.
         if ($intent->paymentId !== null) {
-            return $this->finish($connection, $capture, $intent->paymentId, true);
+            return $this->finish($connection, $capture, $intent, $intent->paymentId, true);
         }
 
         $body = ['amount' => (new Money($amount, $currency))->toDecimalString(), self::DATE_FIELD => $paidOn];
@@ -126,9 +147,12 @@ final class PaymentPoster
 
         $refused = null;
         $doubt = null;
+        // Set once this run reached the POST: only then does a refusal prove the export made nothing.
+        $posted = false;
+        $adopted = false;
         $result = $this->runner->run(
             $request,
-            function () use ($client, $connection, $invoice, $body, $amount, $paidOn, $order, $intent, $remaining, $capture, $operationKey, &$refused, &$lowered): array {
+            function () use ($client, $connection, $invoice, $body, $amount, $paidOn, $order, $intent, $remaining, $capture, $operationKey, $currency, &$refused, &$lowered, &$posted, &$adopted): array {
                 if ($remaining !== null && $capture->financePaymentId !== null) {
                     $left = $this->intents->reprice($intent, $remaining, $capture->financePaymentId);
 
@@ -145,6 +169,15 @@ final class PaymentPoster
 
                     throw new OperationNotSentException($refused->getMessage());
                 }
+
+                if (!$this->origins->mayExport($connection, $capture)) {
+                    $adopted = true;
+
+                    throw new OperationNotSentException('aFina adopted the Finance payment from this connection; the payment was not sent.');
+                }
+
+                $this->origins->exporting($connection, $order, $capture, $intent, new Money($amount, $currency));
+                $posted = true;
 
                 try {
                     $id = $client->post('invoices/' . rawurlencode($invoice->id) . '/payments', $body, [], $operationKey)->data['id'] ?? null;
@@ -201,7 +234,20 @@ final class PaymentPoster
                     BuyerPayload::subjectKey($order), ['invoice_id' => $invoice->id, 'payment_ids' => [$id]]);
             }
 
-            return $this->finish($connection, $capture, $id, (bool) ($result->result['adopted'] ?? false));
+            return $this->finish($connection, $capture, $intent, $id, (bool) ($result->result['adopted'] ?? false));
+        }
+
+        // Adopted while an earlier attempt was in doubt, and that attempt proved absent: nothing is sent any more.
+        if ($adopted) {
+            $this->origins->failed($connection, $capture, $intent);
+            $this->intents->fail($intent);
+
+            return ['payment_id' => null, 'adopted' => false, 'skipped' => self::SKIPPED_ADOPTED];
+        }
+
+        // The send ran, so an earlier attempt at the old amount is known to be absent; the next records the new one.
+        if ($lowered !== null) {
+            $this->origins->failed($connection, $capture, $intent);
         }
 
         if ($lowered === 0) {
@@ -214,6 +260,10 @@ final class PaymentPoster
         }
 
         if ($refused !== null && $result->state === OperationState::PENDING) {
+            if ($posted) {
+                $this->origins->failed($connection, $capture, $intent);
+            }
+
             if (!$refused->retryable()) {
                 $this->intents->fail($intent);
             }
@@ -240,8 +290,10 @@ final class PaymentPoster
     }
 
     /** @return array{payment_id: string, adopted: bool} */
-    private function finish(Connection $connection, Capture $capture, string $paymentId, bool $adopted): array
+    private function finish(Connection $connection, Capture $capture, PaymentIntent $intent, string $paymentId, bool $adopted): array
     {
+        // Before the reference: once it exists, a redelivery returns early and would leave the origin open.
+        $this->origins->exported($connection, $capture, $intent, $paymentId);
         $this->references->attach(new ReferenceBinding($this->query($connection, $capture->factRef), $paymentId, ['event_id' => $capture->eventId]));
 
         return ['payment_id' => $paymentId, 'adopted' => $adopted];

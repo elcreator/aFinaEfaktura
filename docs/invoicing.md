@@ -178,6 +178,11 @@ each order:
 7. The payment is posted to efaktura.sk only after a confirmed `SENT` and once the original is kept (or the package
    has stopped waiting for it). It is dated by the capture in Bratislava, net of refunds, and never twice for one
    capture. This is a fixed rule, not an option: the payment is never sent as `already_paid` at create.
+   With aFina's money ledger installed, the payment is recorded as aFina's export (`ExternalOrigins`) before it is
+   sent and confirmed with the efaktura.sk payment id, also when it is recovered after a lost answer or adopted from an
+   invoice paid by hand; a refusal marks it failed. aFina therefore never adopts it back. A Finance payment aFina
+   adopted from this connection is not posted there again: the receipt says `payment_skipped: adopted_from_connection`.
+   An attempt already in doubt then is looked up first and confirmed if it landed; one that did not is not sent again.
 
 `efaktura:invoice {order} --reason="…"` issues the invoice of one order by hand (the `manual` trigger). With
 `invoice.trigger = on_status`, an order reaching one of `invoice.supply_statuses` is invoiced.
@@ -509,6 +514,18 @@ credited at its next order event, unless a review was raised for it already.
 - An operator has no command for a storno: cancel in efaktura.sk and resolve the review. The K44 document of an invoice
   cancelled there is marked cancelled only under `orders.cancel_mode = auto`, at an order event without an earlier review.
 - The invoice of an order paid in the shop by hand is left to a person: without a `PaymentCaptured` nothing is posted.
+- Payments on an efaktura.sk invoice that belong to no capture of the package (recorded there by hand) are not
+  reported to aFina's money ledger: whether efaktura.sk lists them with an id is not verified, and a paid status or an
+  `invoice.paid` webhook is no money. Such money is reported in aFina with the evidence basis (`ExternalMoneyLedger`,
+  aFina's docs/external-money.md), never from the invoice's status.
+- Payments posted before this update have no export origin; aFina's ledger does not see them as the package's own.
+- One Finance payment that funds several efaktura.sk payments of a connection (captured in parts, or split over several
+  orders) is recorded as one export each, as aFina keeps one export per local movement: the first capture that reaches
+  the export under the payment's uuid (one voided by a refund before it was sent does not count), the others under
+  their capture's ref and invoice (`capture/<fact ref>/invoice/<invoice id>`). Each keeps its ref across retries. aFina's check whether a shop receipt already crossed to the
+  connection sees only the one under the uuid; a refused export there still counts as crossed.
+- A payment whose outcome stays in doubt (`IN_DOUBT_AMBIGUOUS`) keeps its export open: aFina's ledger holds an equal
+  payment of the order until it is decided, also when a person closes the review without binding one.
 - Whether efaktura.sk still shows a sent, unpaid invoice as `issued`, and takes a negative discount line in a credit note, is
   not published. Another status ends in `status_unknown`, a refused line in `refused`; nothing is issued then.
 - A cancellation that waits for the invoice's Peppol send (`AWAITING_SENT`) has no review of its own: the send has one
