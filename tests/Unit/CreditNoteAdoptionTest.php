@@ -152,6 +152,7 @@ it('refuses a document that is not the awaited credit note, and stores nothing',
         'a draft' => $change(($this->byHand)(), ['status' => 'draft']),
         'another currency' => $change(($this->byHand)(), ['currency' => 'CZK']),
         'no currency' => $change(($this->byHand)(), ['currency' => null]),
+        'empty currency' => $change(($this->byHand)(), ['currency' => '']),
         'no date' => $change(($this->byHand)(), ['issue_date' => null]),
     };
     $before = ($this->stored)();
@@ -163,7 +164,7 @@ it('refuses a document that is not the awaited credit note, and stores nothing',
     ['no id', 'Give the id'], ['unknown', 'no document with this id'], ['an invoice', 'is no credit note'], ['another invoice', 'does not correct invoice'],
     ['no invoice', 'does not correct invoice'], ['another amount', 'for 122.99, not for 123.00 EUR'], ['the other sign', 'for -123.00, not for 123.00'], ['no amount', 'for ?, not for'],
     ['another VAT', '100.00 and 23.00 EUR are expected'], ['cancelled', 'is cancelled'], ['a draft', 'not issued yet'], ['another currency', 'not in EUR'], ['no currency', 'not in EUR'],
-    ['no date', 'no issue date'],
+    ['empty currency', 'not in EUR'], ['no date', 'no issue date'],
 ]);
 
 it('changes nothing when efaktura.sk cannot be read, and adopts on the next try', function () {
