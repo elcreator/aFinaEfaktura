@@ -147,7 +147,8 @@ final class CreditNoteAdoptions
             ($data['original_invoice_id'] ?? null) !== $row->invoiceId => 'adopt_other_invoice',
             $credit->status === 'cancelled' => 'adopt_cancelled',
             in_array($credit->status, self::NOT_ISSUED, true), $credit->number === '' => 'adopt_not_issued',
-            !is_string($data['currency'] ?? null), $credit->currency !== $row->currency => 'adopt_other_currency',
+            // An empty currency is unknown: fromApi() would read it as the row's.
+            !is_string($data['currency'] ?? null), $data['currency'] === '', $credit->currency !== $row->currency => 'adopt_other_currency',
             $credit->totalMinor !== $sign * $row->amountMinor => 'adopt_other_amount',
             // The correction states the refund's tax base and VAT, so a credit note of others is not its document.
             ($credit->baseMinor ?? $sum('baseDeltaMinor')) !== $sum('baseDeltaMinor'), ($credit->vatMinor ?? $sum('vatDeltaMinor')) !== $sum('vatDeltaMinor') => 'adopt_other_vat',
