@@ -307,7 +307,7 @@ invoice's K44 document under the source `efaktura`, one per attempt of the credi
 - **Blocked** when efaktura.sk refuses it with a code of `refunds.blocked_codes` (none by default, as none is known): the
   reservation keeps the amount and the code, the package never sends it again (`skipped: blocked`), and the review
   `CREDIT_NOTE_BLOCKED` (for a cancelled order `CANCEL_SENT_INVOICE` with `blocked`, the invoice staying closed) names the
-  `correction_id`. Issue the credit note in efaktura.sk by hand and record it from the review (below) or in aFina by the
+  `correction_id`. Issue the credit note in efaktura.sk by hand and adopt it from the review (below), or record it there or in aFina by the
   external route under that correction's source and key, with its number as evidence; aFina's `issue_due` duty closes then.
 
 **A refund of an invoice of several VAT rates or treatments** cannot be credited from its amount alone: aFina sends no
@@ -365,7 +365,20 @@ efaktura.sk by hand. Reviews raised before this update (on the order) offer no a
 **A credit note efaktura.sk did not take** (`CREDIT_NOTE_BLOCKED`, or `CANCEL_SENT_INVOICE` with the reason `blocked`
 for a cancelled order's, with a `correction_id`) closes only through an action, once aFina's correction has an outcome:
 
-- `record_external` takes the credit note's number in efaktura.sk as evidence and its issue date (not in the future), and
+- `adopt` takes the efaktura.sk id of the credit note a person issued there by hand and makes it the package's own. The
+  package reads it from efaktura.sk (a read only) and refuses it, changing nothing, unless it is an issued, not cancelled
+  credit note of the row's invoice (`original_invoice_id`), for exactly its amount (with the sign of `refunds.amount_sign`),
+  tax base, VAT and currency, with its issue and delivery dates, and no other refund or cancellation holds it, nor another
+  correction of the invoice was recorded by its number. It also waits while
+  another refund of the same amount on the invoice is in doubt, as the credit note may be that one's. Then its K44 document
+  (`corrects` the invoice, `refund` of the payment the review names), the correction by aFina's external route with that
+  document, its number and its issue date, and the package's row are stored together under the invoice's credit-note lock;
+  the refund settles the correction as below, and the review closes last. After an interruption, run it again with the same
+  id. A later refund of the invoice no longer lists the credit note as foreign. **The package never sends an adopted
+  credit note through Peppol**, also not when the refund is delivered again (`skipped: adopted`): who issued it sends it in
+  efaktura.sk. Only a person takes this action: aFina 0.1.86 or newer refuses an agent, and on an older aFina the action
+  itself does.
+- `record_external` is for a credit note made outside efaktura.sk, or one that cannot be adopted. It takes the credit note's number as evidence and its issue date (not in the future), and
   records the correction by aFina's external route under the operator's name; aFina's `issue_due` duty closes. When the
   review names the refund (`refund_id`, `refunded_on`; a cancelled order's names none, nor one raised before this update),
   the correction is settled by it as below, under the operator's name.
@@ -479,7 +492,7 @@ one credit note:
 | `total_mismatch` | efaktura.sk issued the credit note with another total, tax base or VAT (`credit_note_id`): it is recorded but **not sent** |
 | `credit_unclear` | The answer to the credit note was lost and it was not found, or not for certain, after `operations.idempotency_trust_hours`. The invoice stays closed |
 | `correction_refused` | aFina's correction ledger refused the credit note before it was sent (`correction_reason`), see Corrections in aFina above. Nothing was sent; the invoice is free again |
-| `blocked` | efaktura.sk refused it with a code of `refunds.blocked_codes` (`code`, `correction_id`): issue it by hand. The invoice stays closed |
+| `blocked` | efaktura.sk refused it with a code of `refunds.blocked_codes` (`code`, `correction_id`): issue it by hand and adopt it. The invoice stays closed |
 
 - **Against a payment or a refund.** The credit note takes the storno's claim on the order's reference before the payments
   are read, so a payment or a refund at that moment waits, or is seen and stops the credit note. It reserves the
@@ -536,9 +549,15 @@ credited at its next order event, unless a review was raised for it already.
   A confirmation is then refused until the delivery is run again in aFina. An allocation opened before ACC-13c holds no
   event id until its refund runs again: its confirmation is not checked in advance (the details say so), and if the
   delivery had ended, nothing is issued until it is run again.
-- `check_again` on a blocked credit note does not look into efaktura.sk: a credit note issued there by hand is recorded
-  from the review with its number, never adopted as the package's own. It is therefore listed among the invoice's
-  credit notes the package did not issue when a later refund of the invoice is allocated.
+- `check_again` on a blocked credit note does not look into efaktura.sk. One issued there by hand and recorded only by its
+  number (`record_external`, or in aFina) is listed among the invoice's credit notes the package did not issue when a later
+  refund of the invoice is allocated, and has no K44 document; one adopted with `adopt` is not listed and has one.
+- The Peppol state of an adopted credit note is not followed: aFina shows no `submission` for it.
+- An adopted credit note is compared by its total, tax base and VAT, not by its lines: after a confirmed allocation, the
+  allocated lines count as credited. A review raised before this update names no payment, so the K44 document of the credit
+  note adopted from it has no `refund` link.
+- The blocked refunds of one order share one `CREDIT_NOTE_BLOCKED` review, which names the last of them. An earlier one
+  is recorded in aFina from its `issue_due` duty.
 - After an edit of the invoice's lines in efaktura.sk, an earlier refund's allocation counts again only through a
   mapping a person confirms (`remap_lines`), and only to a single line of the same content. Lines alike (two identical
   lines then or now), a line whose quantity, price, VAT rate, treatment or the invoice's price mode changed, a deleted

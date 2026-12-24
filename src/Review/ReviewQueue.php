@@ -70,6 +70,8 @@ final class ReviewQueue
         // ACC-12ef-b: the aFina refund that settles a blocked credit note once it is recorded by hand, and its day.
         'refund_id' => 'id',
         'refunded_on' => 'date',
+        // ACC-13b: the payment that refund returned money of, linked to a credit note adopted from efaktura.sk.
+        'payment_id' => 'id',
         // ACC-13: the first invoice line a refund's review shows (RefundReviewActions::SHOW_LINES).
         'lines_from' => 'int',
         // ACC-13: the first external credit note a refund's review shows (RefundReviewActions::SHOW_CREDITS).

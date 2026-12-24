@@ -23,7 +23,8 @@ use Elcreator\aFinaEfaktura\Support\Lang;
 use Elcreator\aFinaEfaktura\Support\Settings;
 
 /**
- * The operator's actions on the reviews of a refund's credit note (ACC-13). None of them calls efaktura.sk or moves money.
+ * The operator's actions on the reviews of a refund's credit note (ACC-13). None of them moves money or writes to
+ * efaktura.sk; only `adopt` reads there.
  *
  * REFUND_MIXED_RATES (the refund of an invoice of several VAT rates or treatments):
  * - `allocate`: amounts by line of the invoice (`1=40.00; 3=-4.00`), checked against what is left of each line; the
@@ -40,7 +41,9 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * CREDIT_NOTE_BLOCKED (efaktura.sk takes no more credit notes of the invoice through its API), and CANCEL_SENT_INVOICE
  * with the reason `blocked` for a cancelled order's, closed only by an action once the correction aFina holds has an
  * outcome:
- * - `record_external`: the credit note issued by hand, recorded in aFina by the external route with its number as
+ * - `adopt` (ACC-13b): the credit note issued by hand in efaktura.sk, read there by its id, checked and taken as the
+ *   package's own, with its K44 document (CreditNoteAdoptions); settled as `record_external` does. For people only;
+ * - `record_external`: a credit note made outside efaktura.sk, or one that cannot be adopted, recorded in aFina by the external route with its number as
  *   evidence and its issue date; settled by the refund the review names, if any (a cancelled order's has none);
  * - `check_again`: closes the review when the correction was issued or taken back in aFina meanwhile; else it stays open.
  */
@@ -48,6 +51,7 @@ final class RefundReviewActions
 {
     public const ALLOCATE = 'allocate';
     public const CONFIRM = 'confirm_credit';
+    public const ADOPT = 'adopt';
     public const RECORD = 'record_external';
     public const CHECK = 'check_again';
     public const SHOW_LINES = 'show_lines';
@@ -78,6 +82,8 @@ final class RefundReviewActions
         private ?CreditCorrections $corrections = null,
         // Null: the refund's delivery is not checked before a confirmation (refunds run outside the kernel's worker).
         private readonly ?RefundParks $parks = null,
+        // Null: `adopt` is not offered.
+        private readonly ?CreditNoteAdoptions $adoptions = null,
     ) {
         $this->corrections ??= new CreditCorrections($this->ledger, $this->queries);
     }
@@ -94,7 +100,7 @@ final class RefundReviewActions
         }
 
         if (self::actionsOnly($item)) {
-            return [self::RECORD, self::CHECK];
+            return $this->adoptions === null ? [self::RECORD, self::CHECK] : [self::ADOPT, self::RECORD, self::CHECK];
         }
 
         if ($item->code !== ReviewRequired::REFUND_MIXED_RATES) {
@@ -149,6 +155,7 @@ final class RefundReviewActions
         return match ($action) {
             self::ALLOCATE => $this->allocate($item, $actor, $text('lines')),
             self::CONFIRM => $this->confirm($item, $actor, $reason, $text('proposal')),
+            self::ADOPT => $this->adopt($item, $actor, $reason, $text('credit_note')),
             self::RECORD => $this->record($item, $actor, $reason, $text('evidence'), $text('issued_on')),
             self::CHECK => $this->check($item, $actor, $reason),
             self::SHOW_LINES => $this->showLines($item, $text('from')),
@@ -464,23 +471,56 @@ final class RefundReviewActions
             throw new \LogicException(Lang::get('blocked_correction_settled'));
         }
 
-        $refundId = $item->details['refund_id'] ?? null;
-        $amount = $item->details['amount_minor'] ?? null;
-        $settled = [];
-
-        // Only a refund the review names settles it; a failure leaves aFina's `settlement_due` duty, the record stands.
-        if (is_string($refundId) && is_int($amount) && $recorded->status === CorrectionRecord::ISSUED) {
-            try {
-                $settled = $this->corrections->settle($recorded->id, $refundId, $amount, $recorded->currency, $item->details['refunded_on'] ?? null, $actor);
-            } catch (\Throwable) {
-                $settled = ['settlement' => 'error'];
-            }
-        }
+        $settled = $this->settleByReview($item, $recorded, $actor);
 
         // Resolved last: an interruption before this leaves the review open, and record_external can be run again.
         $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::RECORD]);
 
         return ['action' => self::RECORD, 'outcome' => $recorded->status, 'correction_id' => $recorded->id, 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id] + $settled;
+    }
+
+    /**
+     * Run again after an interruption it finishes what is left: the adoption is stored whole or not at all, the refund
+     * settles once, the review closes last.
+     *
+     * @return array<string, string|int>
+     */
+    private function adopt(ReviewItem $item, string $actor, ?string $reason, string $creditNoteId): array
+    {
+        // aFina keeps agents off it from 0.1.86 on; an older one does not know actions for people only.
+        if ($this->adoptions === null || str_starts_with($actor, 'mcp:')) {
+            throw new \LogicException(Lang::get('adopt_people_only'));
+        }
+
+        $correction = $this->blockedOrRecorded($item);
+        $recorded = $this->adoptions->adopt($this->connections->get($item->connectionId), $correction, (string) ($item->details['invoice_id'] ?? ''),
+            $creditNoteId, $item->details['payment_id'] ?? null, $this->sign($item), $actor);
+        $settled = $this->settleByReview($item, $recorded, $actor);
+        $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::ADOPT, 'document_id' => $recorded->documentId]);
+
+        return ['action' => self::ADOPT, 'outcome' => $recorded->status, 'correction_id' => $recorded->id, 'document_id' => (string) $recorded->documentId,
+            'review' => ReviewItem::RESOLVED, 'review_id' => $item->id] + $settled;
+    }
+
+    /**
+     * Only a refund the review names settles the correction; a failure leaves aFina's `settlement_due` duty, the record stands.
+     *
+     * @return array<string, string>
+     */
+    private function settleByReview(ReviewItem $item, CorrectionRecord $recorded, string $actor): array
+    {
+        $refundId = $item->details['refund_id'] ?? null;
+        $amount = $item->details['amount_minor'] ?? null;
+
+        if (!is_string($refundId) || !is_int($amount) || $recorded->status !== CorrectionRecord::ISSUED) {
+            return [];
+        }
+
+        try {
+            return $this->corrections->settle($recorded->id, $refundId, $amount, $recorded->currency, $item->details['refunded_on'] ?? null, $actor);
+        } catch (\Throwable) {
+            return ['settlement' => 'error'];
+        }
     }
 
     /** @return array<string, string|int> */
@@ -500,7 +540,7 @@ final class RefundReviewActions
         return ['action' => self::CHECK, 'outcome' => $correction->status, 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
     }
 
-    /** The item's correction: waiting to be issued, or already recorded by hand (an interrupted record_external). */
+    /** The item's correction: waiting to be issued, or already recorded by hand (an interrupted record_external or adopt). */
     private function blockedOrRecorded(ReviewItem $item): CorrectionRecord
     {
         $id = self::blockedCorrection($item) ?? throw new \LogicException(Lang::get('blocked_correction_missing'));

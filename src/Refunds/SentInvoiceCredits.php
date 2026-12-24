@@ -98,6 +98,13 @@ final class SentInvoiceCredits
             $token = $this->references->metadataFor($connection, $source, $localId)['void']['token'] ?? null;
         }
 
+        if ($row->creditNote !== null && $row->adoptedBy !== null) {
+            // Issued by hand and adopted (CreditNoteAdoptions) before blockedTold(): the invoice closes, nothing is sent.
+            $this->references->credited($connection, $source, $localId, $this->clock->now(), ['credit_note' => $row->creditNote->id, 'settled' => true]);
+
+            return ['credited' => true, 'credit_note_id' => $row->creditNote->id, 'number' => $row->creditNote->label(), 'document_id' => $row->documentId];
+        }
+
         if ($row->creditNote === null && $row->status === CreditNotes::BLOCKED) {
             if ($row->blockedCode === null) {
                 return ['skipped' => 'blocked']; // its review is raised; a person issues it in efaktura.sk

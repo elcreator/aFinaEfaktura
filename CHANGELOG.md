@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-13b: run the package's migrations (new nullable column `efaktura_credit_notes.adopted_by`). The new action `adopt`
+  needs aFina's refund permission; aFina 0.1.81 is enough as before, 0.1.86 also marks it as for people only.
 - ACC-12ef-c: optional, once per connection: `efaktura:refunds:settle {connection}` lists the refund credit notes recorded
   before ACC-12ef-b that aFina still shows as `settlement_due`; `--apply` settles them.
 - ACC-13c: run the package's migrations (new nullable column `efaktura_refund_allocations.event_id`, filled when a
@@ -99,6 +101,11 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- ACC-13b: `CREDIT_NOTE_BLOCKED`, and `CANCEL_SENT_INVOICE` with the reason `blocked`, offer `adopt`: the credit note a person
+  issued in efaktura.sk by hand is read there by its id and, when its invoice, amount, VAT and currency are the awaited
+  ones and no other refund holds it, taken as the package's own, with its K44 document, the correction by aFina's
+  external route and the refund that settles it. A later refund of the invoice no longer lists it as foreign. The
+  package never sends it through Peppol (`skipped: adopted` on redelivery). For people only.
 - ACC-07ef-dup: the review `PAYMENT_LANDED_TWICE` when a payment whose answer was lost turns out to have landed in
   efaktura.sk while aFina's money ledger links its Finance payment to another payment of the invoice. It names both
   payments, is raised once per pair and closes by itself when a later reading of the invoice lists only one of them.
