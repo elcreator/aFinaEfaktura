@@ -181,7 +181,7 @@ final class RefundAllocations
             }
 
             $this->db()->table(self::TABLE)->where('id', $row->id)->update(['status' => self::CONFIRMED, 'confirmed_by' => $actor, 'confirmed_at' => Carbon::now(), 'updated_at' => Carbon::now()]);
-            $then === null || $then();
+            $then === null || $then($row);
 
             return $this->live($row);
         });

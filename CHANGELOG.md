@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-13h-ef: nothing to run in this package, and aFina 0.1.81 is enough as before. From aFina 0.1.86 (run its migrations
+  first) confirming a refund allocation holds the refund's delivery.
 - ACC-13b: run the package's migrations (new nullable column `efaktura_credit_notes.adopted_by`). The new action `adopt`
   needs aFina's refund permission; aFina 0.1.81 is enough as before, 0.1.86 also marks it as for people only.
 - ACC-12ef-c: optional, once per connection: `efaktura:refunds:settle {connection}` lists the refund credit notes recorded
@@ -61,6 +63,10 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- ACC-13h-ef: with aFina 0.1.86 or newer, `confirm_credit` holds the refund's delivery, checks that it still waits, stores
+  the confirmation, closes the review and wakes the delivery in one transaction, so the kernel's worker can no longer end
+  it as `PARKED_EXPIRED` in between. Queueing such a delivery again, by the confirmation or `efaktura:poll`, stays for
+  older kernels and for deliveries ended before the update.
 - ACC-12ef-085: an issued credit note that cannot be told to aFina as a correction (aFina 0.1.85 refuses one named
   as the invoice itself already at construction) takes its reservation back (`not_recorded`) and the refund's
   delivery finishes, instead of failing with the reservation left open.

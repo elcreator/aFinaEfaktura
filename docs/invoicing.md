@@ -336,7 +336,15 @@ need aFina's refund permission (`afina_refund`):
   nothing changes, when the delivery no longer waits for the review (dead as `PARKED_EXPIRED` after the kernel's
   `delivery.park.max_days`, cancelled, ignored, finished or missing). The message names the delivery: run it again in
   aFina, it parks on the still open review with the proposal kept, and the confirmation then issues the credit note. A
-  parked, queued or retrying delivery passes, as it comes back to the refund by itself. The kernel offers no lock on a delivery, so the worker may still bury it between the check and the close of the review; the confirmation looks again afterwards and queues a `PARKED_EXPIRED` delivery again. A delivery the worker holds `running` at that moment may still end as `PARKED_EXPIRED` from the run that read the review open: `efaktura:poll` queues it again within a minute, for confirmations of the last 48 hours, when it expired parked on `REFUND_MIXED_RATES` and its allocation is confirmed, as is every other part's of the refund (one that expired waiting for anything else, or was cancelled, is left alone). The details (`delivery`) show
+  parked, queued or retrying delivery passes, as it comes back to the refund by itself. With aFina
+  0.1.86 or newer the check, the confirmation, the close of the review and the wake of the delivery are one transaction
+  that holds the delivery (`Parking::hold()`, taken last, after the package's own rows), so the worker cannot end it in
+  between; one it is running at that moment gets one more run, also past its park deadline. On an older aFina the worker
+  may still bury it between the check and the close of the review: the confirmation looks again afterwards and queues a
+  `PARKED_EXPIRED` delivery again, and one that was `running` then is queued again by `efaktura:poll` within a minute.
+  That poll covers confirmations of the last 48 hours whose delivery expired parked on `REFUND_MIXED_RATES` and whose
+  allocation is confirmed, as is every other part's of the refund (one that expired waiting for anything else, or was
+  cancelled, is left alone); after the update to 0.1.86 it only finds deliveries buried before it. The details (`delivery`) show
   the delivery's state beside the deadline: parked since when, due, or ended and to be run again.
 - `remap_lines` (ACC-13ef-remap) is offered when another confirmed refund of the invoice was allocated to lines that
   were edited or reordered in efaktura.sk since. The details (`remap`) show where each of its lines is now, under a

@@ -21,7 +21,7 @@ use Illuminate\Console\Command;
  * connection polled on this site that has a status read or an event list read due (spec §16.2). `--now` queues it
  * whatever is due; `{connection}` (id or organisation id) limits it to one. It also has aFina decide undecided orders
  * again when what the package answers about them changed (AnswerWatch), and queues again a refund delivery that expired
- * while its allocation was being confirmed (RefundParks::rerunConfirmed()).
+ * while its allocation was being confirmed on an aFina before 0.1.86 (RefundParks::rerunConfirmed()).
  */
 class PollCommand extends Command
 {
