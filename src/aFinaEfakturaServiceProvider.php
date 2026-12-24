@@ -85,6 +85,7 @@ use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
 use Elcreator\aFinaEfaktura\Refunds\RefundAllocations;
 use Elcreator\aFinaEfaktura\Refunds\RefundReviewActions;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
+use Elcreator\aFinaEfaktura\Refunds\CreditNoteAdoptions;
 use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
 use Elcreator\aFinaEfaktura\Refunds\RefundParks;
 use Elcreator\aFinaEfaktura\Refunds\SentInvoiceCredits;
@@ -262,6 +263,7 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             parks: new RefundParks($app->make(DeliveryQueries::class), $app->make(Parking::class)),
+            adoptions: new CreditNoteAdoptions($app->make(EfakturaClients::class), $app->make(CreditNotes::class), $app->make(DocumentRecorder::class)),
         ));
         $this->app->singleton(ManualStatus::class, static fn ($app) => new ManualStatus($app->make(DocumentQueries::class), $app->make(DocumentRegistry::class), $app->make(Clock::class)));
         $this->app->singleton(DeadlineWatcher::class, static fn ($app) => new DeadlineWatcher(

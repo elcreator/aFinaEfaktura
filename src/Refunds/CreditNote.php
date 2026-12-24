@@ -26,6 +26,10 @@ final readonly class CreditNote
         public bool $ledger = false,
         /** The `refunds.blocked_codes` code of a blocked row until its ledger block and review are done (null after, and before ACC-12). */
         public ?string $blockedCode = null,
+        /** Who adopted a credit note issued by hand in efaktura.sk as this row's (CreditNoteAdoptions): the package never sends it. */
+        public ?string $adoptedBy = null,
+        public string $commerceSource = '',
+        public string $orderLocalId = '',
     ) {
     }
 
@@ -36,6 +40,7 @@ final readonly class CreditNote
         return new self((int) $row->id, (string) $row->refund_ref, (string) $row->invoice_id, (int) $row->amount_minor, (string) $row->currency, (int) $row->attempt,
             (array) json_decode((string) $row->draft, true), (string) $row->status, is_array($credit) ? IssuedInvoice::fromArray($credit) : null,
             $row->document_id === null ? null : (string) $row->document_id, $row->sent_at !== null, (bool) ($row->ledger ?? false),
-            isset($row->blocked_code) ? (string) $row->blocked_code : null);
+            isset($row->blocked_code) ? (string) $row->blocked_code : null, isset($row->adopted_by) ? (string) $row->adopted_by : null,
+            (string) ($row->commerce_source ?? ''), (string) ($row->order_local_id ?? ''));
     }
 }

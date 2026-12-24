@@ -10,8 +10,10 @@ use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewActionInput;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem as AfinaReviewItem;
+use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFinaEfaktura\Exceptions\ReviewRequired;
 use Elcreator\aFinaEfaktura\Peppol\NoRecipientActions;
+use Elcreator\aFinaEfaktura\Refunds\CreditNoteAdoptions;
 use Elcreator\aFinaEfaktura\Refunds\RefundReviewActions;
 use Elcreator\aFinaEfaktura\Support\Lang;
 
@@ -23,8 +25,8 @@ use Elcreator\aFinaEfaktura\Support\Lang;
  *
  * A PEPPOL_NO_RECIPIENT hold closes only through an action (NoRecipientActions::reviewActions()), of which
  * `alternative` takes fields (the buyer's consent); a refund's credit note offers actions of its own
- * (RefundReviewActions: allocate and confirm a refund of several VAT rates, record a credit note efaktura.sk did not
- * take); a blocked one closes only through them. The other codes close through resolve or dismiss.
+ * (RefundReviewActions: allocate and confirm a refund of several VAT rates, adopt or record a credit note efaktura.sk
+ * did not take); a blocked one closes only through them. The other codes close through resolve or dismiss.
  */
 final class EfakturaReviewSource implements ResolvesWithActionInputs
 {
@@ -208,6 +210,7 @@ final class EfakturaReviewSource implements ResolvesWithActionInputs
         $refund = match ($key) {
             RefundReviewActions::ALLOCATE => [self::input('lines', 'text', [], 500)],
             RefundReviewActions::CONFIRM => [self::input('proposal', 'text', [], 16)],
+            RefundReviewActions::ADOPT => [self::input('credit_note', 'text', [], CreditNoteAdoptions::ID_MAX)],
             RefundReviewActions::RECORD => [self::input('evidence', 'text', [], RefundReviewActions::EVIDENCE_MAX), self::input('issued_on', 'date')],
             RefundReviewActions::CHECK => [],
             RefundReviewActions::SHOW_LINES => [self::input('from', 'text', [], 4)],
@@ -224,8 +227,8 @@ final class EfakturaReviewSource implements ResolvesWithActionInputs
 
         if ($refund !== null) {
             // Allocating, mapping and confirming a refund's credit note decides a financial document: aFina's refund permission.
-            return new ReviewAction($key, Lang::key('review_action_' . $key), in_array($key, [RefundReviewActions::CONFIRM, RefundReviewActions::RECORD, RefundReviewActions::REMAP], true)
-                ? Lang::key("review_{$key}_confirm") : '', inputs: $refund, permission: Permissions::REFUND);
+            return new ReviewAction($key, Lang::key('review_action_' . $key), in_array($key, [RefundReviewActions::CONFIRM, RefundReviewActions::ADOPT, RefundReviewActions::RECORD, RefundReviewActions::REMAP], true)
+                ? Lang::key("review_{$key}_confirm") : '', ...['inputs' => $refund, 'permission' => Permissions::REFUND] + ($key === RefundReviewActions::ADOPT ? self::peopleOnly() : []));
         }
 
         return new ReviewAction(
@@ -239,6 +242,12 @@ final class EfakturaReviewSource implements ResolvesWithActionInputs
                 self::input('consent_on', 'date'),
             ] : [],
         );
+    }
+
+    /** @return array{peopleOnly?: true} an older aFina does not know the argument: the action itself refuses an agent there */
+    private static function peopleOnly(): array
+    {
+        return defined(ReviewSources::class . '::FEATURES') && in_array('people_only', ReviewSources::FEATURES, true) ? ['peopleOnly' => true] : [];
     }
 
     /** @param list<string> $options */

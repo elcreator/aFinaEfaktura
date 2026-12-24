@@ -183,6 +183,10 @@ final class CreditNoteIssuer
             }
         }
 
+        if ($row->creditNote !== null && $row->adoptedBy !== null) {
+            return $this->adopted($connection, $part, $row, $row->creditNote, $invoiceDocument);
+        }
+
         if ($row->creditNote === null && $row->status === CreditNotes::BLOCKED) {
             // A code still kept: the worker stopped before the ledger block or the review, done now.
             return $row->blockedCode === null ? ['skipped' => 'blocked', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $invoice->id]
@@ -225,6 +229,18 @@ final class CreditNoteIssuer
         }
 
         return $receipt;
+    }
+
+    /**
+     * The refund's credit note was issued by hand and adopted (CreditNoteAdoptions): the person who issued it sends it,
+     * the package never does. Only a settlement the adoption could not make is made here.
+     *
+     * @return array<string, mixed> the receipt
+     */
+    private function adopted(Connection $connection, RefundPart $part, CreditNote $row, IssuedInvoice $credit, string $invoiceDocument): array
+    {
+        return ['skipped' => 'adopted', 'order_local_id' => $part->orderLocalId, 'invoice_id' => $row->invoiceId, 'credit_note_id' => $credit->id, 'document_id' => $row->documentId]
+            + $this->settleCorrection($connection, $part, $row, $this->corrections->find($connection, $row, $invoiceDocument)?->id);
     }
 
     /**
@@ -854,7 +870,7 @@ final class CreditNoteIssuer
             BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId), array_filter(['order_id' => $part->orderLocalId, 'invoice_id' => $row->invoiceId,
                 'amount_minor' => $row->amountMinor, 'code' => $code, 'correction_id' => $correctionId,
                 // The refund that settles the correction once a person records it by the external route (RefundReviewActions).
-                'refund_id' => $part->refundId, 'refunded_on' => $part->refundId === null ? null : $this->refundedOn($connection, $part)],
+                'payment_id' => $part->paymentId, 'refund_id' => $part->refundId, 'refunded_on' => $part->refundId === null ? null : $this->refundedOn($connection, $part)],
                 static fn ($v) => $v !== null));
     }
 

@@ -47,8 +47,7 @@ final class CreditNotes
      */
     public function reserve(Connection $connection, RefundPart $part, string $invoiceId, int $invoiceTotal, \Closure $draft): array
     {
-        return $this->db()->transaction(function () use ($connection, $part, $invoiceId, $invoiceTotal, $draft): array {
-            Locks::hold($this->db(), 'credit-notes/' . $connection->id() . '/' . rawurlencode($invoiceId));
+        return $this->locked($connection, $invoiceId, function () use ($connection, $part, $invoiceId, $invoiceTotal, $draft): array {
             $existing = $this->find($connection, $part->ref);
 
             if ($existing !== null && $existing->status !== self::FAILED) {
@@ -81,6 +80,51 @@ final class CreditNotes
 
             return [$this->find($connection, $part->ref), $refunded];
         });
+    }
+
+    /**
+     * Runs `$do` in a transaction that holds the invoice's credit-note lock.
+     *
+     * @template T
+     * @param \Closure(): T $do
+     * @return T
+     */
+    public function locked(Connection $connection, string $invoiceId, \Closure $do): mixed
+    {
+        return $this->db()->transaction(function () use ($connection, $invoiceId, $do): mixed {
+            Locks::hold($this->db(), 'credit-notes/' . $connection->id() . '/' . rawurlencode($invoiceId));
+
+            return $do();
+        });
+    }
+
+    /** The row of the invoice whose correction in aFina has this key (CreditCorrections::key()). */
+    public function byCorrectionKey(Connection $connection, string $invoiceId, string $key): ?CreditNote
+    {
+        foreach ($this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('invoice_id', $invoiceId)->orderBy('id')->get() as $found) {
+            $row = CreditNote::hydrate($found);
+
+            if (CreditCorrections::key($connection, $row) === $key) {
+                return $row;
+            }
+        }
+
+        return null;
+    }
+
+    /** The row that holds the credit note of efaktura.sk, whatever its invoice. */
+    public function holding(Connection $connection, string $creditNoteId): ?CreditNote
+    {
+        $row = $this->db()->table(self::TABLE)->where('connection_id', $connection->id())->where('credit_note_id', $creditNoteId)->first();
+
+        return $row === null ? null : CreditNote::hydrate($row);
+    }
+
+    /** A blocked row's credit note, issued by hand in efaktura.sk and recorded in aFina; inside locked(). */
+    public function adopted(CreditNote $row, IssuedInvoice $credit, string $documentId, string $actor): void
+    {
+        $this->created($row, $credit);
+        $this->update($row, ['document_id' => $documentId, 'adopted_by' => $actor, 'blocked_code' => null]);
     }
 
     /**
