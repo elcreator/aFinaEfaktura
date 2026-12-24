@@ -286,6 +286,21 @@ it('gives one credit note to one of two refunds, also when both are adopted at t
         ->and(DB::table('afina_documents')->where('kind', LegalDocument::CREDIT_NOTE)->count())->toBe(1);
 })->with([[false], [true]]);
 
+it('refuses a credit note recorded by its number for another refund already', function (bool $withPrefix) {
+    ($this->paid)();
+    $first = ($this->blocked)(['amount' => 6150, 'factId' => 'refund-a']);
+    $note = ($this->byHand)('50.00');
+    $shown = $this->fake->invoice($note);
+    $this->source->resolveWithInputs($first, RefundReviewActions::RECORD, 'manager:4', 'By hand.',
+        ['evidence' => ($withPrefix ? $shown['number_prefix'] : '') . $shown['number'], 'issued_on' => '2026-12-08']);
+    $second = ($this->blocked)(['amount' => 6150, 'factId' => 'refund-b']);
+
+    expect($second)->not->toBe($first)
+        ->and(fn () => ($this->adopt)($second, $note))->toThrow(ReviewException::class, 'by its number for another correction')
+        ->and(($this->row)('%refund-b')->status)->toBe(CreditNotes::BLOCKED)
+        ->and(DB::table('afina_documents')->where('kind', LegalDocument::CREDIT_NOTE)->count())->toBe(0);
+})->with([[true], [false]]);
+
 it('waits while another refund of the same amount may have made the credit note', function () {
     ($this->paid)();
     $id = ($this->blocked)(['amount' => 6150, 'factId' => 'refund-a']);

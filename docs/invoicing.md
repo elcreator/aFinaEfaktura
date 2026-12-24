@@ -368,7 +368,8 @@ for a cancelled order's, with a `correction_id`) closes only through an action, 
 - `adopt` takes the efaktura.sk id of the credit note a person issued there by hand and makes it the package's own. The
   package reads it from efaktura.sk (a read only) and refuses it, changing nothing, unless it is an issued, not cancelled
   credit note of the row's invoice (`original_invoice_id`), for exactly its amount (with the sign of `refunds.amount_sign`),
-  tax base, VAT and currency, with its issue and delivery dates, and no other refund or cancellation holds it. It also waits while
+  tax base, VAT and currency, with its issue and delivery dates, and no other refund or cancellation holds it, nor another
+  correction of the invoice was recorded by its number. It also waits while
   another refund of the same amount on the invoice is in doubt, as the credit note may be that one's. Then its K44 document
   (`corrects` the invoice, `refund` of the payment the review names), the correction by aFina's external route with that
   document, its number and its issue date, and the package's row are stored together under the invoice's credit-note lock;
@@ -552,6 +553,9 @@ credited at its next order event, unless a review was raised for it already.
   number (`record_external`, or in aFina) is listed among the invoice's credit notes the package did not issue when a later
   refund of the invoice is allocated, and has no K44 document; one adopted with `adopt` is not listed and has one.
 - The Peppol state of an adopted credit note is not followed: aFina shows no `submission` for it.
+- An adopted credit note is compared by its total, tax base and VAT, not by its lines: after a confirmed allocation, the
+  allocated lines count as credited. A review raised before this update names no payment, so the K44 document of the credit
+  note adopted from it has no `refund` link.
 - The blocked refunds of one order share one `CREDIT_NOTE_BLOCKED` review, which names the last of them. An earlier one
   is recorded in aFina from its `issue_due` duty.
 - After an edit of the invoice's lines in efaktura.sk, an earlier refund's allocation counts again only through a

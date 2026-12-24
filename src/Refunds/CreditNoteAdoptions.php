@@ -9,6 +9,7 @@ use Elcreator\aFina\Documents\Corrections\Correction;
 use Elcreator\aFina\Documents\Corrections\CorrectionException;
 use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
 use Elcreator\aFina\Documents\Corrections\CorrectionLine;
+use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
@@ -42,6 +43,7 @@ final class CreditNoteAdoptions
         private readonly CreditNotes $notes,
         private readonly DocumentRecorder $documents,
         private readonly CorrectionLedger $ledger = new CorrectionLedger(),
+        private readonly CorrectionQueries $queries = new CorrectionQueries(),
     ) {
     }
 
@@ -69,9 +71,18 @@ final class CreditNoteAdoptions
         return $this->notes->locked($connection, $row->invoiceId, function () use ($connection, $row, $correction, $credit, $paymentId, $actor): CorrectionRecord {
             $this->assertFree($connection, $this->notes->reload($row), $credit);
 
+            $names = [$credit->label(), $credit->number, $credit->id];
+
+            // Another correction of the invoice was recorded by this credit note's number (record_external, or in aFina).
+            foreach ($this->queries->position($correction->originalId)?->corrections ?? [] as $other) {
+                if ($other->id !== $correction->id && $other->status === CorrectionRecord::ISSUED && $other->route === Correction::EXTERNAL && in_array($other->evidence, $names, true)) {
+                    throw new \InvalidArgumentException(Lang::get('adopt_recorded'));
+                }
+            }
+
             // Recorded by hand already (an interrupted record_external): only the same credit note gets its document.
             if ($correction->status === CorrectionRecord::ISSUED
-                && ($correction->issuedOn !== $credit->issueDate || !in_array($correction->evidence, [$credit->label(), $credit->number, $credit->id], true))) {
+                && ($correction->issuedOn !== $credit->issueDate || !in_array($correction->evidence, $names, true))) {
                 throw new \LogicException(Lang::get('blocked_correction_settled'));
             }
 

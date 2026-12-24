@@ -446,6 +446,7 @@ return [
     'adopt_other_vat' => 'The credit note has another tax base or VAT than this refund: :base and :vat :currency are expected. Nothing was changed.',
     'adopt_no_dates' => 'efaktura.sk shows no issue date or no delivery date of the credit note. Nothing was changed.',
     'adopt_held' => 'This credit note belongs to another refund or cancellation already (order :order). Nothing was changed.',
+    'adopt_recorded' => 'This credit note is recorded in aFina by its number for another correction of the invoice already. Nothing was changed.',
     'adopt_rival' => 'Whether efaktura.sk issued a credit note for another refund of the same amount on this invoice is not known yet, and it may be this one. Nothing was changed; try again once that is settled.',
     'review_action_record_external' => 'Record the credit note issued by hand',
     'review_record_external_confirm' => 'The credit note issued by hand is recorded in aFina as this correction by its number only, by the external route, under your name. Nothing is sent. One issued in efaktura.sk is better adopted: it then has its document in aFina.',
