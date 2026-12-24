@@ -120,7 +120,8 @@ which need aFina's refund permission (`afina_refund`) besides managing aFina:
 | `REFUND_MIXED_RATES`, another refund confirmed on lines edited since, each with a single line alike now | `remap_lines` (asks for a confirmation; the review stays open) | `remap_code`: the code shown before the mapped lines (`remap`); empty, nothing is stored and the refusal repeats the mapping |
 | `REFUND_MIXED_RATES`, an invoice of more than 7 lines | `show_lines` (no refund permission; changes nothing else) | `from`: the first line the details show |
 | `REFUND_MIXED_RATES`, more than 20 credit notes made in efaktura.sk | `show_credits` (no refund permission; changes nothing else) | `first_credit`: the first of them `invoice_ids` shows |
-| `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `record_external` (asks for a confirmation; settles the correction by the refund the details name, `refund_id` and `refunded_on`, when they do) | `evidence`: the credit note's number in efaktura.sk; `issued_on`: `YYYY-MM-DD` |
+| `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `adopt` (asks for a confirmation; for people only; reads the credit note from efaktura.sk, stores it with its document and settles it as `record_external` does; nothing is sent) | `credit_note`: the id of the credit note in efaktura.sk, not its number |
+| `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `record_external` (asks for a confirmation; settles the correction by the refund the details name, `refund_id` and `refunded_on`, when they do) | `evidence`: the credit note's number; `issued_on`: `YYYY-MM-DD` |
 | `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `check_again` | none |
 
 The details of a refund being allocated show `line_<n>` for each line of the invoice (up to what aFina shows of the
@@ -130,5 +131,5 @@ them as seen), `remap` (the mapping of another refund's lines after an edit of t
 none is offered; shown instead of a proposal, which cannot be confirmed before it), and `proposal` (the code, then each credit note line) with `proposal_vat` (tax
 base and VAT per rate) while one waits for its confirmation. These are the goods' own
 descriptions, never the buyer's. A blocked credit note is never resolved or dismissed: it closes through
-`record_external`, or `check_again` once its correction has an outcome in aFina. An agent passes the fields as `inputs`
+`adopt`, `record_external`, or `check_again` once its correction has an outcome in aFina. An agent passes the fields as `inputs`
 and takes each value from the owner.
