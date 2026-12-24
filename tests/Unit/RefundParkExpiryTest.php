@@ -213,7 +213,83 @@ it('queues the delivery again when the worker buried it between the check and th
     ($this->worker)();
 
     expect(($this->credits)())->toHaveCount(1);
-});
+})->skip(fn () => RefundParks::canHold(), 'aFina holds the delivery from 0.1.86 on');
+
+// Runs $then once, as the review is being closed: before the hold, which is the transaction's last lock.
+function efakturaAtReviewClose(Closure $then): void
+{
+    $done = false;
+    DB::listen(function ($query) use (&$done, $then) {
+        if (!$done && str_starts_with($query->sql, 'update') && str_contains($query->sql, 'efaktura_reviews') && in_array('resolved', $query->bindings, true)) {
+            $done = true;
+            $then();
+        }
+    });
+}
+
+it('refuses the confirmation and undoes it when the held delivery ended after the review was closed', function (?string $status, string $message) {
+    $code = ($this->propose)();
+    $before = ($this->allocation)();
+    efakturaAtReviewClose(function () use ($status) {
+        $delivery = DB::table('afina_deliveries')->where('consumer_id', $this->consumer);
+        $status === null ? $delivery->delete() : $delivery->update(['status' => $status, 'error_code' => 'PARKED_EXPIRED']);
+    });
+
+    expect(fn () => ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => $code]))->toThrow(ReviewException::class, $message)
+        ->and(($this->allocation)())->toEqual($before)
+        ->and(DB::table('efaktura_reviews')->where('code', 'REFUND_MIXED_RATES')->value('status'))->toBe('open')
+        ->and(($this->credits)())->toBe([]);
+})->with([
+    'expired' => ['dead', '(parked_expired)'], 'cancelled' => ['cancelled', '(cancelled)'], 'missing' => [null, 'run the refund again in aFina first'],
+])->skip(fn () => !RefundParks::canHold(), 'needs aFina 0.1.86');
+
+it('holds the delivery after every lock of the package and touches only it afterwards', function () {
+    $code = ($this->propose)();
+    $log = [];
+    DB::listen(function ($query) use (&$log) {
+        $log[] = [DB::transactionLevel(), strtolower($query->sql)];
+    });
+    DB::connection()->getEventDispatcher()->listen(\Illuminate\Database\Events\TransactionCommitting::class, function () use (&$log) {
+        $log[] = [0, 'commit'];
+    });
+
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => $code]);
+
+    // SQLite has no row locks: the kernel's hold shows as an update that changes nothing.
+    $hold = array_key_first(array_filter($log, static fn (array $q) => preg_match('/^update .afina_deliveries. set .status. = status/', $q[1]) === 1));
+    $writes = static fn (array $queries): array => array_values(array_filter(array_map(static fn (array $q) => $q[0] > 0
+        && preg_match('/^(?:insert (?:or ignore )?into|update|delete from) .(\w+)/', $q[1], $m) === 1 ? $m[1] : null, $queries)));
+
+    // The review wakes its subject after the commit, in a transaction of its own.
+    $commit = array_key_first(array_filter($log, static fn (array $q, int $i) => $i > $hold && $q[1] === 'commit', ARRAY_FILTER_USE_BOTH));
+
+    expect($hold)->not->toBeNull()
+        ->and($commit)->not->toBeNull()
+        ->and($log[$hold][0])->toBeGreaterThan(0)
+        ->and($writes(array_slice($log, 0, $hold)))->toContain('efaktura_locks', RefundAllocations::TABLE, 'efaktura_reviews')
+        ->and(array_diff($writes(array_slice($log, $hold, $commit - $hold)), ['afina_deliveries']))->toBe([]);
+})->skip(fn () => !RefundParks::canHold(), 'needs aFina 0.1.86');
+
+it('has a delivery that was running at the confirmation run once more, without queueing it again by hand', function () {
+    $code = ($this->propose)();
+    DB::table('afina_deliveries')->where('consumer_id', $this->consumer)->update(['status' => 'running']);
+
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => $code]);
+
+    expect(($this->delivery)()->status)->toBe('running')
+        ->and(($this->delivery)()->wake_held_at)->not->toBeNull()
+        ->and(DB::table('efaktura_reviews')->where('code', 'REFUND_MIXED_RATES')->value('status'))->toBe('resolved');
+})->skip(fn () => !RefundParks::canHold(), 'needs aFina 0.1.86');
+
+it('confirms a delivery that is already due without changing it', function (string $status) {
+    $code = ($this->propose)();
+    DB::table('afina_deliveries')->where('consumer_id', $this->consumer)->update(['status' => $status]);
+
+    ($this->act)(RefundReviewActions::CONFIRM, ['proposal' => $code]);
+
+    expect(($this->delivery)()->status)->toBe($status)
+        ->and(($this->allocation)()->status)->toBe(RefundAllocations::CONFIRMED);
+})->with(['queued', 'retry']);
 
 it('leaves a delivery alone that is cancelled after the confirmation', function () {
     $code = ($this->propose)();

@@ -384,12 +384,24 @@ final class RefundReviewActions
     private function confirm(ReviewItem $item, string $actor, ?string $reason, string $code): array
     {
         $row = $this->allocations->forSubject($item->connectionId, $item->subjectKey) ?? throw new \LogicException(Lang::get('allocation_none'));
-        $this->assertDeliveryWaits($row);
+        $holds = $this->parks !== null && RefundParks::canHold();
+        $holds || $this->assertDeliveryWaits($row, fn () => $this->parks?->delivery($row->connection_id, $row->event_id));
         // Closing it, with the confirmation or not at all, wakes the refund parked on it, which issues the credit note.
-        $this->allocations->confirm($row, $code, $actor, $this->sign($item), fn () => $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::CONFIRM]));
-        // The worker may have ended the delivery after the check above: bring it back. One still running is caught by
-        // efaktura:poll once it ends (RefundParks::rerunConfirmed()).
-        ($row->event_id ?? null) === null || $this->parks?->rerunIfExpired($row->connection_id, $row->event_id, $actor, Lang::get('allocation_delivery_rerun_reason'));
+        $this->allocations->confirm($row, $code, $actor, $this->sign($item), function (object $row) use ($item, $actor, $reason, $holds): void {
+            $this->reviews->resolve($item->id, $actor, $reason, ['action' => self::CONFIRM]);
+
+            if ($holds) {
+                // The transaction's last lock, so after every write of the package; a refusal undoes them all.
+                $delivery = $this->assertDeliveryWaits($row, fn () => $this->parks->hold($row->connection_id, $row->event_id));
+                $delivery === null || $this->parks->wakeHeld($delivery);
+            }
+        });
+
+        // An older kernel's worker may have ended the delivery after the check above: bring it back. One still running
+        // is caught by efaktura:poll once it ends (RefundParks::rerunConfirmed()).
+        if (!$holds && ($row->event_id ?? null) !== null) {
+            $this->parks?->rerunIfExpired($row->connection_id, $row->event_id, $actor, Lang::get('allocation_delivery_rerun_reason'));
+        }
 
         return ['action' => self::CONFIRM, 'outcome' => 'confirmed', 'review' => ReviewItem::RESOLVED, 'review_id' => $item->id];
     }
@@ -398,20 +410,24 @@ final class RefundReviewActions
      * Refuses a confirmation that would issue nothing: the refund's delivery no longer waits for the review, so closing
      * it wakes nothing (ACC-13c). A row without its event (opened before the update, not run since) is not checked.
      *
+     * @param \Closure(): ?DeliveryRecord $read
+     * @return DeliveryRecord|null the waiting delivery; null when it is not checked
      * @throws \InvalidArgumentException naming the delivery to run again in aFina
      */
-    private function assertDeliveryWaits(object $row): void
+    private function assertDeliveryWaits(object $row, \Closure $read): ?DeliveryRecord
     {
         if ($this->parks === null || ($row->event_id ?? null) === null) {
-            return;
+            return null;
         }
 
-        $delivery = $this->parks->delivery($row->connection_id, $row->event_id);
+        $delivery = $read();
 
         if (!RefundParks::waits($delivery)) {
             throw new \InvalidArgumentException($delivery === null ? Lang::get('allocation_delivery_missing', ['event' => $row->event_id])
                 : Lang::get('allocation_delivery_stopped', ['delivery' => $delivery->id, 'status' => self::deliveryStatus($delivery)]));
         }
+
+        return $delivery;
     }
 
     /** The refund's delivery as the details show it beside the deadline; null when deliveries are not checked. */

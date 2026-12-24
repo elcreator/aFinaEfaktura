@@ -39,10 +39,31 @@ final class RefundParks
         return ($this->deliveries ?? new DeliveryQueries())->find(RefundsSubscriber::consumerId($connectionId), $eventId);
     }
 
+    /** Whether the kernel can hold a delivery while a decision about it is stored (aFina 0.1.86). */
+    public static function canHold(): bool
+    {
+        return method_exists(Parking::class, 'hold') && method_exists(Parking::class, 'wakeHeld');
+    }
+
+    /**
+     * The refund's delivery, locked until the caller's transaction ends; null when the kernel has none. Only with
+     * canHold(), and as the transaction's last lock: every row of the package is written before it (ACC-13h).
+     */
+    public function hold(string $connectionId, string $eventId): ?DeliveryRecord
+    {
+        return ($this->parking ?? new Parking())->hold(RefundsSubscriber::consumerId($connectionId), $eventId);
+    }
+
+    /** Runs the held delivery again; one that is queued or waits for a retry comes back by itself and is left alone. */
+    public function wakeHeld(DeliveryRecord $delivery): void
+    {
+        ($this->parking ?? new Parking())->wakeHeld($delivery);
+    }
+
     /**
      * Queues the delivery again when the kernel's worker buried it as `parked_expired` after the confirmation's check
-     * but before the review closed: nothing else would wake it (ACC-13c). The kernel offers no lock to hold the
-     * delivery meanwhile, so the confirmation looks again once the review is closed.
+     * but before the review closed: nothing else would wake it (ACC-13c). Only for a kernel without canHold(), and for
+     * deliveries buried before the kernel had it (rerunConfirmed()).
      */
     public function rerunIfExpired(string $connectionId, string $eventId, string $actor, string $reason): bool
     {
@@ -65,6 +86,7 @@ final class RefundParks
      * review that was then closed with a confirmation: the worker held it `running` when the review closed, and finished
      * its earlier park past the deadline (ACC-13c). efaktura:poll runs it every minute over the confirmations of the
      * last RERUN_HOURS. A delivery that expired waiting for anything else, or that someone cancelled, is left alone.
+     * With canHold() it only finds those confirmed before the kernel's update: a held delivery gets its run.
      *
      * @return int deliveries queued again
      */
