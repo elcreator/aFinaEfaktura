@@ -5,8 +5,18 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- On MariaDB with `explicit_defaults_for_timestamp` off, `set_at`, `first_tried_at` and `sent_at` got
+  `ON UPDATE CURRENT_TIMESTAMP` from the server, so a later update of the row replaced the time by the present one.
+  Times already replaced cannot be restored.
+- The package installs on MySQL and MariaDB: an index of `efaktura_sent_documents` had a name over 64 characters, which
+  stopped its migration. An install it stopped on lacks only that index.
+
 ### Upgrade notes
 
+- DBTS: run migration `2026_12_27_200018_remove_efaktura_timestamp_on_update`. Only MariaDB with
+  `explicit_defaults_for_timestamp` off (the default up to 10.9) is changed.
 - ACC-13h-ef: nothing to run in this package, and aFina 0.1.81 is enough as before. From aFina 0.1.86 (run its migrations
   first) confirming a refund allocation holds the refund's delivery.
 - ACC-13b: run the package's migrations (new nullable column `efaktura_credit_notes.adopted_by`). The new action `adopt`

@@ -20,7 +20,7 @@ return new class () extends Migration {
                 $table->id();
                 $table->char('connection_id', 36);
                 $table->string('flag', 32);
-                $table->timestamp('set_at');
+                $table->timestamp('set_at')->useCurrent();
                 $table->unique(['connection_id', 'flag']);
             });
         }

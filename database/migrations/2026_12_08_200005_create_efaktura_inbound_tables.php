@@ -25,7 +25,7 @@ return new class () extends Migration {
                 $table->string('order_local_id', 64)->default('');
                 $table->string('subject_key', 128)->default('');
                 // The send: the anchor of the status read schedule (spec §16.2).
-                $table->timestamp('sent_at');
+                $table->timestamp('sent_at')->useCurrent();
                 $table->timestamp('next_poll_at')->nullable();
                 $table->unsignedInteger('polls')->default(0);
                 $table->string('state', 16)->nullable(); // the last Peppol send state read
@@ -41,7 +41,8 @@ return new class () extends Migration {
                 $table->unsignedInteger('revision')->default(0);
                 $table->timestamps();
                 $table->unique(['connection_id', 'invoice_id']);
-                $table->index(['connection_id', 'settled_at', 'next_poll_at']);
+                // Named: the generated name is over MySQL's 64 characters.
+                $table->index(['connection_id', 'settled_at', 'next_poll_at'], 'efaktura_sent_documents_poll');
             });
         }
 
