@@ -50,7 +50,7 @@ return new class () extends Migration {
                 $table->id();
                 $table->char('connection_id', 36);
                 $table->string('subject_key', 128);
-                $table->timestamp('first_tried_at');
+                $table->timestamp('first_tried_at')->useCurrent();
                 $table->unique(['connection_id', 'subject_key']);
             });
         }
