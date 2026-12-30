@@ -7,6 +7,7 @@ namespace Elcreator\aFinaEfaktura\Delivery;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
@@ -63,6 +64,13 @@ final class InvoiceDelivery
     {
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
+        }
+
+        $refund = $event->payload['refund_id'] ?? null;
+
+        // Money an accounting service took away, taken out of aFina too: nothing was sold back. An aFina before 0.1.96 cannot tell.
+        if (is_string($refund) && class_exists(MirroredRefunds::class) && (new MirroredRefunds())->has($refund)) {
+            return DeliveryOutcome::succeeded(['skipped' => 'follows_accounting_service']);
         }
 
         $connection = $this->connections->get($connectionId);

@@ -7,15 +7,18 @@
  */
 
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Events\IntegrationEvent;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFinaEfaktura\Documents\DocumentRecorder;
 use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
 use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
 use Elcreator\aFinaEfaktura\Testing\FakeEfaktura;
 use Elcreator\aFinaEfaktura\Testing\Fault;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     efakturaBoot();
@@ -69,6 +72,23 @@ it('credits a refund of a Peppol invoice with one line at its rate, records it i
         ->and($links)->toContain(['payment', 'refund', '0192a4f0-7c1e-7d3a-9b1e-00000000beef'])
         // The invoice's reference still names the invoice.
         ->and($this->s['orderRefs']->metadataFor($this->s['connection'], EFAKTURA_TEST_SOURCE, '1001')['invoice']['id'])->toBe($invoice['id']);
+});
+
+it('makes no credit note for a refund that only follows money an accounting service took away', function () {
+    if (!class_exists(MirroredRefunds::class)) {
+        $this->markTestSkipped('This aFina does not tell such refunds.');
+    }
+
+    ($this->paid)();
+    $row = static fn (string $table, array $values): array => $values + array_map(static fn (array $c) => str_contains($c['type_name'], 'int') ? 0 : (str_contains($c['type_name'], 'date') ? '2026-12-08 10:00:00' : ''),
+        array_column(array_filter(Schema::getColumns($table), static fn (array $c) => !$c['nullable'] && !$c['auto_increment'] && $c['default'] === null), null, 'name'));
+    $money = DB::table(ExternalMoneyLedger::TABLE)->insertGetId($row(ExternalMoneyLedger::TABLE, ['source' => 'fakturoid']));
+    DB::table(ExternalMoneyLedger::EVENTS)->insert($row(ExternalMoneyLedger::EVENTS, ['money_id' => $money, 'seq' => 1, 'refund_uuid' => '0192a4f0-7c1e-7d3a-9b1e-00000000f009']));
+
+    expect(($this->refund)(['refundId' => '0192a4f0-7c1e-7d3a-9b1e-00000000f009', 'factId' => 'mirror'])->receipt)->toBe(['skipped' => 'follows_accounting_service'])
+        ->and(($this->credits)())->toBe([])
+        ->and(($this->refund)()->receipt)->not->toHaveKey('skipped')
+        ->and(($this->credits)())->toHaveCount(1);
 });
 
 it('only issues the credit note of an invoice that never went through Peppol, in its PDF format', function () {
