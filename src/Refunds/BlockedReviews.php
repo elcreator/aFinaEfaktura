@@ -22,10 +22,11 @@ use Illuminate\Support\Facades\DB;
  * which named only the last of them. efaktura:poll runs it every minute: a blocked refund is not delivered again, and a
  * worker still on the earlier version may raise one after the migrations ran.
  *
- * - Each such item, open or closed, moves to the refund it names, with its id. A closed one answers for that refund.
+ * - Each such item, open or closed, moves to the refund it names, with its id. A closed one answers for that refund; when
+ *   nothing tells which of several it named, it stays on the order and answers for none.
  * - Every other blocked refund of the order whose credit note is still awaited gets a review of its own, once.
  *
- * Once moved, an order has no such item left and is not looked at again. One order is one transaction under its lock:
+ * Once all are moved, an order has no such item left and is not looked at again. One order is one transaction under its lock:
  * stopped, it is done whole at the next run; two runs ask once.
  */
 final class BlockedReviews
@@ -170,8 +171,9 @@ final class BlockedReviews
 
     /**
      * The refund the item names: by its correction, else (aFina held none) the blocked row of its invoice and amount
-     * without one. Of several, the one of the item's refund or payment, then one without a review, then the last, as the
-     * item names the last raised.
+     * without one, of several the one of the item's refund or payment. When several stay, a closed item names none: it
+     * would take a refund for answered that may not be, so each is asked about. An open item is a question in any case: it
+     * goes to the last one without a review, and the others get theirs.
      *
      * @param array<CreditNote> $rows
      */
@@ -206,6 +208,10 @@ final class BlockedReviews
                 $same = array_filter($alike, static fn (CreditNote $row): bool => isset($item->details[$detail]) && ($parts[$row->refundRef][0] ?? null)?->{$property} === $item->details[$detail]);
                 $alike = $same === [] ? $alike : $same;
             }
+        }
+
+        if (count($alike) > 1 && !$item->isOpen()) {
+            return null;
         }
 
         $unasked = array_filter($alike, fn (CreditNote $row): bool => !$this->reviews->raised($connection->id(), self::CODE, CreditNoteIssuer::rowSubject($row)));

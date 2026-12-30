@@ -331,6 +331,23 @@ it('finds the refund by its own data when aFina held no correction, also among e
         ->and(($this->split)())->toBe(0);
 })->with([[false], [true]]);
 
+it('asks about every refund alike when nothing tells which one a closed shared review answered', function (bool $closed) {
+    ($this->block)('refund-a', 'refund-b');
+    ($this->unheld)();
+    // Named the first refund, raised last after a retry.
+    $id = ($this->legacy)('refund-b', 'refund-a');
+    DB::table('afina_deliveries')->delete();
+    $closed && $this->s['reviews']->resolve($id, 'manager:4', 'Done.');
+    $raised = ($this->split)();
+    $again = ($this->split)();
+    $open = array_filter([($this->item)('refund-a'), ($this->item)('refund-b')], static fn (ReviewItem $i) => $i->isOpen());
+
+    expect([$raised, $again])->toBe([$closed ? 2 : 1, 0])
+        ->and($open)->toHaveCount(2)
+        // The closed one stays on the order, as the person left it.
+        ->and($this->s['reviews']->find($id)->subjectKey === $this->order)->toBe($closed);
+})->with([[false], [true]]);
+
 it('names no refund when aFina no longer has its event', function () {
     ($this->block)('refund-a', 'refund-b');
     ($this->legacy)('refund-a', 'refund-b');
