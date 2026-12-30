@@ -68,7 +68,7 @@ final class OutcomeMapper
                 : DeliveryOutcome::retry($reason),
             $error instanceof InDoubt => DeliveryOutcome::retry($reason),
             $error instanceof Conflict => DeliveryOutcome::retry($reason, self::CONFLICT_RETRY_SECONDS),
-            $error instanceof WaitingFor => DeliveryOutcome::park($error->errorCode, $reason, $error->wakeOn, null, $error->remedy()),
+            $error instanceof WaitingFor => DeliveryOutcome::park($error->errorCode, $reason, $error->wakeOn, null, $error->remedy(), ...($error->wakeAt === null ? [] : [$error->wakeAt])),
             default => DeliveryOutcome::permanent($reason, $error->remedy() ?? '', strtolower($error->errorCode)),
         };
     }

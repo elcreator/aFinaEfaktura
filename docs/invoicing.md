@@ -271,6 +271,8 @@ money of:
   later than a day before the kernel's `delivery.park.max_days` for the refunds consumer) ends with the review
   `REFUND_NO_INVOICE` (details: the order, the reason, the amount) instead of `PARKED_EXPIRED`. An invoice cancelled
   in efaktura.sk is skipped.
+- After an update to aFina 0.1.96 or newer a refund waits until aFina's migrations have run (`AWAITING_AFINA_MIGRATION`): before
+  that nobody can tell whether it only follows money an accounting service took away. It goes on within minutes after them.
 - One credit note per refund: a refund is keyed by its fact id, so a redelivery issues nothing more, and two refunds
   of the same amount on the same day issue two. Partial refunds add up; the one that would credit more than the
   invoice opens `REFUND_EXCEEDS_INVOICE` and issues nothing. A refund in another currency opens
