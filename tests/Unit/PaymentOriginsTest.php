@@ -223,7 +223,7 @@ it('records a later capture under the Finance payment uuid when the first intent
         ->and((new ExternalOrigins())->crossed($this->s['connection']->id(), $this->finance))->toBeTrue();
 });
 
-it('keeps the uuid with a capture refused after its POST, which aFina already sees as crossed', function () {
+it('keeps the uuid with a capture refused after its POST, which only an aFina before 0.1.96 sees as crossed', function () {
     ($this->issue)();
     $this->fake->inject(Fault::error(422, 'VALIDATION_ERROR'), 'POST', 'invoices/*/payments');
     $refused = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
@@ -236,7 +236,7 @@ it('keeps the uuid with a capture refused after its POST, which aFina already se
             ['afina', 'failed', 'payment', $this->finance, 'payment', '', 6050],
             ['afina', 'confirmed', 'payment', ($this->captureRef)('fact-2'), 'payment', $second->receipt['payment_id'], 6050],
         ])
-        ->and((new ExternalOrigins())->crossed($this->s['connection']->id(), $this->finance))->toBeTrue();
+        ->and((new ExternalOrigins())->crossed($this->s['connection']->id(), $this->finance))->toBe(!class_exists(\Elcreator\aFina\Documents\Corrections\MirroredRefunds::class));
 });
 
 it('confirms an export in doubt under the ref it was opened with after another capture of the payment posted', function () {
