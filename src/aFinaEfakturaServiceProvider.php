@@ -86,6 +86,7 @@ use Elcreator\aFinaEfaktura\Refunds\RefundAllocations;
 use Elcreator\aFinaEfaktura\Refunds\RefundReviewActions;
 use Elcreator\aFinaEfaktura\Peppol\PeppolSender;
 use Elcreator\aFinaEfaktura\Refunds\CreditNoteAdoptions;
+use Elcreator\aFinaEfaktura\Refunds\BlockedReviews;
 use Elcreator\aFinaEfaktura\Refunds\CreditNoteIssuer;
 use Elcreator\aFinaEfaktura\Refunds\RefundParks;
 use Elcreator\aFinaEfaktura\Refunds\SentInvoiceCredits;
@@ -488,6 +489,14 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(CreditNoteIssuer::class),
             $app->make(DocumentQueries::class),
             $app->make(DeliveryQueries::class),
+        ));
+        $this->app->singleton(BlockedReviews::class, static fn ($app) => new BlockedReviews(
+            $app->make(ReviewQueue::class),
+            $app->make(CreditNotes::class),
+            $app->make(CreditNoteIssuer::class),
+            $app->make(SettlementBackfill::class),
+            $app->make(ConnectionRepository::class),
+            $app->make(DocumentQueries::class),
         ));
         $this->app->singleton(OriginalFetchJob::class, static fn ($app) => new OriginalFetchJob(
             $app->make(ConnectionRepository::class),

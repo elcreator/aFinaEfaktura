@@ -293,10 +293,21 @@ final class CreditNoteIssuer
         return ['order_local_id' => $part->orderLocalId, 'review' => $review->errorCode, 'review_id' => $item->id];
     }
 
-    /** The subject of the refund part's REFUND_NO_INVOICE review. */
+    /** The subject of the refund part's own reviews: REFUND_NO_INVOICE, REFUND_INVOICE_APPEARED, REFUND_MIXED_RATES. */
     public static function reviewSubject(RefundPart $part): string
     {
-        return ReviewQueue::subject(BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId) . ':refund:' . rawurlencode($part->ref));
+        return self::refundSubject($part->commerceSource, $part->orderLocalId, $part->ref);
+    }
+
+    /** reviewSubject() of a row, whose `refund_ref` is its part's ref: the subject of its CREDIT_NOTE_BLOCKED. */
+    public static function rowSubject(CreditNote $row): string
+    {
+        return self::refundSubject($row->commerceSource, $row->orderLocalId, $row->refundRef);
+    }
+
+    private static function refundSubject(string $source, string $localId, string $ref): string
+    {
+        return ReviewQueue::subject(BuyerPayload::subjectKeyFor($source, $localId) . ':refund:' . rawurlencode($ref));
     }
 
     /** The invoice of a refund already reviewed as REFUND_NO_INVOICE appeared: the operator sees it once, per refund, even after closing the first review. */
@@ -859,6 +870,7 @@ final class CreditNoteIssuer
      * efaktura.sk takes no more credit notes of the invoice through its API (the row is blocked with the code): the
      * reservation stays with the code, and a person issues the credit note in efaktura.sk and records it in aFina by the
      * external route under the same key. Safe to run again: a redelivery does it while the row keeps its code.
+     * One review per refund (ACC-13b2); those raised on the order before are split by BlockedReviews.
      */
     public function blockedReview(Connection $connection, RefundPart $part, CreditNote $row): ReviewRequired
     {
@@ -867,11 +879,25 @@ final class CreditNoteIssuer
         $correctionId = $originalId === null ? null : $this->corrections->block($connection, $row, $originalId, self::ledgerCode($code));
 
         return new ReviewRequired(ReviewRequired::CREDIT_NOTE_BLOCKED, "efaktura.sk took no credit note of invoice {$row->invoiceId} for order {$part->orderLocalId} through its API ({$code}).",
-            BuyerPayload::subjectKeyFor($part->commerceSource, $part->orderLocalId), array_filter(['order_id' => $part->orderLocalId, 'invoice_id' => $row->invoiceId,
-                'amount_minor' => $row->amountMinor, 'code' => $code, 'correction_id' => $correctionId,
-                // The refund that settles the correction once a person records it by the external route (RefundReviewActions).
-                'payment_id' => $part->paymentId, 'refund_id' => $part->refundId, 'refunded_on' => $part->refundId === null ? null : $this->refundedOn($connection, $part)],
-                static fn ($v) => $v !== null));
+            self::rowSubject($row), $this->blockedDetails($connection, $row, $code, $correctionId, $part));
+    }
+
+    /**
+     * What the review of a blocked row names.
+     *
+     * @param RefundPart|null $part the row's refund, null when its event is not found
+     * @param bool $dayKnown false: `refundedAt` is not the refund's day, so the refund, which would settle on it, is not named
+     * @return array<string, int|string>
+     */
+    public function blockedDetails(Connection $connection, CreditNote $row, ?string $code, ?string $correctionId, ?RefundPart $part, bool $dayKnown = true): array
+    {
+        // The refund that settles the correction once a person records it by the external route (RefundReviewActions).
+        $settles = $part?->refundId !== null && $dayKnown;
+
+        return array_filter(['order_id' => $row->orderLocalId, 'order_hash' => hash('sha256', BuyerPayload::subjectKeyFor($row->commerceSource, $row->orderLocalId)),
+            'invoice_id' => $row->invoiceId, 'amount_minor' => $row->amountMinor, 'code' => $code, 'correction_id' => $correctionId,
+            'payment_id' => $part?->paymentId, 'refund_id' => $settles ? $part->refundId : null, 'refunded_on' => $settles ? $this->refundedOn($connection, $part) : null],
+            static fn ($v) => $v !== null);
     }
 
     /**

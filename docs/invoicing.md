@@ -395,6 +395,21 @@ for a cancelled order's, with a `correction_id`) closes only through an action, 
 - `check_again` closes the review when the correction was issued or taken back in aFina meanwhile (recorded there
   directly), and otherwise leaves it open with `recheck: pending`.
 
+Each blocked refund has a review of its own, also several of one order and of the same amount: its subject is the order's
+with the refund's ref, and its details name the order (`order_id`), the amount, the correction and, when known, the refund.
+An action takes only its own refund. A cancelled order's review stays on the order: it has one credit note of its whole
+invoice, and an invoice credited in full stands, so the order gets no other.
+
+Before ACC-13b2 the blocked refunds of an order shared one review, which named only the last of them. `efaktura:poll`
+splits those within a minute of the update (not a migration: a blocked refund is not delivered again, and a worker still
+on the earlier version may raise one later). The review, open or closed, moves to the refund it names and keeps its id.
+Every other blocked refund of the order whose correction is still awaited gets its own review, once, **also when a person
+had closed the shared one**: only the refund it named was answered. One recorded, taken back or adopted gets none. Its
+refund is read from the event aFina holds; without the event, or without the day of the refund, the review names no
+refund, and the credit note recorded from it stays `settlement_due`. A refund of which aFina holds no correction (its
+lines could not be told) is matched by its invoice, amount, refund and payment, and asked about once too, as whether it
+was credited by hand is not known.
+
 **Settled by the refund.** A credit note never starts a refund. Once a refund's credit note is recorded, the package
 names the aFina refund that returned the money (`refund_id` of the `PaymentRefunded` event) as what settled its
 correction (`Settlement::REFUND`), for the order's share of the refund, on the day of `refunded_at` in the connection's
@@ -566,8 +581,6 @@ credited at its next order event, unless a review was raised for it already.
 - An adopted credit note is compared by its total, tax base and VAT, not by its lines: after a confirmed allocation, the
   allocated lines count as credited. A review raised before this update names no payment, so the K44 document of the credit
   note adopted from it has no `refund` link.
-- The blocked refunds of one order share one `CREDIT_NOTE_BLOCKED` review, which names the last of them. An earlier one
-  is recorded in aFina from its `issue_due` duty.
 - After an edit of the invoice's lines in efaktura.sk, an earlier refund's allocation counts again only through a
   mapping a person confirms (`remap_lines`), and only to a single line of the same content. Lines alike (two identical
   lines then or now), a line whose quantity, price, VAT rate, treatment or the invoice's price mode changed, a deleted

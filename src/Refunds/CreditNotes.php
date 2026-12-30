@@ -112,6 +112,19 @@ final class CreditNotes
         return null;
     }
 
+    /**
+     * Every row of the invoice, or of the order when given, oldest first.
+     *
+     * @param array{0: string, 1: string}|null $order commerce source and local id
+     * @return list<CreditNote>
+     */
+    public function rows(Connection $connection, string $invoiceId, ?array $order = null): array
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connection->id())
+            ->where($order === null ? ['invoice_id' => $invoiceId] : ['commerce_source' => $order[0], 'order_local_id' => $order[1]])
+            ->orderBy('id')->get()->map(static fn (object $row) => CreditNote::hydrate($row))->all();
+    }
+
     /** The row that holds the credit note of efaktura.sk, whatever its invoice. */
     public function holding(Connection $connection, string $creditNoteId): ?CreditNote
     {

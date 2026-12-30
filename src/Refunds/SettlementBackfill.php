@@ -96,12 +96,12 @@ final class SettlementBackfill
 
     /**
      * The refund parts of the wanted refs. Of the events of one fact, one that names its refund wins, and among those
-     * one that tells the refund's day.
+     * one that tells the refund's day. Reads every refund delivery of the connection.
      *
      * @param array<array-key, mixed> $wanted by ref
      * @return array<array-key, array{0: RefundPart, 1: bool}> by ref, with whether the event tells the refund's day
      */
-    private function parts(Connection $connection, array $wanted): array
+    public function parts(Connection $connection, array $wanted): array
     {
         $filter = new DeliveryFilter(RefundsSubscriber::consumerId($connection->id()), eventType: 'PaymentRefunded', withPayload: true);
         $found = [];

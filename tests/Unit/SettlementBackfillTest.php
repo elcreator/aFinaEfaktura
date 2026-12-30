@@ -209,5 +209,6 @@ it('is registered with the package', function () {
     (new aFinaEfakturaServiceProvider($app))->register();
 
     expect($app->bound(SettlementBackfill::class))->toBeTrue()
+        ->and($app->bound(\Elcreator\aFinaEfaktura\Refunds\BlockedReviews::class))->toBeTrue()
         ->and((string) file_get_contents(efakturaPath('src/aFinaEfakturaServiceProvider.php')))->toContain('SettleRefundsCommand::class]');
 });
