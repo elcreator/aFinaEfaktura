@@ -590,7 +590,7 @@ credited at its next order event, unless a review was raised for it already.
   orders) is recorded as one export each, as aFina keeps one export per local movement: the first capture that reaches
   the export under the payment's uuid (one voided by a refund before it was sent does not count), the others under
   their capture's ref and invoice (`capture/<fact ref>/invoice/<invoice id>`). Each keeps its ref across retries. aFina's check whether a shop receipt already crossed to the
-  connection sees only the one under the uuid; a refused export there still counts as crossed.
+  connection sees only the one under the uuid; a refused export there counts as crossed only before aFina 0.1.96.
 - A payment whose outcome stays in doubt (`IN_DOUBT_AMBIGUOUS`) keeps its export open: aFina's ledger holds an equal
   payment of the order until it is decided, also when a person closes the review without binding one.
 - Whether efaktura.sk still shows a sent, unpaid invoice as `issued`, and takes a negative discount line in a credit note, is

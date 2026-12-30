@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- No credit note for a refund that only follows money an accounting service took away or lowered, when a person takes it out of aFina
+  (aFina 0.1.96 or newer): nothing was sold back. An older aFina cannot tell such a refund from any other.
 - On MariaDB with `explicit_defaults_for_timestamp` off, `set_at`, `first_tried_at` and `sent_at` got
   `ON UPDATE CURRENT_TIMESTAMP` from the server, so a later update of the row replaced the time by the present one.
   Times already replaced cannot be restored.
