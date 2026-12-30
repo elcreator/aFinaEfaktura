@@ -123,7 +123,10 @@ final class BlockedReviews
                 $this->supersede($item);
             }
 
-            $this->reviews->rekey($item->id, $subject, $own);
+            if (!$this->reviews->rekey($item, $own)) {
+                // A worker still on the earlier version raised it for another refund: undone, and read again at the next run.
+                throw new \RuntimeException("Review item {$item->id} was raised again while it was moved to its refund.");
+            }
         }
 
         return $this->ask($connection, $rows);

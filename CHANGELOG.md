@@ -23,7 +23,8 @@ All notable changes to this package are recorded here. The format follows
 - ACC-13b2: nothing to run; `efaktura:poll` splits the shared `CREDIT_NOTE_BLOCKED` reviews within a minute. **New reviews
   may appear after the update** for blocked refunds of the same order whose credit note is still awaited, also where the
   shared review was closed before: that answered only the refund it named. Each is asked once. Existing reviews keep
-  their ids, and their subject becomes the refund's.
+  their ids, and their subject becomes the refund's; `subject_key` in `aFinaEfaktura.ReviewRaised` is the refund's too for
+  this code (`order_hash` in the details is the SHA-256 of the order's).
 - DBTS: run migration `2026_12_27_200018_remove_efaktura_timestamp_on_update`. Only MariaDB with
   `explicit_defaults_for_timestamp` off (the default up to 10.9) is changed.
 - ACC-13h-ef: nothing to run in this package, and aFina 0.1.81 is enough as before. From aFina 0.1.86 (run its migrations

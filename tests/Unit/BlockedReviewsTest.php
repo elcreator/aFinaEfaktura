@@ -260,7 +260,54 @@ it('asks once when two runs read the shared review at the same time', function (
         ->and(array_column(($this->items)(), 'count'))->toEqual([2, 1]);
 });
 
-it('raises one item when two workers tell the same refund', function () {
+it('undoes the order when a worker of the version before raises the shared review for another refund meanwhile', function () {
+    ($this->block)('refund-a', 'refund-b');
+    $other = ($this->item)('refund-a')->details;
+    $id = ($this->legacy)('refund-a', 'refund-b');
+    $before = ($this->items)();
+    $raise = fn () => $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'CREDIT_NOTE_BLOCKED', $this->order, $other);
+    $done = false;
+    // After the shared item was read under the lock, before it is moved.
+    DB::listen(function ($query) use (&$done, $raise): void {
+        if (!$done && str_starts_with($query->sql, 'select') && str_contains($query->sql, 'afina_document_corrections')) {
+            $done = true;
+            $raise();
+        }
+    });
+    $first = ($this->split)();
+
+    // The one connection of the suite takes the other worker's raise back too: it is made again.
+    expect([$done, $first])->toBe([true, 0])
+        ->and(($this->items)())->toEqual($before);
+
+    $raise();
+
+    expect(($this->split)())->toBe(1)
+        ->and(($this->item)('refund-a')->id)->toBe($id)
+        ->and(($this->item)('refund-b')->details['refund_id'])->toBe(ACC13B2['refund-b']);
+});
+
+it('raises one item when two workers tell the same refund at the same time', function () {
+    ($this->block)('refund-a');
+    DB::table('efaktura_reviews')->where('code', 'CREDIT_NOTE_BLOCKED')->delete();
+    DB::table(CreditNotes::TABLE)->update(['blocked_code' => 'CREDIT_NOTE_LIMIT']);
+    $refund = fn () => $this->s['delivery']->refund($this->s['connection']->id(), efakturaRefunded(['amount' => 4100, 'factId' => 'refund-a', 'refundId' => ACC13B2['refund-a']]));
+    $inner = null;
+    // The second worker runs after the first one found no open item, before it inserts one.
+    DB::listen(function ($query) use (&$inner, $refund): void {
+        if ($inner === null && str_contains($query->sql, 'efaktura_reviews')) {
+            $inner = false;
+            $inner = $refund();
+        }
+    });
+    $outer = $refund();
+
+    expect($inner->receipt['review_id'])->toBe(($this->item)('refund-a')->id)
+        ->and($outer->receipt['review_id'])->toBe($inner->receipt['review_id'])
+        ->and(($this->items)())->toHaveCount(1);
+});
+
+it('tells a refund with its code kept again in the same item', function () {
     ($this->block)('refund-a');
     DB::table(CreditNotes::TABLE)->update(['blocked_code' => 'CREDIT_NOTE_LIMIT']);
     $refund = fn () => $this->s['delivery']->refund($this->s['connection']->id(), efakturaRefunded(['amount' => 4100, 'factId' => 'refund-a', 'refundId' => ACC13B2['refund-a']]));
