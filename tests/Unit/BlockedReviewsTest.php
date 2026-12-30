@@ -331,7 +331,7 @@ it('finds the refund by its own data when aFina held no correction, also among e
         ->and(($this->split)())->toBe(0);
 })->with([[false], [true]]);
 
-it('asks about every refund alike when nothing tells which one a closed shared review answered', function (bool $closed) {
+it('asks about every refund alike when nothing tells which one a shared review named', function (bool $closed) {
     ($this->block)('refund-a', 'refund-b');
     ($this->unheld)();
     // Named the first refund, raised last after a retry.
@@ -342,10 +342,13 @@ it('asks about every refund alike when nothing tells which one a closed shared r
     $again = ($this->split)();
     $open = array_filter([($this->item)('refund-a'), ($this->item)('refund-b')], static fn (ReviewItem $i) => $i->isOpen());
 
-    expect([$raised, $again])->toBe([$closed ? 2 : 1, 0])
+    $shared = $this->s['reviews']->find($id);
+
+    expect([$raised, $again])->toBe([2, 0])
         ->and($open)->toHaveCount(2)
-        // The closed one stays on the order, as the person left it.
-        ->and($this->s['reviews']->find($id)->subjectKey === $this->order)->toBe($closed);
+        // It stays on the order: closed as the person left it, or now that each refund is asked about.
+        ->and([$shared->subjectKey, $shared->isOpen()])->toBe([$this->order, false])
+        ->and($shared->details['refund_id'] ?? null)->toBe(ACC13B2['refund-a']);
 })->with([[false], [true]]);
 
 it('names no refund when aFina no longer has its event', function () {

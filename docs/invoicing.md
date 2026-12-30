@@ -408,8 +408,9 @@ had closed the shared one**: only the refund it named was answered. One recorded
 refund is read from the event aFina holds; without the event, or without the day of the refund, the review names no
 refund, and the credit note recorded from it stays `settlement_due`. A refund of which aFina holds no correction (its
 lines could not be told) is matched by its invoice, amount, refund and payment, and asked about once too, as whether it
-was credited by hand is not known. When a closed shared review could have named several such refunds, it stays on the order
-and each of them is asked about, also the one it answered: check in efaktura.sk before crediting it again.
+was credited by hand is not known. When a shared review could have named several such refunds, it stays on the order and
+each of them is asked about; an open one is then closed (`superseded`). With a closed one that includes the refund it
+answered: check in efaktura.sk before crediting it again.
 
 **Settled by the refund.** A credit note never starts a refund. Once a refund's credit note is recorded, the package
 names the aFina refund that returned the money (`refund_id` of the `PaymentRefunded` event) as what settled its

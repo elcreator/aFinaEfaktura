@@ -22,9 +22,9 @@ use Illuminate\Support\Facades\DB;
  * which named only the last of them. efaktura:poll runs it every minute: a blocked refund is not delivered again, and a
  * worker still on the earlier version may raise one after the migrations ran.
  *
- * - Each such item, open or closed, moves to the refund it names, with its id. A closed one answers for that refund; when
- *   nothing tells which of several it named, it stays on the order and answers for none.
+ * - Each such item, open or closed, moves to the refund it names, with its id. A closed one answers for that refund.
  * - Every other blocked refund of the order whose credit note is still awaited gets a review of its own, once.
+ * - One that may name several refunds alike stays on the order and answers for none: each is asked about, then it closes.
  *
  * Once all are moved, an order has no such item left and is not looked at again. One order is one transaction under its lock:
  * stopped, it is done whole at the next run; two runs ask once.
@@ -110,13 +110,18 @@ final class BlockedReviews
         $rows = array_filter($rows, static fn (CreditNote $row): bool => !str_starts_with($row->refundRef, SentInvoiceCredits::REF_PREFIX)
             && BuyerPayload::subjectKeyFor($row->commerceSource, $row->orderLocalId) === $subject);
 
-        foreach ($items as $item) {
-            $row = $this->named($connection, $item, $rows);
+        $unclear = [];
 
-            if ($row === null) {
+        foreach ($items as $item) {
+            $named = $this->named($connection, $item, $rows);
+
+            if (count($named) !== 1) {
+                $named === [] || !$item->isOpen() || $unclear[] = $item;
+
                 continue;
             }
 
+            $row = $named[0];
             $own = CreditNoteIssuer::rowSubject($row);
 
             // Its delivery stopped before told() and raised the refund's own review since: that one is the question.
@@ -130,7 +135,11 @@ final class BlockedReviews
             }
         }
 
-        return $this->ask($connection, $rows);
+        $raised = $this->ask($connection, $rows);
+        // Each refund it may name has its own review now.
+        array_map($this->supersede(...), $unclear);
+
+        return $raised;
     }
 
     /**
@@ -170,14 +179,13 @@ final class BlockedReviews
     }
 
     /**
-     * The refund the item names: by its correction, else (aFina held none) the blocked row of its invoice and amount
-     * without one, of several the one of the item's refund or payment. When several stay, a closed item names none: it
-     * would take a refund for answered that may not be, so each is asked about. An open item is a question in any case: it
-     * goes to the last one without a review, and the others get theirs.
+     * The refund the item names, or the several it may name: by its correction, else (aFina held none) the blocked row of its invoice and amount
+     * without one, of several the one of the item's refund or payment.
      *
      * @param array<CreditNote> $rows
+     * @return list<CreditNote>
      */
-    private function named(Connection $connection, ReviewItem $item, array $rows): ?CreditNote
+    private function named(Connection $connection, ReviewItem $item, array $rows): array
     {
         $id = $item->details['correction_id'] ?? null;
         $correction = is_string($id) ? $this->queries->find($id) : null;
@@ -185,11 +193,11 @@ final class BlockedReviews
         if ($correction !== null) {
             foreach ($rows as $row) {
                 if ($correction->source === CreditCorrections::SOURCE && $correction->key === CreditCorrections::key($connection, $row)) {
-                    return $row;
+                    return [$row];
                 }
             }
 
-            return null;
+            return [];
         }
 
         $alike = [];
@@ -210,14 +218,7 @@ final class BlockedReviews
             }
         }
 
-        if (count($alike) > 1 && !$item->isOpen()) {
-            return null;
-        }
-
-        $unasked = array_filter($alike, fn (CreditNote $row): bool => !$this->reviews->raised($connection->id(), self::CODE, CreditNoteIssuer::rowSubject($row)));
-        $alike = $unasked === [] ? $alike : $unasked;
-
-        return $alike === [] ? null : end($alike);
+        return array_values($alike);
     }
 
     /** The row's correction, on the K44 document of its own invoice. */
