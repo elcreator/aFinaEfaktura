@@ -252,7 +252,6 @@ it('takes the document to a correction recorded by its number when record_extern
 
 it('gives one credit note to one of two refunds, also when both are adopted at the same time', function (bool $atOnce) {
     ($this->paid)();
-    // Two refunds of an order share the review: each keeps the item as it was shown for its own refund.
     $first = $this->s['reviews']->find((int) ($this->blocked)(['amount' => 6150, 'factId' => 'refund-a']));
     $second = $this->s['reviews']->find((int) ($this->blocked)(['amount' => 6150, 'factId' => 'refund-b']));
     $note = ($this->byHand)('50.00');

@@ -319,6 +319,41 @@ final class ReviewQueue
         return $this->table()->where(['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey])->exists();
     }
 
+    /**
+     * Items of the code, open or closed, raised on a whole order rather than on one of its refunds. An own subject of a
+     * refund hashed for its length may be among them (subject()): the caller compares the subject.
+     *
+     * @return list<ReviewItem>
+     */
+    public function onOrders(string $code): array
+    {
+        return $this->table()->where('code', $code)->where('subject_key', 'not like', '%:refund:%')
+            ->orderBy('id')->get()->map(static fn (object $row) => self::hydrate($row))->all();
+    }
+
+    /**
+     * Items of the code and subject: the open one first, then the closed ones, newest first; locked until the caller's
+     * transaction ends.
+     *
+     * @return list<ReviewItem>
+     */
+    public function history(string $connectionId, string $code, string $subjectKey): array
+    {
+        return $this->table()->where(['connection_id' => $connectionId, 'code' => $code, 'subject_key' => $subjectKey])
+            ->orderByDesc('id')->lockForUpdate()->get()->map(static fn (object $row) => self::hydrate($row))
+            ->sortByDesc(static fn (ReviewItem $item) => $item->isOpen())->values()->all();
+    }
+
+    /**
+     * Moves an item to another subject; its id, state and details stay, so what points to it still works. Only one open
+     * item of a code fits a subject: the caller looks first. False when it moved, or was raised again (which replaces
+     * its details), since `$item` was read.
+     */
+    public function rekey(ReviewItem $item, string $to): bool
+    {
+        return $this->table()->where('id', $item->id)->where('subject_key', $item->subjectKey)->where('count', $item->count)->update(['subject_key' => $to]) === 1;
+    }
+
     /** The open item of a connection, code and subject, if any. */
     public function findOpen(string $connectionId, string $code, string $subjectKey): ?ReviewItem
     {

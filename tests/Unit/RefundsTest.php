@@ -101,6 +101,24 @@ it('makes no credit note for a refund that only follows money an accounting serv
         ->and(($this->credits)())->toHaveCount(1);
 });
 
+it('lets a refund wait while aFina is not migrated and cannot tell whether it needs a credit note', function () {
+    if (!class_exists(MirroredRefunds::class)) {
+        $this->markTestSkipped('This aFina does not tell such refunds.');
+    }
+
+    ($this->paid)();
+    $rename = static fn (string $from, string $to) => Schema::table(ExternalMoneyLedger::EVENTS, static fn ($table) => $table->renameColumn($from, $to));
+    $rename('refund_uuid', 'refund_away');
+    $waits = ($this->refund)();
+    $none = ($this->credits)();
+    $rename('refund_away', 'refund_uuid');
+
+    expect([$waits->kind, $waits->code, $waits->wakeAt?->format('H:i:s')])->toBe([DeliveryOutcome::PARKED, 'AWAITING_AFINA_MIGRATION', '10:05:00'])
+        ->and($none)->toBe([])
+        ->and(($this->refund)()->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->credits)())->toHaveCount(1);
+});
+
 it('only issues the credit note of an invoice that never went through Peppol, in its PDF format', function () {
     ($this->setUp)(['invoice' => ['scope' => 'all']]);
     ($this->order)(['customer' => efakturaPerson()]);

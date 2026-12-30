@@ -7,8 +7,11 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- Each refund whose credit note efaktura.sk does not take has its own `CREDIT_NOTE_BLOCKED` review. The blocked refunds of
+  one order shared one that named only the last, so an earlier one could no longer be adopted once it was closed.
 - No credit note for a refund that only follows money an accounting service took away or lowered, when a person takes it out of aFina
   (aFina 0.1.96 or newer): nothing was sold back. An older aFina cannot tell such a refund from any other.
+  Between the update of aFina and its migrations a refund waits (`AWAITING_AFINA_MIGRATION`) and goes on within minutes after them.
 - On MariaDB with `explicit_defaults_for_timestamp` off, `set_at`, `first_tried_at` and `sent_at` got
   `ON UPDATE CURRENT_TIMESTAMP` from the server, so a later update of the row replaced the time by the present one.
   Times already replaced cannot be restored.
@@ -17,6 +20,11 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-13b2: nothing to run; `efaktura:poll` splits the shared `CREDIT_NOTE_BLOCKED` reviews within a minute. **New reviews
+  may appear after the update** for blocked refunds of the same order whose credit note is still awaited, also where the
+  shared review was closed before: that answered only the refund it named, and none when nothing tells which. Each is asked once. Existing reviews keep
+  their ids, and their subject becomes the refund's; `subject_key` in `aFinaEfaktura.ReviewRaised` is the refund's too for
+  this code (`order_hash` in the details is the SHA-256 of the order's).
 - DBTS: run migration `2026_12_27_200018_remove_efaktura_timestamp_on_update`. Only MariaDB with
   `explicit_defaults_for_timestamp` off (the default up to 10.9) is changed.
 - ACC-13h-ef: nothing to run in this package, and aFina 0.1.81 is enough as before. From aFina 0.1.86 (run its migrations

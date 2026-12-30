@@ -17,6 +17,8 @@ final class WaitingFor extends EfakturaException
 
     // EF05: a capture waits for the invoice, the full payment, the Peppol send or the original (spec §12.1).
     public const AWAITING_INVOICE = 'AWAITING_INVOICE';
+    /** aFina 0.1.96 or newer is installed and its migrations have not run. */
+    public const AWAITING_AFINA_MIGRATION = 'AWAITING_AFINA_MIGRATION';
     public const AWAITING_FULL_PAYMENT = 'AWAITING_FULL_PAYMENT';
     public const AWAITING_SENT = 'AWAITING_SENT';
     public const AWAITING_ORIGINAL = 'AWAITING_ORIGINAL';
@@ -24,8 +26,10 @@ final class WaitingFor extends EfakturaException
     /**
      * @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn
      * @param string|null $remedyKey the translation key of the remedy, for a code of aFina's own
+     * @param \DateTimeInterface|null $wakeAt when to try again; null leaves it to the subjects and the kernel's recheck
      */
-    public function __construct(string $errorCode, string $message, public readonly array $wakeOn = [], private readonly ?string $remedyKey = null)
+    public function __construct(string $errorCode, string $message, public readonly array $wakeOn = [], private readonly ?string $remedyKey = null,
+        public readonly ?\DateTimeInterface $wakeAt = null)
     {
         parent::__construct($errorCode, $message);
     }

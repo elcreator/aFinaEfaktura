@@ -9,6 +9,7 @@ use Elcreator\aFinaEfaktura\Inbound\InboundQueue;
 use Elcreator\aFinaEfaktura\Inbound\Poller;
 use Elcreator\aFinaEfaktura\Inbound\PollRequests;
 use Elcreator\aFinaEfaktura\Issuer\AnswerWatch;
+use Elcreator\aFinaEfaktura\Refunds\BlockedReviews;
 use Elcreator\aFinaEfaktura\Refunds\RefundAllocations;
 use Elcreator\aFinaEfaktura\Refunds\RefundParks;
 use Elcreator\aFinaEfaktura\Support\Lang;
@@ -21,7 +22,8 @@ use Illuminate\Console\Command;
  * connection polled on this site that has a status read or an event list read due (spec §16.2). `--now` queues it
  * whatever is due; `{connection}` (id or organisation id) limits it to one. It also has aFina decide undecided orders
  * again when what the package answers about them changed (AnswerWatch), and queues again a refund delivery that expired
- * while its allocation was being confirmed on an aFina before 0.1.86 (RefundParks::rerunConfirmed()).
+ * while its allocation was being confirmed on an aFina before 0.1.86 (RefundParks::rerunConfirmed()), and splits the
+ * CREDIT_NOTE_BLOCKED reviews refunds of an order shared before ACC-13b2 (BlockedReviews).
  */
 class PollCommand extends Command
 {
@@ -30,7 +32,7 @@ class PollCommand extends Command
     protected $description = 'Queue the efaktura.sk status poll of connections that have something due.';
 
     public function handle(EfakturaConnections $connections, Poller $poller, InboundQueue $queue, Settings $settings, ?AnswerWatch $answers = null,
-        ?RefundParks $parks = null): int
+        ?RefundParks $parks = null, ?BlockedReviews $blocked = null): int
     {
         if (!(bool) $settings->get(null, 'enabled', true)) {
             return self::SUCCESS;
@@ -49,6 +51,7 @@ class PollCommand extends Command
         $this->line(Lang::get('console_poll_queued', ['count' => $queued]));
         $answers?->refresh();
         $parks?->rerunConfirmed(new RefundAllocations(), Carbon::now()->toDateTimeImmutable(), 'efaktura:poll', Lang::get('allocation_delivery_rerun_reason'));
+        $blocked?->split();
 
         return self::SUCCESS;
     }

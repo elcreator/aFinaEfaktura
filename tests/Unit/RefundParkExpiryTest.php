@@ -311,7 +311,7 @@ it('queues the delivery again on the next poll when the worker held it running a
         $command->setOutput(new \Illuminate\Console\OutputStyle($input, $output));
 
         return [Container::getInstance()->call([$command, 'handle'], ['connections' => $this->s['connections'], 'poller' => $this->s['poller'],
-            'queue' => $this->s['inboundQueue'], 'settings' => $this->s['settings'], 'answers' => null]), $output->fetch()];
+            'queue' => $this->s['inboundQueue'], 'settings' => $this->s['settings'], 'answers' => null, 'blocked' => null]), $output->fetch()];
     };
     // The worker has claimed it: the confirmation's own look after the close finds it running.
     DB::table('afina_deliveries')->where('consumer_id', $this->consumer)->update(['status' => 'running']);

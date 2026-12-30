@@ -124,6 +124,12 @@ which need aFina's refund permission (`afina_refund`) besides managing aFina:
 | `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `record_external` (asks for a confirmation; settles the correction by the refund the details name, `refund_id` and `refunded_on`, when they do) | `evidence`: the credit note's number; `issued_on`: `YYYY-MM-DD` |
 | `CREDIT_NOTE_BLOCKED`, `CANCEL_SENT_INVOICE` (`blocked`) | `check_again` | none |
 
+A `CREDIT_NOTE_BLOCKED` is about one refund (subject `order:<source>:<order>:refund:<ref>`, shortened with a hash over 128
+bytes); its details name the order (`order_id`; `order_hash`, the SHA-256 of the order's subject). `efaktura:poll` moves
+one raised on the whole order by an earlier version to the refund it names, with its id, and raises one for each other
+refund still awaited ([details](invoicing.md#refunds-and-cancelled-orders)). A shared review whose refund already has one
+of its own is closed with the action `superseded`.
+
 The details of a refund being allocated show `line_<n>` for each line of the invoice (up to what aFina shows of the
 details; `lines_more` counts the rest, and `show_lines` shows them from another line, kept as `lines_from`), `invoice_ids` (the invoice's credit notes the package did not issue, 20 at a time: `credits_more`
 counts the rest, and `show_credits` shows them from another one, kept as `credits_from`; a confirmation counts all of

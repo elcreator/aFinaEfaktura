@@ -387,7 +387,7 @@ final class SentInvoiceCredits
     /** A person issues the credit note in efaktura.sk: once the review exists, blockedTold() closes the invoice. */
     private function blocked(string $source, string $localId, IssuedInvoice $invoice, ReviewRequired $e): ReviewRequired
     {
-        return $this->review($source, $localId, $invoice, 'blocked', array_diff_key($e->details, ['order_id' => true, 'invoice_id' => true]));
+        return $this->review($source, $localId, $invoice, 'blocked', array_diff_key($e->details, ['order_id' => true, 'order_hash' => true, 'invoice_id' => true]));
     }
 
     /**
