@@ -127,7 +127,7 @@ it('needs the review action fields and the legal duties of aFina 0.1.81, so an o
     expect(KernelSupport::REQUIRED)->toContain(['Elcreator\\aFina\\Review\\ResolvesWithActionInputs', 'resolveWithInputs'])
         ->and(KernelSupport::REQUIRED)->toContain(['Elcreator\\aFina\\Documents\\Issuers\\IssuerAnswer', 'required'])
         ->and(KernelSupport::MINIMUM)->toStartWith('aFina 0.1.81 ')
-        ->and(json_decode((string) file_get_contents(efakturaPath('composer.json')), true)['require']['elcreator/afina'])->toBe('^0.1.81');
+        ->and(json_decode((string) file_get_contents(efakturaPath('composer.json')), true)['require']['elcreator/afina'])->toBe('^0.1.84 || dev-main');
 });
 
 it('logs a kernel failure during registration instead of taking the site down', function () {
