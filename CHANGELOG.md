@@ -7,6 +7,8 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- On Evolution CMS 3.6 (Laravel 13) `efaktura:poll` did not queue again the deliveries of refunds whose allocation was
+  confirmed while the worker held them.
 - Each refund whose credit note efaktura.sk does not take has its own `CREDIT_NOTE_BLOCKED` review. The blocked refunds of
   one order shared one that named only the last, so an earlier one could no longer be adopted once it was closed.
 - No credit note for a refund that only follows money an accounting service took away or lowered, when a person takes it out of aFina

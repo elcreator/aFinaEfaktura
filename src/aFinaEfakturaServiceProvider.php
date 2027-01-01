@@ -490,6 +490,8 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             $app->make(DocumentQueries::class),
             $app->make(DeliveryQueries::class),
         ));
+        // Bound by name: since Laravel 13 a command gets null for an optional class the container does not know.
+        $this->app->singleton(RefundParks::class, static fn ($app) => new RefundParks($app->make(DeliveryQueries::class), $app->make(Parking::class)));
         $this->app->singleton(BlockedReviews::class, static fn ($app) => new BlockedReviews(
             $app->make(ReviewQueue::class),
             $app->make(CreditNotes::class),

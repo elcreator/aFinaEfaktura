@@ -33,8 +33,13 @@ follows its status through webhooks. It talks to the shop only through aFina.
 ## Install
 
 ```sh
-composer require elcreator/afinaefaktura
+cd core
+php artisan package:installrequire elcreator/afinaefaktura "*"
+php artisan migrate
 ```
+
+The CMS's own command adds the package to `core/custom/composer.json` and puts the previous state back when the
+installation fails.
 
 ## Quick start
 
