@@ -203,7 +203,7 @@ final class InvoiceExporter
         // An order older than the package may be cancelled with its very next event.
         $this->cancellationStart->seenOpen($connection, $order);
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->label(), 'document_id' => $documentId, 'peppol' => $peppol ? 'expected' : 'not_expected']
-            + $receipt + array_filter(['adopted' => $invoice->adopted ?: null]);
+            + $receipt + array_filter(['adopted' => $invoice->adopted ?: null, 'delivery_country_assumed' => $meta['delivery_country_assumed'] ?? null]);
         // The operator's alternative path for a buyer outside Peppol, read on every path that reaches here (a recovered
         // create skips issue()): never sent through Peppol.
         $decision = $peppol && ($meta['sent'] ?? false) !== true ? $this->holds->decision($connection, $order) : null;
@@ -411,11 +411,13 @@ final class InvoiceExporter
         // The send cut-off holds back every new create attempt; one that may have landed is still recovered.
         $beforeNewAttempt = $decision->expected() ? fn () => $this->window->beforeCreate($connection) : null;
 
-        $context = self::context($trigger, $capture, $triggerAt);
+        $assumed = array_filter(['delivery_country_assumed' => $this->eligibility->assumedDelivery($connection, $order)]);
+        // Kept with the attempt too: the setting may be another when a lost answer is recovered.
+        $context = self::context($trigger, $capture, $triggerAt) + $assumed;
         [$invoice, $draft] = $this->issuer->issue($connection, $order, $this->draft($connection, $order, $context), $client, self::DOCUMENT_TYPE,
             $beforeNewAttempt, $decision->expected(), $context);
 
-        $this->references->attach($connection, $order, $invoice, ['peppol' => $decision->toArray()]);
+        $this->references->attach($connection, $order, $invoice, ['peppol' => $decision->toArray()] + $assumed);
         $drift = $draft !== null && $invoice->totalMinor !== null ? $invoice->totalMinor - $draft->total->amount_minor : null;
 
         return [$invoice, $drift, $check];
@@ -453,7 +455,8 @@ final class InvoiceExporter
             $absent();
         }
 
-        $this->references->attach($connection, $order, $invoice, ['peppol' => ['expected' => $earlier->peppolExpected === true, 'reasons' => ['recovered_attempt']]]);
+        $this->references->attach($connection, $order, $invoice, ['peppol' => ['expected' => $earlier->peppolExpected === true, 'reasons' => ['recovered_attempt']]]
+            + array_intersect_key($earlier->buildContext, ['delivery_country_assumed' => 0]));
 
         return [$invoice, $draft !== null && $invoice->totalMinor !== null ? $invoice->totalMinor - $draft->total->amount_minor : null];
     }

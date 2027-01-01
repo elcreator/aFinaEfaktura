@@ -163,6 +163,37 @@ final class BuyerPayload
             ?? ($billing?->country !== null && mb_strtolower(trim((string) $billing->countryText)) === mb_strtolower($text) ? $billing->country : '');
     }
 
+    /** deliveryCountry() by the connection's settings, the one reading every decision uses: SK where deliveryAssumed() says so. */
+    public static function deliveryFor(Settings $settings, Connection $connection, OrderSnapshot $order): ?string
+    {
+        return self::deliveryAssumed($settings, $connection, $order) ? 'SK' : self::deliveryCountry($order, (array) $settings->get($connection, 'buyers.country_map', []));
+    }
+
+    /**
+     * Whether the goods count as delivered in Slovakia only because the seller says so (`buyers.assume_delivery_slovakia`):
+     * the order names no delivery country at all, under no key of the delivery, and its billing country is known and
+     * not contradicted by its name.
+     */
+    public static function deliveryAssumed(Settings $settings, Connection $connection, OrderSnapshot $order): bool
+    {
+        $map = (array) $settings->get($connection, 'buyers.country_map', []);
+
+        if ($settings->get($connection, 'buyers.assume_delivery_slovakia', false) !== true || self::deliveryCountry($order, $map) !== '') {
+            return false;
+        }
+
+        foreach ($order->shipping as $key => $value) {
+            if (str_contains(strtolower((string) $key), 'country') && (!is_scalar($value) ? $value !== null : trim((string) $value) !== '')) {
+                return false;
+            }
+        }
+
+        $named = self::named((string) $order->billingAddress?->countryText, $map);
+        $billing = $order->billingAddress?->country ?? $named;
+
+        return $billing !== null && ($named === null || $named === $billing);
+    }
+
     /**
      * Whether the billing address has a code of one country and the name of another, one of them Slovakia.
      *
@@ -171,10 +202,17 @@ final class BuyerPayload
     public static function countryDisputed(OrderSnapshot $order, array $countryMap): bool
     {
         $code = $order->billingAddress?->country;
-        $text = trim((string) $order->billingAddress?->countryText);
-        $named = self::mapped($text, $countryMap) ?? (preg_match('~^[A-Za-z]{2}$~', $text) === 1 ? strtoupper($text) : null);
+        $named = self::named((string) $order->billingAddress?->countryText, $countryMap);
 
         return $code !== null && $named !== null && $code !== $named && in_array('SK', [$code, $named], true);
+    }
+
+    /** @param array<array-key, mixed> $countryMap */
+    private static function named(string $text, array $countryMap): ?string
+    {
+        $text = trim($text);
+
+        return self::mapped($text, $countryMap) ?? (preg_match('~^[A-Za-z]{2}$~', $text) === 1 ? strtoupper($text) : null);
     }
 
     /** @param array<array-key, mixed> $countryMap */

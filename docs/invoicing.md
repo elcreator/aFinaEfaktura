@@ -88,6 +88,15 @@ because a wrong "no" would break the law. The day is the day of the decision in 
   VAT rate above 0 % (`supply_vat_unknown`: map the exemption for `country:SK`); `peppol.supplier_sk_vat_payer = true`
   on a connection that says "not a VAT payer" (`seller_vat_status_unclear`). One taxed line is enough for the duty.
 - A treatment mapped by country gives no definite "no" while the billing or delivery country is not known.
+
+<a id="no-delivery-country"></a>
+**No delivery country.** A shop that sells only in Slovakia may store none. With `buyers.assume_delivery_slovakia = true`
+(off by default) an order that ships goods and names no delivery country counts as delivered in Slovakia. It is only for
+a country that is not there. These still wait for a person: text `buyers.country_map` does not explain, a country under
+any other key of the delivery, a missing billing country, and a billing country whose code and name differ. A buyer billed
+abroad then counts as one who gets the goods in Slovakia (`buyer_foreign_sk_signs`) and waits too. The invoice itself is the
+same; its reference in aFina and the delivery receipt keep `delivery_country_assumed: SK`. Switching the setting on has aFina
+decide the waiting orders again.
 - `peppol.block_on_unknown = false` has no effect any more: an unknown decision always waits for a person.
 
 The buyer's participant is the DIČ under scheme `0245` on live and `9915` on test, never the IČO or the IČ DPH.

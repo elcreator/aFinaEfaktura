@@ -47,7 +47,7 @@ final class TaxResolver
     {
         $country = $buyer->country;
         $key = $country === null ? null : "country:{$country}";
-        $delivery = $country === 'SK' ? BuyerPayload::deliveryCountry($order, (array) $this->settings->get($connection, 'buyers.country_map', [])) : null;
+        $delivery = $country === 'SK' ? BuyerPayload::deliveryFor($this->settings, $connection, $order) : null;
         $value = null;
 
         if ($delivery !== null && $delivery !== '' && $delivery !== 'SK') {

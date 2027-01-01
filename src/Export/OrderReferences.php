@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\DB;
  * - `invoice`: the issued invoice (IssuedInvoice, no buyer data);
  * - `document_id`: its K44 document, once recorded;
  * - `peppol`: the eligibility decision made when it was issued (expected, reasons, time, rules version);
+ * - `delivery_country_assumed`: `SK` when the order named no delivery country and `buyers.assume_delivery_slovakia` stood in;
  * - `sent`: true once efaktura.sk accepted the Peppol send;
  * - `sending`: when a Peppol send was handed over whose outcome is not stored yet;
  * - `void`: the storno of a cancelled order's invoice (Refunds\InvoiceVoider): `state` `pending` from before its checks

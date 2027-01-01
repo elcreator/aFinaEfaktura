@@ -249,6 +249,43 @@ it('reads where the goods go, and the treatment mapped for a Slovak buyer\'s del
         ->and($decide(['shipping' => ['country' => 'PL']]))->toBe(['delivery_foreign']);
 });
 
+it('counts an order that names no delivery country as delivered in Slovakia only with the setting, and only then', function (array $order, array $off, array $on, bool $assumed, array $map = []) {
+    $at = new DateTimeImmutable('2027-01-15T10:00:00Z');
+    $order = efakturaOrder($order);
+    $decide = function (bool $assume) use ($order, $at, $map): array {
+        $eligibility = ($this->eligibility)(['buyers' => ['assume_delivery_slovakia' => $assume, 'country_map' => $map]]);
+
+        return [$eligibility->forOrder($this->connection, $order, $at)->reasons, $eligibility->assumedDelivery($this->connection, $order)];
+    };
+
+    expect($decide(false))->toBe([$off, null])->and($decide(true))->toBe([$on, $assumed ? 'SK' : null]);
+})->with([
+    'none' => [['shipping' => []], ['delivery_country_unknown'], ['domestic_b2b'], true],
+    'an address without a country' => [['shipping' => ['country' => ' ', 'country_code' => null, 'city' => 'Košice']], ['delivery_country_unknown'], ['domestic_b2b'], true],
+    'the billing country only by its name' => [fn () => ['shipping' => [], 'billing' => efakturaAddress(['country' => null, 'countryText' => 'Slovensko'])], ['delivery_country_unknown'], ['domestic_b2b'], true, ['slovensko' => 'SK']],
+    'text the map does not know' => [['shipping' => ['country' => 'Slovensko']], ['delivery_country_unknown'], ['delivery_country_unknown'], false],
+    'another country under another key' => [['shipping' => ['country' => '', 'country_name' => 'Česko']], ['delivery_country_unknown'], ['delivery_country_unknown'], false],
+    'another country' => [['shipping' => ['country' => 'CZ']], ['delivery_foreign'], ['delivery_foreign'], false],
+    'Slovakia' => [['shipping' => ['country' => 'SK']], ['domestic_b2b'], ['domestic_b2b'], false],
+    'nothing shipped' => [fn () => ['shipping' => [], 'deliveryRequired' => false, 'lines' => [efakturaLine(['ships' => false])]], ['domestic_b2b'], ['domestic_b2b'], false],
+    'no billing country' => [fn () => ['shipping' => [], 'billing' => efakturaAddress(['country' => null])], ['buyer_country_unknown', 'delivery_country_unknown'], ['buyer_country_unknown', 'delivery_country_unknown'], false],
+    'a billing code and name that differ' => [fn () => ['shipping' => [], 'billing' => efakturaAddress(['countryText' => 'Nemecko'])], ['delivery_country_unknown', 'buyer_country_unclear'], ['delivery_country_unknown', 'buyer_country_unclear'], false, ['nemecko' => 'DE']],
+    'a company billed abroad' => [fn () => ['shipping' => [], 'billing' => efakturaAddress(['country' => 'DE']), 'customer' => efakturaCustomer(['companyId' => null, 'taxId' => null, 'vatId' => 'DE123456789'])],
+        ['buyer_dic_missing', 'delivery_country_unknown'], ['buyer_foreign_sk_signs', 'buyer_dic_missing'], true],
+]);
+
+it('reads the delivery country by the one setting in every place', function () {
+    $readers = [];
+
+    foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator(efakturaPath('src'), FilesystemIterator::SKIP_DOTS)) as $file) {
+        if (preg_match('~deliveryCountry\(\$order|shipping\[.country.\]~', (string) file_get_contents($file->getPathname())) === 1) {
+            $readers[] = $file->getFilename();
+        }
+    }
+
+    expect($readers)->toBe(['BuyerPayload.php']);
+});
+
 it('tells an order that ships nothing from one whose destination is not known', function (?bool $required, array $ships, array $shipping, array $reasons) {
     $order = efakturaOrder(['deliveryRequired' => $required, 'shipping' => $shipping,
         'lines' => array_map(static fn (int $i) => efakturaLine(['lineKey' => "l{$i}", 'ships' => $ships[$i]]), array_keys($ships))]);

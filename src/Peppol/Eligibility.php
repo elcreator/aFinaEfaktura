@@ -135,10 +135,16 @@ final class Eligibility
             ? new PeppolDecision(true, [self::OPERATOR, ...$decision->reasons], $decision->decidedAt) : $decision;
     }
 
-    /** Where the goods go, as BuyerPayload::deliveryCountry() reads it. */
+    /** Where the goods go, as BuyerPayload::deliveryFor() reads it. */
     public function deliveryCountry(Connection $connection, OrderSnapshot $order): ?string
     {
-        return BuyerPayload::deliveryCountry($order, (array) $this->settings->get($connection, 'buyers.country_map', []));
+        return BuyerPayload::deliveryFor($this->settings, $connection, $order);
+    }
+
+    /** SK when the order names no delivery country and the seller's setting stands in for it, else null. */
+    public function assumedDelivery(Connection $connection, OrderSnapshot $order): ?string
+    {
+        return BuyerPayload::deliveryAssumed($this->settings, $connection, $order) ? 'SK' : null;
     }
 
     /**

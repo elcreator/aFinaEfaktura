@@ -100,6 +100,7 @@ See [Routing, buyer, lines and mappings](routing-and-mappings.md).
 | `orders.commerce_source` | string or null, `null` | Pins the order source when several are bound |
 | `buyers.send_contact` | map, `company` true, `person` false | Whether the buyer's contact data is sent, per buyer kind |
 | `buyers.country_map` | map, `[]` | Country name to ISO-2 code, for shops that store only a name |
+| `buyers.assume_delivery_slovakia` | bool, `false` | `true`: an order that ships goods but names no delivery country counts as delivered in Slovakia instead of waiting for a person. See [Peppol](invoicing.md#no-delivery-country) and, for who answers for it, [LB-SK-EINV-DUTY](legal-basis.md) |
 | `buyers.derive_dic_from_vat` | bool, `false` | Derive the DIČ from the IČ DPH. Off: the two are only compared, a mismatch is a review |
 | `items.unit` | string, `ks` | Unit of a line unless an `efaktura.unit` mapping says otherwise |
 | `items.discount_line_name` | map by language, `en` Discount | Name of the discount line |

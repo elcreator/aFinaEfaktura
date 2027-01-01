@@ -109,6 +109,9 @@ or higher, it uses the numbers before that act.
   - **Does not hold:** the seller is no VAT payer, or is registered only under § 5 (`peppol.supplier_sk_vat_payer = false`);
     a consumer without a DIČ or IČ DPH (one who turns out to be a business is ods. 8); a company billed abroad without
     Slovak signs; an exempt supply; a treatment the seller lists in `peppol.excluded_scenarios`.
+  - **Not a rule of law:** `buyers.assume_delivery_slovakia` (off by default) takes an order without a delivery country for
+    one delivered in Slovakia. The law knows no such presumption. The seller who switches it on states that this is so for
+    the shop's orders and answers for it, also for an invoice made out wrongly because the goods went abroad.
 - **What the order does not say, so the package cannot see it:**
   - the day of supply. The package takes the day it is asked, in Bratislava. An order invoiced in December 2026 and supplied in
     January 2027 is treated as before the duty: **unverified** whether a payment taken in 2026 for a supply in 2027 needs the

@@ -9,6 +9,9 @@ All notable changes to this package are recorded here. The format follows
 
 - Test connection and `efaktura:doctor` warn (`refund_id_hidden`) when a minimisation policy of the site hides or masks `/refund_id`:
   aFina then settled no credit note of a refund and nothing said so. It stops nothing.
+- Setting `buyers.assume_delivery_slovakia`, off by default: an order that ships goods and names no delivery country counts as
+  delivered in Slovakia instead of waiting for a person from 2027-01-01. The seller answers for the assumption
+  (docs/legal-basis.md); the invoice's reference keeps `delivery_country_assumed`.
 
 ### Fixed
 
