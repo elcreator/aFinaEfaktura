@@ -26,15 +26,20 @@ follows its status through webhooks. It talks to the shop only through aFina.
 
 ## Requirements
 
-- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.81 or newer (one invoicing service per order, with legal duties).
+- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.84 or newer (one invoicing service per order, with legal duties).
   On an older aFina the package registers nothing and says so in the log.
 - An efaktura.sk account.
 
 ## Install
 
 ```sh
-composer require elcreator/afinaefaktura
+cd core
+php artisan package:installrequire elcreator/afinaefaktura "*"
+php artisan migrate
 ```
+
+The CMS's own command adds the package to `core/custom/composer.json` and puts the previous state back when the
+installation fails.
 
 ## Quick start
 

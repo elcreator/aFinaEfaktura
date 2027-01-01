@@ -302,7 +302,8 @@ it('leaves a delivery alone that is cancelled after the confirmation', function 
 
 it('queues the delivery again on the next poll when the worker held it running at the close and buried it after', function () {
     $code = ($this->propose)();
-    // The container fills in RefundParks, as for the scheduled command.
+    // The container fills in RefundParks, as for the scheduled command; the service provider binds it.
+    Container::getInstance()->bind(\Elcreator\aFinaEfaktura\Refunds\RefundParks::class);
     $poll = function (): array {
         $command = new \Elcreator\aFinaEfaktura\Console\PollCommand();
         $output = new \Symfony\Component\Console\Output\BufferedOutput();

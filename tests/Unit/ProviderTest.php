@@ -127,7 +127,7 @@ it('needs the review action fields and the legal duties of aFina 0.1.81, so an o
     expect(KernelSupport::REQUIRED)->toContain(['Elcreator\\aFina\\Review\\ResolvesWithActionInputs', 'resolveWithInputs'])
         ->and(KernelSupport::REQUIRED)->toContain(['Elcreator\\aFina\\Documents\\Issuers\\IssuerAnswer', 'required'])
         ->and(KernelSupport::MINIMUM)->toStartWith('aFina 0.1.81 ')
-        ->and(json_decode((string) file_get_contents(efakturaPath('composer.json')), true)['require']['elcreator/afina'])->toBe('^0.1.81');
+        ->and(json_decode((string) file_get_contents(efakturaPath('composer.json')), true)['require']['elcreator/afina'])->toBe('^0.1.84 || dev-main');
 });
 
 it('logs a kernel failure during registration instead of taking the site down', function () {
@@ -282,3 +282,22 @@ it('registers its console commands only while the package is enabled', function 
 
     expect($provider->registered !== [])->toBe($enabled);
 })->with([[false], [true]]);
+
+it('binds every optional class a console command asks for: Laravel 13 passes null for one it does not know', function () {
+    (new aFinaEfakturaServiceProvider($this->app))->register();
+    $missing = [];
+
+    foreach (glob(dirname(__DIR__, 2) . '/src/Console/*Command.php') as $file) {
+        $class = 'Elcreator\\aFinaEfaktura\\Console\\' . basename($file, '.php');
+
+        foreach ((new ReflectionMethod($class, 'handle'))->getParameters() as $parameter) {
+            $type = $parameter->getType();
+
+            if ($parameter->isOptional() && $type instanceof ReflectionNamedType && !$type->isBuiltin() && !$this->app->bound($type->getName())) {
+                $missing[] = $class . ' $' . $parameter->getName();
+            }
+        }
+    }
+
+    expect($missing)->toBe([]);
+});
