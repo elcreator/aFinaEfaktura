@@ -553,16 +553,22 @@ be newer:
 - the order was created after that time, or
 - the package saw the order not cancelled after that time: at an order event of an order that has an invoice, or when
   it issued the invoice. It keeps the first such moment and the shop status of then on the order's reference
-  (`seen_open`). A status that `orders.cancelled_statuses` lists by now is no proof.
+  (`seen_open`), and a newer one after a status was added to the setting. A status that `orders.cancelled_statuses` lists by now is no proof.
 
 Anything else is the review with the reason `cancelled_before_update` (`CANCEL_UNSENT_INVOICE`, or `CANCEL_SENT_INVOICE`
 for a sent invoice), also when no time is stored: the package then asks about every cancellation. An order that becomes
 active again and is cancelled anew is a new cancellation. On a new installation nothing is older than the start, as every
 invoice is issued after it.
 
-Two settings changed later act on newer cancellations too: with `cancel_mode` set to `auto`, or a status added to
-`orders.cancelled_statuses`, an order cancelled between the update and that change has its unpaid invoice cancelled or
-credited at its next order event, unless a review was raised for it already.
+**A status added to `orders.cancelled_statuses` later** counts from when `efaktura:poll` noticed it (within a minute), per
+connection and order source: for an order in that status this time stands in both proofs above. An order that got the status
+before the change, or between the change and that minute, is a person's (`cancelled_before_update`). A status taken out and
+added again starts anew, if the poll ran in between. The statuses the setting had when this version first looked at it keep the
+start of the package. While `efaktura:poll` does not run (or `enabled` is `false`), a new status has no start and every order in it is a
+person's.
+
+`cancel_mode` set to `auto` later acts on earlier cancellations too: an order cancelled between the update and that change has
+its unpaid invoice cancelled or credited at its next order event, unless a review was raised for it already.
 
 ### Known limits
 

@@ -677,7 +677,8 @@ function efakturaExport(FakeEfaktura $fake, array $package = [], array $connecti
     $s['reader'] = new \Elcreator\aFinaEfaktura\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);
     $holder = new \ArrayObject(['finance' => []]);
     $s['financeHolder'] = $holder;
-    $s['cancellationStart'] = new \Elcreator\aFinaEfaktura\Refunds\CancellationStart($s['orderRefs'], $s['reader'], $s['issuer'], $s['clock']);
+    $s['cancellationStart'] = new \Elcreator\aFinaEfaktura\Refunds\CancellationStart($s['orderRefs'], $s['reader'], $s['issuer'], $s['clock'],
+        $s['statusStarts'] = new \Elcreator\aFinaEfaktura\Refunds\CancelledStatusStarts(new \Elcreator\aFina\Checkpoints\CheckpointRepository(), $s['settings'], $s['clock']));
     // aFina's real choice of the issuing service; `issuerRules->rules` are the document_issuers.rules of the site.
     $s['issuerRules'] = new \ArrayObject(['rules' => []]);
     $s['issuerRegistry'] = new \Elcreator\aFina\Documents\Issuers\IssuerRegistry();
