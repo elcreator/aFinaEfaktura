@@ -12,6 +12,8 @@ All notable changes to this package are recorded here. The format follows
 - Setting `buyers.assume_delivery_slovakia`, off by default: an order that ships goods and names no delivery country counts as
   delivered in Slovakia instead of waiting for a person from 2027-01-01. The seller answers for the assumption
   (docs/legal-basis.md); the invoice's reference keeps `delivery_country_assumed`.
+- The invoice's document in aFina names a Finance payment that aFina adopted from this connection, when aFina (0.1.97 or newer)
+  says it counts for the order; otherwise the receipt says why not (`payment_not_linked`). Still nothing is posted to efaktura.sk.
 
 ### Fixed
 
@@ -30,6 +32,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Upgrade notes
 
+- ACC-29ef: nothing to run. Payments adopted and delivered before the update are linked only when their delivery runs again.
 - ACC-13b2: nothing to run; `efaktura:poll` splits the shared `CREDIT_NOTE_BLOCKED` reviews within a minute. **New reviews
   may appear after the update** for blocked refunds of the same order whose credit note is still awaited, also where the
   shared review was closed before: that answered only the refund it named, and none when nothing tells which. Each is asked once. Existing reviews keep

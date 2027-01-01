@@ -247,11 +247,19 @@ final class InvoiceExporter
             // An intent from an earlier attempt goes through the poster whatever is left now: it may have landed.
             $posted = $this->payments->post($connection, $order, $invoice, $capture, $client, $this->remaining($order, $capture));
 
-            if (isset($posted['skipped'])) {
-                return $receipt + ['payment_skipped' => $posted['skipped']];
+            $adopted = ($posted['skipped'] ?? null) === PaymentPoster::SKIPPED_ADOPTED;
+            $unlinked = $adopted ? $posted['unlinked'] ?? null : null;
+
+            if (isset($posted['skipped']) && (!$adopted || $unlinked !== null)) {
+                return $receipt + ['payment_skipped' => $posted['skipped']] + ($adopted ? ['payment_not_linked' => $unlinked] : []);
             }
 
             $this->documents->linkPayment($documentId, $capture->paymentId);
+
+            if ($adopted) {
+                return $receipt + ['payment_skipped' => $posted['skipped'], 'payment_linked' => true];
+            }
+
             $receipt['payment_id'] = $posted['payment_id'];
 
             if ($posted['adopted']) {

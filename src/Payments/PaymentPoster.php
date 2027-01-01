@@ -56,7 +56,8 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * Each payment is recorded as aFina's export (PaymentOrigins) before the POST, confirmed with its id once known (also
  * when recovered or adopted), and failed when a refusal proved nothing was written; an attempt in doubt stays open, so
  * aFina's ledger holds an equal payment until it is decided. A Finance payment adopted from this connection is not
- * posted (`skipped: adopted_from_connection`). When an attempt in doubt landed although its Finance payment is linked
+ * posted (`skipped: adopted_from_connection`); the caller links it to the document of the invoice it paid, when `unlinked`
+ * is null (PaymentOrigins::notFor()). When an attempt in doubt landed although its Finance payment is linked
  * to another payment of the invoice by now, the review PAYMENT_LANDED_TWICE names both; the delivery ends as usual.
  */
 final class PaymentPoster
@@ -71,6 +72,9 @@ final class PaymentPoster
 
     /** The receipt's `payment_skipped` when the Finance payment came from this connection. */
     public const SKIPPED_ADOPTED = 'adopted_from_connection';
+
+    /** Why an adopted payment that was given back in full is not linked; a posted one is not either. */
+    public const REFUNDED = 'refunded';
 
     private readonly PaymentOrigins $origins;
 
@@ -90,7 +94,7 @@ final class PaymentPoster
     /**
      * @param int|null $remaining the capture's Finance payment, captured less refunded; null without Finance
      * @param bool $repriced internal: the attempt was just lowered to what is left, and is sent once more under its new key
-     * @return array{payment_id: ?string, adopted: bool, skipped?: string} `skipped: refunded` when nothing is left to post,
+     * @return array{payment_id: ?string, adopted: bool, skipped?: string, unlinked?: ?string} `skipped: refunded` when nothing is left to post,
      *     `adopted_from_connection` when aFina adopted the Finance payment from this connection
      * @throws EfakturaException
      */
@@ -115,7 +119,7 @@ final class PaymentPoster
         // Sending money back to where aFina adopted it from would count it twice there. An attempt that may have landed
         // is recovered first; the send itself looks again.
         if (($existing === null || ($existing->status === PaymentIntents::FAILED && $existing->paymentId === null)) && !$this->origins->mayExport($connection, $capture)) {
-            return ['payment_id' => null, 'adopted' => false, 'skipped' => self::SKIPPED_ADOPTED];
+            return $this->skippedAdopted($connection, $order, $capture, $remaining);
         }
 
         $intent = $this->intents->claim($connection, $invoice->id, $capture->money->amount_minor, $remaining, $capture->financePaymentId, $currency, $paidOn, $capture->factRef, $key);
@@ -250,7 +254,7 @@ final class PaymentPoster
             $this->origins->failed($connection, $capture, $intent);
             $this->intents->fail($intent);
 
-            return ['payment_id' => null, 'adopted' => false, 'skipped' => self::SKIPPED_ADOPTED];
+            return $this->skippedAdopted($connection, $order, $capture, $remaining);
         }
 
         // The send ran, so an earlier attempt at the old amount is known to be absent; the next records the new one.
@@ -295,6 +299,13 @@ final class PaymentPoster
     public function query(Connection $connection, string $factRef): ReferenceQuery
     {
         return new ReferenceQuery(aFinaEfakturaServiceProvider::PROVIDER, self::ENTITY, self::LOCAL_TYPE, Capture::ref($factRef), $connection->id(), $connection->environment(), '', self::ROLE);
+    }
+
+    /** @return array{payment_id: null, adopted: bool, skipped: string, unlinked: ?string} */
+    private function skippedAdopted(Connection $connection, OrderSnapshot $order, Capture $capture, ?int $remaining): array
+    {
+        return ['payment_id' => null, 'adopted' => false, 'skipped' => self::SKIPPED_ADOPTED,
+            'unlinked' => $remaining === 0 ? self::REFUNDED : $this->origins->notFor($connection, $order, $capture)];
     }
 
     /** @return array{payment_id: string, adopted: bool} */

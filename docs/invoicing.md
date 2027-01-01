@@ -191,6 +191,10 @@ each order:
    sent and confirmed with the efaktura.sk payment id, also when it is recovered after a lost answer or adopted from an
    invoice paid by hand; a refusal marks it failed. aFina therefore never adopts it back. A Finance payment aFina
    adopted from this connection is not posted there again: the receipt says `payment_skipped: adopted_from_connection`.
+   The document of the order's invoice in aFina still names it, as it names a posted payment (`payment_linked: true`), when
+   aFina's money ledger says that the payment counts for this order. Otherwise nothing is linked and the receipt says why in
+   `payment_not_linked`: `not_for_this_order` (it counts for another order or for none), `order_not_proven` (aFina before
+   0.1.97, or no ledger entry), `refunded` (given back in full before). A link stays when the payment is refunded or withdrawn later.
    An attempt already in doubt then is looked up first and confirmed if it landed; one that did not is not sent again.
    When it landed and aFina's ledger links the same Finance payment to another payment of the invoice, one receipt is
    counted there twice: the review `PAYMENT_LANDED_TWICE` names both efaktura.sk payments, the invoice, the amount and
