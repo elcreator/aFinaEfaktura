@@ -235,6 +235,22 @@ it('keeps a usable connection usable when efaktura.sk cannot be asked, and makes
     expect($pending->status())->toBe('error');
 });
 
+it('warns when a policy of the site hides the refund id, and the connection stays usable', function () {
+    $connection = efakturaKeyConnection($this->s, ['plan' => 'test']);
+    $id = \Elcreator\aFinaEfaktura\Delivery\RefundsSubscriber::consumerId($connection->id());
+    $config = \Illuminate\Container\Container::getInstance()['config'];
+    $before = ($this->check)($connection);
+    $config->set('cms.settings.aFina.minimisation.recipients', [$id => ['mode' => 'allowlist', 'allow' => ['/amount_minor']]]);
+    $hidden = $this->s['manager']->test($connection->id());
+    [, $doctor] = efakturaRun(tap(new \Elcreator\aFinaEfaktura\Console\DoctorCommand(), fn ($c) => $c->setLaravel(\Illuminate\Container\Container::getInstance())),
+        ['connection' => $connection->id()], $this->s['connections'], $this->s['clients']);
+
+    expect($before['checks']['codes'])->toBe('')
+        ->and($hidden->connection->status())->toBe('degraded')
+        ->and($hidden->check->checks['codes'])->toBe('refund_id_hidden')
+        ->and($doctor)->toContain('refund_id_hidden')->toContain('Add /refund_id to the policy');
+});
+
 it('does not ask efaktura.sk for a paused or disabled connection, and the kernel keeps that status', function (string $status) {
     $connection = efakturaKeyConnection($this->s, ['plan' => 'test']);
     $this->s['repo']->transitionStatus($connection->id(), $status, 'owner');

@@ -419,7 +419,7 @@ time zone. It does so at every delivery of the refund and aFina keeps one settle
 redelivery or a retry after a crash adds nothing. The receipt carries `settlement_id`, or `settlement` with aFina's
 refusal (such as `refund_not_related`, `refund_exhausted`, `refund_unknown`): the delivery still succeeds, no review is
 raised, and the credit stays `settlement_due` in aFina for a manager. A cancelled order's credit note, an event without
-`refund_id` (another source, or a site whose minimisation policy for the refunds consumer leaves `/refund_id` out) and a
+`refund_id` (another source, or a site whose minimisation policy for the refunds consumer leaves `/refund_id` out, which Test connection reports as `refund_id_hidden`) and a
 credit note efaktura.sk issued with another total get no settlement and stay `settlement_due`.
 
 **Settling earlier credit notes.** A refund's credit note recorded before the package named its refund stays

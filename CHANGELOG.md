@@ -5,6 +5,11 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Test connection and `efaktura:doctor` warn (`refund_id_hidden`) when a minimisation policy of the site hides or masks `/refund_id`:
+  aFina then settled no credit note of a refund and nothing said so. It stops nothing.
+
 ### Fixed
 
 - On Evolution CMS 3.6 (Laravel 13) `efaktura:poll` did not queue again the deliveries of refunds whose allocation was

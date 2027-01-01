@@ -81,7 +81,10 @@ Test connection (and `php artisan efaktura:doctor`) runs these read-only steps:
    efaktura.sk does not show it) and its Peppol state (`peppol_inactive`, `peppol_pending`, `peppol_send_only`);
 5. webhooks: none registered is `degraded: no_webhooks`;
 6. the month's calls (`quota_low` from 75 %, `quota_exhausted`), Peppol sends over the plan (`sends_over_plan`) and
-   refusals seen in the last day (`insufficient_credit`, `org_read_only`, `peppol_inactive`).
+   refusals seen in the last day (`insufficient_credit`, `org_read_only`, `peppol_inactive`);
+7. the site's minimisation policy for the consumer `afinaefaktura/<connection id>/refunds.v1`, when it has one: one that
+   hides or masks `/refund_id` is `degraded: refund_id_hidden`. Invoices and credit notes go on, but aFina settles no
+   credit note of a refund. Allow `/refund_id` (or `/*`), without a mask on it.
 
 At run time a refused key or authorization moves the connection to `needs_reauth`; a read-only organisation, missing
 Peppol credit or an inactive Peppol account move it to `degraded`. Nothing but the check's own reads is sent while the

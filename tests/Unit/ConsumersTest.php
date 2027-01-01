@@ -450,3 +450,28 @@ it('settles a refund\'s credit note through the outbox with the refund id the de
     expect(DB::table('afina_deliveries')->where('consumer_id', $id)->value('status'))->toBe('succeeded')
         ->and(DB::table('afina_document_correction_settlements')->pluck('ref')->all())->toBe($sitePolicy ? [] : [$refundId]);
 })->with(['default view' => false, 'site view without refund_id' => true]);
+
+it('tells a policy that hides the refund id as aFina applies it', function (?array $policy, bool $hidden) {
+    $connection = $this->s['connection']->id();
+    $id = RefundsSubscriber::consumerId($connection);
+    $this->config->set('cms.settings.aFina.minimisation.recipients', $policy === null ? [] : [$id => $policy]);
+    $told = Consumers::refundIdHidden($this->config, $connection);
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $record = \Elcreator\aFina\Events\EventRecord::class;
+    $event = efakturaRefunded(['refundId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000f1']);
+    $seen = Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation'))->project(new $record($event, 1, $event->aggregateKey(), 1, \Elcreator\aFina\Events\EventValidator::payloadHash($event->payload), 'local'), $id)->event->payload;
+
+    expect($told)->toBe($hidden)
+        ->and(($seen['refund_id'] ?? null) !== $event->payload['refund_id'])->toBe($hidden)
+        ->and(Consumers::refundIdHidden($this->config, $connection))->toBe($hidden);
+})->with([
+    'none of the site' => [null, false],
+    'everything' => [['mode' => Minimiser::FULL], false],
+    'named' => [['mode' => Minimiser::ALLOWLIST, 'allow' => ['/amount_minor', '/refund_id']], false],
+    'a wildcard' => [['mode' => Minimiser::ALLOWLIST, 'allow' => ['/*']], false],
+    'left out' => [['mode' => Minimiser::ALLOWLIST, 'allow' => Consumers::PAYMENTS_ALLOW], true],
+    'a deeper wildcard' => [['mode' => Minimiser::ALLOWLIST, 'allow' => ['/refund_id/*', '/*/*']], true],
+    'masked' => [['mode' => Minimiser::ALLOWLIST, 'allow' => ['/*'], 'mask' => ['/refund_id']], true],
+    'observe' => [['mode' => Minimiser::OBSERVE], true],
+    'no mode' => [[], true],
+]);

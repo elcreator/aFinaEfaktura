@@ -10,6 +10,7 @@ use Elcreator\aFinaEfaktura\Account\OrganizationSnapshots;
 use Elcreator\aFinaEfaktura\Account\OrganizationTaken;
 use Elcreator\aFinaEfaktura\Auth\KernelTokenProvider;
 use Elcreator\aFinaEfaktura\Auth\OAuthProfiles;
+use Elcreator\aFinaEfaktura\Delivery\Consumers;
 use Elcreator\aFinaEfaktura\Exceptions\AuthFailed;
 use Elcreator\aFinaEfaktura\Exceptions\ConfigurationError;
 use Elcreator\aFinaEfaktura\Exceptions\EfakturaException;
@@ -22,6 +23,7 @@ use Elcreator\aFinaEfaktura\Http\EfakturaClients;
 use Elcreator\aFinaEfaktura\Quota\ConnectionFlags;
 use Elcreator\aFinaEfaktura\Quota\QuotaBudget;
 use Elcreator\aFinaEfaktura\Support\Lang;
+use Illuminate\Container\Container;
 
 /**
  * The check of an efaktura.sk connection (spec §5.5), read-only at efaktura.sk, in this order:
@@ -38,7 +40,8 @@ use Elcreator\aFinaEfaktura\Support\Lang;
  * 5. webhooks: none registered is `degraded: no_webhooks` (statuses by polling only); an unknown list is no fault;
  * 6. the month's calls and sends, and the refusals recorded at run time within a day;
  * 7. the Peppol participant as its latest webhook told (EF06): activation failed, reception held elsewhere (send
- *    only), deactivated; kept until a later participant event.
+ *    only), deactivated; kept until a later participant event;
+ * 8. the site's minimisation policy: one that hides `/refund_id` is `degraded: refund_id_hidden` and stops nothing.
  *
  * No dry-run invoice is sent to probe scopes: it would spend the per-minute and monthly calls. A missing scope shows
  * up as SCOPE_MISSING on the first refusal. A token is never renewed here just to prove it: the organisation read
@@ -57,6 +60,7 @@ final class ConnectionHealth
     public const INSUFFICIENT_CREDIT = 'insufficient_credit';
     public const ORG_READ_ONLY = 'org_read_only';
     public const PARTICIPANT_FAILED = 'participant_failed';
+    public const REFUND_ID_HIDDEN = 'refund_id_hidden';
 
     public const KEY_ENVIRONMENT_MISMATCH = 'KEY_ENVIRONMENT_MISMATCH';
     public const SELLER_MISMATCH = 'seller_mismatch';
@@ -252,6 +256,13 @@ final class ConnectionHealth
             if ($flags->at($current->id(), $flag) !== null) {
                 $codes[] = $code;
             }
+        }
+
+        // Step 8.
+        $container = Container::getInstance();
+
+        if ($container->bound('config') && Consumers::refundIdHidden($container->make('config'), $current->id())) {
+            $codes[] = self::REFUND_ID_HIDDEN;
         }
 
         $codes = array_values(array_unique($codes));
