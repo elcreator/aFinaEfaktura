@@ -15,7 +15,7 @@ use Elcreator\aFinaEfaktura\Support\Settings;
  * Since when each status is in `orders.cancelled_statuses`, per connection and order source. The setting lives in config
  * files that tell nobody, so efaktura:poll compares it every minute with what it saw last (notice()) and keeps the moment
  * it saw a status first. The statuses that were there when the package first looked keep the start of the package
- * (CancellationStart::at()). One taken out is forgotten, so added again it starts anew.
+ * (CancellationStart::at()); the others theirs in Unix seconds. One taken out is forgotten, so added again it starts anew.
  *
  * Only notice() records a change: a queue worker may still run with the settings of before. What it has not seen yet has no start.
  */
@@ -25,7 +25,7 @@ final class CancelledStatusStarts
     private const ANY = '*';
 
     /** Stored for a status that has the start of the package. */
-    private const FIRST = '';
+    private const FIRST = 0;
 
     public function __construct(private readonly CheckpointRepository $checkpoints, private readonly Settings $settings, private readonly Clock $clock)
     {
@@ -47,7 +47,7 @@ final class CancelledStatusStarts
         $seen = $this->known($connection);
         $at = $seen[$source][$status] ?? $seen[self::ANY][$status] ?? null;
 
-        return is_string($at) ? self::later($package, $at) : null;
+        return is_int($at) ? self::later($package, $at) : null;
     }
 
     /** The latest start of any status of the source. */
@@ -58,24 +58,24 @@ final class CancelledStatusStarts
         return array_reduce([...array_values($seen[$source] ?? []), ...array_values($seen[self::ANY] ?? [])], self::later(...), $package);
     }
 
-    private static function later(\DateTimeImmutable $start, string $at): \DateTimeImmutable
+    private static function later(\DateTimeImmutable $start, int $at): \DateTimeImmutable
     {
-        return $at === self::FIRST ? $start : max($start, new \DateTimeImmutable($at));
+        return $at > $start->getTimestamp() ? $start->setTimestamp($at) : $start;
     }
 
-    /** @return array<array-key, array<array-key, string>> what was seen last; the setting as it is when nothing was yet */
+    /** @return array<array-key, array<array-key, int>> what was seen last; the setting as it is when nothing was yet */
     private function known(Connection $connection): array
     {
         return $this->seen($connection) ?? $this->store($connection, false);
     }
 
-    /** @return array<array-key, array<array-key, string>>|null by source and status */
+    /** @return array<array-key, array<array-key, int>>|null by source and status */
     private function seen(Connection $connection): ?array
     {
         return $this->checkpoints->get(self::scope($connection))?->cursor['sources'] ?? null;
     }
 
-    /** @return array<array-key, array<array-key, string>> */
+    /** @return array<array-key, array<array-key, int>> */
     private function store(Connection $connection, bool $changes): array
     {
         // Another worker may have stored it since: decided again under the lock.
@@ -87,14 +87,14 @@ final class CancelledStatusStarts
     }
 
     /**
-     * @param array<array-key, array<array-key, string>>|null $seen
-     * @return array<array-key, array<array-key, string>>
+     * @param array<array-key, array<array-key, int>>|null $seen
+     * @return array<array-key, array<array-key, int>>
      */
     private function next(Connection $connection, ?array $seen): array
     {
         $setting = (array) $this->settings->get($connection, 'orders.cancelled_statuses', []);
         $list = array_is_list($setting);
-        $now = $this->clock->now()->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
+        $now = $this->clock->now()->getTimestamp();
         $next = [];
 
         // A source seen on its own keeps its starts when the setting becomes one list for all.

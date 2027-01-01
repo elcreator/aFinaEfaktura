@@ -130,7 +130,7 @@ or higher, it uses the numbers before that act.
   the duty: do not map them as `exempt` without your accountant.
 - **Version relied on:** SK-222-2004 consolidated from 2027-01-01.
 - **Checked:** 2026-12-19, read at https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html.
-- **Used in:** `Peppol\Eligibility::DUTY_FROM` and its reasons, `Issuer\EfakturaIssuer::accepts()`, the mapping key
+- **Used in:** `Peppol\Eligibility::DUTY_FROM` and its reasons, the setting `buyers.assume_delivery_slovakia`, `Issuer\EfakturaIssuer::accepts()`, the mapping key
   `delivery:<ISO>` (`Mappings\MappingDomains`, `Tax\TaxResolver`).
 
 ## LB-SK-EINV-REPORT: reporting the invoice data to the Finančná správa
