@@ -20,6 +20,9 @@ use Illuminate\Support\Facades\DB;
  * - the order itself was created after the start, or
  * - the package saw it not cancelled after the start (`seen_open` on its reference: when, and in which status).
  *
+ * A status added to `orders.cancelled_statuses` later counts from when that was noticed (CancelledStatusStarts): in the two
+ * proofs the later of the two times stands for the start. Until it is noticed nothing is proven.
+ *
  * Anything else, also a start that is not stored, is not known to be new: ask, never act.
  */
 final class CancellationStart
@@ -35,25 +38,28 @@ final class CancellationStart
         private readonly OrderReader $orders,
         private readonly InvoiceIssuer $issuer,
         private readonly Clock $clock,
+        private readonly CancelledStatusStarts $statuses,
         private readonly ?string $db = null,
     ) {
     }
 
-    /** Whether the cancellation of the order (as just read) is proven to be newer than the start. */
+    /** Whether the cancellation of the order (as just read) is proven to be newer than the start of its status. */
     public function isNew(Connection $connection, OrderSnapshot $order): bool
     {
         $start = $this->at();
+        $start = $start === null ? null : $this->statuses->of($connection, $order->source, $order->status, $start);
 
-        return $start !== null && ($this->createdAfter($connection, $order, $start) || $this->seenOpenAfter($connection, $order, $start));
+        return $start !== null && $this->after($connection, $order, $start);
     }
 
     /**
      * Keeps on the order's reference that it is not cancelled now. Nothing for a cancelled or deleted order, one
-     * without an invoice, or when a later cancellation is proven to be new already.
+     * without an invoice, or when a later cancellation in any status is proven to be new already.
      */
     public function seenOpen(Connection $connection, OrderSnapshot $order): void
     {
-        if ($this->orders->state($connection, $order) !== [] || $this->at() === null || $this->isNew($connection, $order)) {
+        if ($this->orders->state($connection, $order) !== [] || ($start = $this->at()) === null
+            || $this->after($connection, $order, $this->statuses->latest($connection, $order->source, $start))) {
             return;
         }
 
@@ -67,6 +73,11 @@ final class CancellationStart
         $at = DB::connection($this->db)->table(self::TABLE)->where('name', self::NAME)->value('started_at');
 
         return is_string($at) && $at !== '' ? new \DateTimeImmutable($at, new \DateTimeZone('UTC')) : null;
+    }
+
+    private function after(Connection $connection, OrderSnapshot $order, \DateTimeImmutable $start): bool
+    {
+        return $this->createdAfter($connection, $order, $start) || $this->seenOpenAfter($connection, $order, $start);
     }
 
     private function createdAfter(Connection $connection, OrderSnapshot $order, \DateTimeImmutable $start): bool

@@ -75,7 +75,9 @@ final class AnswerWatch
             $seller = SellerFacts::of($connection);
             $state[$connection->id()] = [
                 $connection->status() === 'disabled', EfakturaConnections::organizationId($connection), $seller->vatPayer, $seller->country, $this->eligibility->dutyActive($connection, $now),
-                array_map(fn (string $key) => $this->settings->get($connection, $key), self::SETTINGS),
+                array_map(fn (string $key) => $this->settings->get($connection, $key), self::SETTINGS)
+                    // Only while on, so an update alone changes no state.
+                    + ($this->settings->get($connection, 'buyers.assume_delivery_slovakia', false) === true ? ['assume_delivery' => true] : []),
                 $this->mapped($connection->id(), $environment),
             ];
         }

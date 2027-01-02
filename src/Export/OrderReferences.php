@@ -23,13 +23,14 @@ use Illuminate\Support\Facades\DB;
  * - `invoice`: the issued invoice (IssuedInvoice, no buyer data);
  * - `document_id`: its K44 document, once recorded;
  * - `peppol`: the eligibility decision made when it was issued (expected, reasons, time, rules version);
+ * - `delivery_country_assumed`: `SK` when the order named no delivery country and `buyers.assume_delivery_slovakia` stood in;
  * - `sent`: true once efaktura.sk accepted the Peppol send;
  * - `sending`: when a Peppol send was handed over whose outcome is not stored yet;
  * - `void`: the storno of a cancelled order's invoice (Refunds\InvoiceVoider): `state` `pending` from before its checks
  *   until efaktura.sk's answer, then `done`. While it is there nothing is sent, paid or credited. With `by` =
  *   `credit_note` it is the full credit note of a sent invoice instead (Refunds\SentInvoiceCredits): `token` names the
  *   run that took the claim, `credit_note` its id, and `settled` says that nothing is left to do for it;
- * - `seen_open`: when, and in which shop status, the order was seen not cancelled (Refunds\CancellationStart);
+ * - `seen_open`: when (the first time since the latest cancelled status was added), and in which shop status, the order was seen not cancelled (Refunds\CancellationStart);
  * - `original`: `given_up` once the job stopped waiting for the legal original (ORIGINAL_MISSING); kept when the
  *   operator closes the review, so payments never wait for it again.
  */

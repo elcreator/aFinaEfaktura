@@ -36,6 +36,10 @@ final class PaymentOrigins
     public const LOCAL_KIND = 'payment';
     public const REMOTE_KIND = 'payment';
 
+    /** notFor() */
+    public const NOT_PROVEN = 'order_not_proven';
+    public const OTHER_ORDER = 'not_for_this_order';
+
     public function available(): bool
     {
         return class_exists(ExternalOrigins::class) && Schema::hasTable(ExternalOrigins::TABLE);
@@ -103,6 +107,39 @@ final class PaymentOrigins
         }
 
         return null;
+    }
+
+    /**
+     * Whether the capture's Finance payment, adopted from this connection, counts for the capture's order, so it paid that
+     * order's invoice. Null when it does; else why nothing is linked: NOT_PROVEN when aFina cannot tell (before 0.1.97, or
+     * without its ledger), OTHER_ORDER when it counts for another order or for none, such as withdrawn money or money whose
+     * invoice was unlinked from the order.
+     */
+    public function notFor(Connection $connection, OrderSnapshot $order, Capture $capture): ?string
+    {
+        $origins = $this->origins();
+        $ledger = $this->ledger === null ? null : ($this->ledger)();
+        $known = false;
+
+        if ($capture->financePaymentId === null || $ledger === null || !method_exists($ledger, 'find') || !method_exists($origins, 'remotesOf')) {
+            return self::NOT_PROVEN;
+        }
+
+        foreach ($origins->remotesOf($capture->financePaymentId) as $remote) {
+            if ($remote->environment !== $connection->environment() || $remote->connectionId !== $connection->id()) {
+                continue;
+            }
+
+            $movement = $ledger->find($remote->environment, $remote->connectionId, $remote->organization, $remote->kind, $remote->remoteId, $remote->allocationId ?? '');
+            $known = $known || $movement !== null;
+
+            if ($movement?->state === ExternalMoneyLedger::ADOPTED && $movement->paymentId === $capture->financePaymentId
+                && $movement->code !== 'EXTERNAL_MONEY_UNBOUND' && $movement->order?->source === $order->source && $movement->order->localId === $order->localId) {
+                return null;
+            }
+        }
+
+        return $known ? self::OTHER_ORDER : self::NOT_PROVEN;
     }
 
     /** Reserves the intent's ref on its first export (PaymentIntents::originRef()). */

@@ -347,6 +347,8 @@ it('does not take a status for open that was set as a cancelled one only later',
     $seen = ($this->meta)()['seen_open']['status'] ?? null;
     efakturaTravel($this->fake, 60);
     ($this->setUp)(['cancelled_statuses' => [5]]);
+    $this->s['statusStarts']->notice($this->s['connection']);
+    efakturaTravel($this->fake, 60);
 
     expect($seen)->toBe(5)
         ->and(($this->cancel)()->receipt)->toMatchArray(['reason' => 'cancelled_before_update'])
@@ -359,6 +361,61 @@ it('does not take a status for open that was set as a cancelled one only later',
     efakturaTravel($this->fake, 60);
 
     expect(($this->cancel)()->receipt)->toMatchArray(['cancelled' => true]);
+});
+
+it('acts on a status added later only for an order cancelled after the change was noticed', function (string $when, bool $acts) {
+    ($this->setUp)(['cancelled_statuses' => [5]]);
+    ($this->unsent)();
+    ($this->order)(['status' => 4]);
+    $open = function (): void {
+        $this->fake->inject(Fault::rateLimited(), 'POST', 'peppol/send/*');
+        ($this->event)();
+        efakturaTravel($this->fake, 60);
+    };
+    $open();
+    $when === 'before the change' && ($this->order)(['status' => 6]);
+    ($this->setUp)(['cancelled_statuses' => [5, 6]]);
+    ($this->order)(['status' => $when === 'after it was noticed' ? 4 : 6]);
+
+    if ($when !== 'never noticed') {
+        $this->s['statusStarts']->notice($this->s['connection']);
+        efakturaTravel($this->fake, 60);
+    }
+
+    $when === 'after it was noticed' && $open();
+    $outcome = ($this->cancel)(['status' => 6]);
+
+    expect($outcome->receipt)->toMatchArray($acts ? ['cancelled' => true] : ['review' => 'CANCEL_UNSENT_INVOICE', 'reason' => 'cancelled_before_update'])
+        ->and(($this->patches)())->toBe($acts ? 1 : 0);
+})->with([
+    'before the change' => ['before the change', false],
+    'between the change and the notice' => ['between', false],
+    'never noticed' => ['never noticed', false],
+    'after it was noticed' => ['after it was noticed', true],
+]);
+
+it('leaves the statuses of before as they were when another is added', function () {
+    ($this->setUp)(['cancelled_statuses' => [5]]);
+    ($this->unsent)();
+    ($this->setUp)(['cancelled_statuses' => [5, 6]]);
+    $this->s['statusStarts']->notice($this->s['connection']);
+
+    expect(($this->cancel)()->receipt)->toMatchArray(['cancelled' => true]);
+});
+
+it('acts on an order created after the status was added', function () {
+    ($this->setUp)(['cancelled_statuses' => [5]]);
+    $this->s['statusStarts']->notice($this->s['connection']);
+    efakturaFreeze($this->fake, '2026-12-08T09:30:00Z');
+    ($this->setUp)(['cancelled_statuses' => [5, 6]]);
+    $this->s['statusStarts']->notice($this->s['connection']);
+    efakturaFreeze($this->fake, '2026-12-08T10:00:00Z');
+    ($this->setUp)(['cancelled_statuses' => [5, 6]]);
+    ($this->unsent)();
+    $this->s['orderRefs']->update($this->s['connection'], EFAKTURA_TEST_SOURCE, '1001', ['seen_open' => null]);
+    $older = $this->s['cancellationStart']->isNew($this->s['connection'], efakturaOrder(['status' => 6, 'createdAt' => '2026-12-08T09:29:00Z']));
+
+    expect($older)->toBeFalse()->and(($this->cancel)(['status' => 6, 'createdAt' => '2026-12-08T09:31:00Z'])->receipt)->toMatchArray(['cancelled' => true]);
 });
 
 it('tells the more telling reason of an old cancelled order first', function () {

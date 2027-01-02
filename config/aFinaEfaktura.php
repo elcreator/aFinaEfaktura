@@ -70,6 +70,9 @@ return [
         'send_contact' => ['company' => true, 'person' => false],
         // ISO-2 codes for shops that store only a country name.
         'country_map' => [],
+        // true: an order that ships goods and names no delivery country counts as delivered in Slovakia (owner decision,
+        // 2026-12-23). The seller answers for that: docs/legal-basis.md, LB-SK-EINV-DUTY. Off, such an order waits for a person.
+        'assume_delivery_slovakia' => false,
         // Owner decision (Q5, 2026-12-08): never derive DIČ from IČ DPH by default. The VAT id is only compared
         // with DIČ; a mismatch is a review.
         'derive_dic_from_vat' => false,

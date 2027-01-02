@@ -379,7 +379,7 @@ it('runs with the scheduled poll', function () {
     $command->setInput($input);
     $command->setOutput(new \Illuminate\Console\OutputStyle($input, new \Symfony\Component\Console\Output\BufferedOutput()));
     $code = Container::getInstance()->call([$command, 'handle'], ['connections' => $this->s['connections'], 'poller' => $this->s['poller'],
-        'queue' => $this->s['inboundQueue'], 'settings' => $this->s['settings'], 'answers' => null, 'blocked' => $this->blockedReviews]);
+        'queue' => $this->s['inboundQueue'], 'settings' => $this->s['settings'], 'answers' => null, 'statuses' => null, 'blocked' => $this->blockedReviews]);
 
     expect($code)->toBe(0)
         ->and(($this->items)())->toHaveCount(2);

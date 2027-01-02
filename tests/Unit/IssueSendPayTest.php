@@ -121,6 +121,36 @@ it('recovers a create whose answer was lost: waits inside the window, then sends
         ->and(count(array_unique($keys)))->toBe(1);
 });
 
+it('issues for an order without a delivery country only with the setting, sends the same invoice and keeps that it was assumed', function (bool $lost) {
+    efakturaFreeze($this->fake, '2027-01-05T10:00:00Z');
+    $issue = function (array $package, array $order) use ($lost): array {
+        ($this->setUp)($package);
+        ($this->order)($order);
+        $lost && $this->fake->inject(\Elcreator\aFinaEfaktura\Testing\Fault::timeoutAfterWrite(), 'POST', 'invoices');
+        $outcome = ($this->deliver)();
+
+        if ($lost) {
+            // Recovered from what the attempt kept, whatever the setting is by now.
+            ($this->setUp)([]);
+            ($this->order)($order);
+            efakturaTravel($this->fake, 600);
+            $outcome = ($this->deliver)();
+        }
+
+        $this->payload = $this->s['builder']->build($this->s['connection'], $this->s['orders']->get('1001'), new \Elcreator\aFinaEfaktura\Invoice\InvoiceContext($this->s['clock']->now(), new DateTimeImmutable('2027-01-05T10:00:00Z')))->payload;
+
+        return [$outcome->code, $this->s['orderRefs']->metadata($this->s['connection'], $this->s['orders']->get('1001'))['delivery_country_assumed'] ?? null];
+    };
+
+    if (!$lost) {
+        expect($issue([], ['shipping' => []]))->toBe(['ISSUER_MAY_BE_REQUIRED', null])->and(($this->invoices)())->toBe([]);
+        $off = $this->payload;
+    }
+
+    expect($issue(['buyers' => ['assume_delivery_slovakia' => true]], ['shipping' => []]))->toBe(['AWAITING_SENT', 'SK'])
+        ->and(($this->invoices)())->toHaveCount(1)->and($this->payload)->toBe($off ?? $this->payload);
+})->with(['answered' => false, 'its answer was lost' => true]);
+
 it('issues again under a new key and today\'s date when the create failed before reaching efaktura.sk', function () {
     efakturaFreeze($this->fake, '2027-01-05T22:20:00Z'); // 23:20 in Bratislava
     ($this->setUp)();

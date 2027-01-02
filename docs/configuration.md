@@ -94,12 +94,13 @@ See [Routing, buyer, lines and mappings](routing-and-mappings.md).
 | Option | Type, default | Meaning |
 |---|---|---|
 | `routing.rules` | list, `[]` | First matching rule picks the connection of an order. See [Routing](routing-and-mappings.md#routing) |
-| `orders.cancelled_statuses` | list, or map of order source to list, `['scommerce' => [9]]` | Shop status codes that mean a cancelled order: it is not invoiced, and the invoice it has goes by `orders.cancel_mode`. A plain list applies to every order source; `[]` means no status. See [Refunds and cancelled orders](invoicing.md#refunds-and-cancelled-orders) |
+| `orders.cancelled_statuses` | list, or map of order source to list, `['scommerce' => [9]]` | Shop status codes that mean a cancelled order: it is not invoiced, and the invoice it has goes by `orders.cancel_mode`. A plain list applies to every order source; `[]` means no status. A status added later acts only on orders cancelled after that; a person decides about the others. See [Refunds and cancelled orders](invoicing.md#refunds-and-cancelled-orders) |
 | `orders.cancel_mode` | `auto` or `review`, `auto` | `auto` cancels the unpaid invoice of a cancelled order that was never sent through Peppol, credits in full the unpaid one that was sent, and asks a person about any other, also about an order that may have been cancelled before the update to this version (`cancelled_before_update`); `review` (and any other value) always asks |
 | `orders.paid_statuses` | list, or map of order source to list, `['scommerce' => [1, 2, 3, 5, 6, 7, 8, 11, 12]]` | Shop payment statuses of money received or on its way: the invoice of such an order is never cancelled or credited automatically |
 | `orders.commerce_source` | string or null, `null` | Pins the order source when several are bound |
 | `buyers.send_contact` | map, `company` true, `person` false | Whether the buyer's contact data is sent, per buyer kind |
 | `buyers.country_map` | map, `[]` | Country name to ISO-2 code, for shops that store only a name |
+| `buyers.assume_delivery_slovakia` | bool, `false` | `true`: an order that ships goods but names no delivery country counts as delivered in Slovakia instead of waiting for a person. See [Peppol](invoicing.md#no-delivery-country) and, for who answers for it, [LB-SK-EINV-DUTY](legal-basis.md) |
 | `buyers.derive_dic_from_vat` | bool, `false` | Derive the DIČ from the IČ DPH. Off: the two are only compared, a mismatch is a review |
 | `items.unit` | string, `ks` | Unit of a line unless an `efaktura.unit` mapping says otherwise |
 | `items.discount_line_name` | map by language, `en` Discount | Name of the discount line |

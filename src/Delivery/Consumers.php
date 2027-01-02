@@ -69,6 +69,23 @@ final class Consumers
     }
 
     /**
+     * Whether the site's own policy keeps `/refund_id` from the refunds consumer, or masks it: no credit note of a refund
+     * is then settled in aFina. Read as aFina's Minimiser applies it; false while the site has none (allow() installs ours).
+     */
+    public static function refundIdHidden(Repository $config, string $connectionId): bool
+    {
+        $policy = ((array) $config->get('cms.settings.aFina.minimisation.recipients', []))[RefundsSubscriber::consumerId($connectionId)] ?? null;
+
+        if (!is_array($policy) || ($policy['mode'] ?? null) === Minimiser::FULL) {
+            return false;
+        }
+
+        $names = static fn (string $list): bool => array_intersect(['/refund_id', '/*'], (array) ($policy[$list] ?? [])) !== [];
+
+        return ($policy['mode'] ?? null) !== Minimiser::ALLOWLIST || !$names('allow') || $names('mask');
+    }
+
+    /**
      * Installs the allowlist for the consumer unless the site has one. The whole map is written: consumer ids hold
      * slashes and dots, which config keys would split.
      *

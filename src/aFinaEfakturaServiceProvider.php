@@ -93,6 +93,7 @@ use Elcreator\aFinaEfaktura\Refunds\SentInvoiceCredits;
 use Elcreator\aFinaEfaktura\Refunds\SettlementBackfill;
 use Elcreator\aFinaEfaktura\Refunds\CreditNotes;
 use Elcreator\aFinaEfaktura\Refunds\CancellationStart;
+use Elcreator\aFinaEfaktura\Refunds\CancelledStatusStarts;
 use Elcreator\aFinaEfaktura\Refunds\InvoiceVoider;
 use Elcreator\aFinaEfaktura\Refunds\OrderCancellations;
 use Elcreator\aFinaEfaktura\Peppol\RecipientLookup;
@@ -373,11 +374,17 @@ class aFinaEfakturaServiceProvider extends ServiceProvider
             new PaymentOrigins($app->make(PaymentIntents::class), static fn (): ?ExternalMoneyLedger => $app->bound(ExternalMoneyLedger::class) ? $app->make(ExternalMoneyLedger::class) : null),
             $app->make(ReviewQueue::class),
         ));
+        $this->app->singleton(CancelledStatusStarts::class, static fn ($app) => new CancelledStatusStarts(
+            $app->make(CheckpointRepository::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
         $this->app->singleton(CancellationStart::class, static fn ($app) => new CancellationStart(
             $app->make(OrderReferences::class),
             $app->make(OrderReader::class),
             $app->make(InvoiceIssuer::class),
             $app->make(Clock::class),
+            $app->make(CancelledStatusStarts::class),
         ));
         $this->app->singleton(InvoiceExporter::class, static fn ($app) => new InvoiceExporter(
             $app->make(Router::class),

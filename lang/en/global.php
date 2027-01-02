@@ -145,6 +145,7 @@ return [
     'degraded_sends_over_plan' => 'More Peppol documents were sent this month than the plan includes: credits are spent.',
     'degraded_insufficient_credit' => 'efaktura.sk refused a Peppol send for missing credit within the last day.',
     'degraded_org_read_only' => 'efaktura.sk answered that the organisation is read-only (plan expired) within the last day.',
+    'degraded_refund_id_hidden' => "A minimisation policy of the site hides or masks the refund's id, so aFina does not settle the credit notes of refunds. Add /refund_id to the policy of the refunds consumer of this connection in aFina, then run efaktura:refunds:settle.",
     'degraded_participant_failed' => "efaktura.sk reports that the organisation's Peppol activation failed: check the verification code from the Financial Administration portal and enrol again.",
 
     // Routing, buyer, lines and mappings (EF03, spec §6–§8).

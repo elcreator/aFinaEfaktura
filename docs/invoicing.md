@@ -88,6 +88,15 @@ because a wrong "no" would break the law. The day is the day of the decision in 
   VAT rate above 0 % (`supply_vat_unknown`: map the exemption for `country:SK`); `peppol.supplier_sk_vat_payer = true`
   on a connection that says "not a VAT payer" (`seller_vat_status_unclear`). One taxed line is enough for the duty.
 - A treatment mapped by country gives no definite "no" while the billing or delivery country is not known.
+
+<a id="no-delivery-country"></a>
+**No delivery country.** A shop that sells only in Slovakia may store none. With `buyers.assume_delivery_slovakia = true`
+(off by default) an order that ships goods and names no delivery country counts as delivered in Slovakia. It is only for
+a country that is not there. These still wait for a person: text `buyers.country_map` does not explain, a country under
+any other key of the delivery, a missing billing country, and a billing country whose code and name differ. A buyer billed
+abroad then counts as one who gets the goods in Slovakia (`buyer_foreign_sk_signs`) and waits too. The invoice itself is the
+same; its reference in aFina and the delivery receipt keep `delivery_country_assumed: SK`. Switching the setting on has aFina
+decide the waiting orders again.
 - `peppol.block_on_unknown = false` has no effect any more: an unknown decision always waits for a person.
 
 The buyer's participant is the DIČ under scheme `0245` on live and `9915` on test, never the IČO or the IČ DPH.
@@ -182,6 +191,11 @@ each order:
    sent and confirmed with the efaktura.sk payment id, also when it is recovered after a lost answer or adopted from an
    invoice paid by hand; a refusal marks it failed. aFina therefore never adopts it back. A Finance payment aFina
    adopted from this connection is not posted there again: the receipt says `payment_skipped: adopted_from_connection`.
+   The document of the order's invoice in aFina still names it, as it names a posted payment (`payment_linked: true`), when
+   aFina's money ledger says that the payment counts for this order. Otherwise nothing is linked and the receipt says why in
+   `payment_not_linked`: `not_for_this_order` (it counts for another order or for none), `order_not_proven` (aFina before
+   0.1.97, or no ledger entry), `refunded` (given back in full by now). The key is about that delivery only: a link made earlier stays when the payment is
+   refunded or withdrawn later.
    An attempt already in doubt then is looked up first and confirmed if it landed; one that did not is not sent again.
    When it landed and aFina's ledger links the same Finance payment to another payment of the invoice, one receipt is
    counted there twice: the review `PAYMENT_LANDED_TWICE` names both efaktura.sk payments, the invoice, the amount and
@@ -419,7 +433,7 @@ time zone. It does so at every delivery of the refund and aFina keeps one settle
 redelivery or a retry after a crash adds nothing. The receipt carries `settlement_id`, or `settlement` with aFina's
 refusal (such as `refund_not_related`, `refund_exhausted`, `refund_unknown`): the delivery still succeeds, no review is
 raised, and the credit stays `settlement_due` in aFina for a manager. A cancelled order's credit note, an event without
-`refund_id` (another source, or a site whose minimisation policy for the refunds consumer leaves `/refund_id` out) and a
+`refund_id` (another source, or a site whose minimisation policy for the refunds consumer leaves `/refund_id` out, which Test connection reports as `refund_id_hidden`) and a
 credit note efaktura.sk issued with another total get no settlement and stay `settlement_due`.
 
 **Settling earlier credit notes.** A refund's credit note recorded before the package named its refund stays
@@ -540,16 +554,22 @@ be newer:
 - the order was created after that time, or
 - the package saw the order not cancelled after that time: at an order event of an order that has an invoice, or when
   it issued the invoice. It keeps the first such moment and the shop status of then on the order's reference
-  (`seen_open`). A status that `orders.cancelled_statuses` lists by now is no proof.
+  (`seen_open`), and a newer one after a status was added to the setting. A status that `orders.cancelled_statuses` lists by now is no proof.
 
 Anything else is the review with the reason `cancelled_before_update` (`CANCEL_UNSENT_INVOICE`, or `CANCEL_SENT_INVOICE`
 for a sent invoice), also when no time is stored: the package then asks about every cancellation. An order that becomes
 active again and is cancelled anew is a new cancellation. On a new installation nothing is older than the start, as every
 invoice is issued after it.
 
-Two settings changed later act on newer cancellations too: with `cancel_mode` set to `auto`, or a status added to
-`orders.cancelled_statuses`, an order cancelled between the update and that change has its unpaid invoice cancelled or
-credited at its next order event, unless a review was raised for it already.
+**A status added to `orders.cancelled_statuses` later** counts from when `efaktura:poll` noticed it (within a minute), per
+connection and order source: for an order in that status this time stands in both proofs above. An order that got the status
+before the change, or between the change and that minute, is a person's (`cancelled_before_update`). A status taken out and
+added again starts anew, if the poll ran in between. The statuses the setting had when this version first looked at it keep the
+start of the package. While `efaktura:poll` does not run (or `enabled` is `false`), a new status has no start and every order in it is a
+person's.
+
+`cancel_mode` set to `auto` later acts on earlier cancellations too: an order cancelled between the update and that change has
+its unpaid invoice cancelled or credited at its next order event, unless a review was raised for it already.
 
 ### Known limits
 

@@ -24,7 +24,7 @@ final readonly class CreateIntent
         public string $commerceSource = '',
         public string $orderLocalId = '',
         public string $documentType = 'invoice',
-        /** @var array{paid_at?: ?string, trigger_at?: ?string, trigger?: string, method?: ?string} the attempt's build context */
+        /** @var array{paid_at?: ?string, trigger_at?: ?string, trigger?: string, method?: ?string, delivery_country_assumed?: string} the attempt's build context */
         public array $buildContext = [],
         public ?string $heldFingerprint = null,
         public ?string $acceptedFingerprint = null,

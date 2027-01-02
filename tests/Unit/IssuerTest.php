@@ -478,10 +478,12 @@ it('tells aFina once when what it answers from changed, and when the duty starts
     $rate = $twice();
     $settings['package'] = efakturaPackage(['invoice' => ['scope' => 'all', 'due_days' => 30]]);
     $unrelated = $watch();
+    $settings['package'] = efakturaPackage(['invoice' => ['scope' => 'all'], 'buyers' => ['assume_delivery_slovakia' => true]]);
+    $assume = $twice();
     efakturaTravel($this->fake, 3600); // past midnight in Bratislava
     $duty = $twice();
 
-    expect([$first, $scope, $mapping, $rate, $duty])->each->toBe([['test'], []])->and($unrelated)->toBe([]);
+    expect([$first, $scope, $mapping, $rate, $assume, $duty])->each->toBe([['test'], []])->and($unrelated)->toBe([]);
 });
 
 it('sees a change of a mapping beyond the first page', function () {
